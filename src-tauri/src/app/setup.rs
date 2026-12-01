@@ -204,17 +204,16 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         &app.config().identifier,
         cfg!(debug_assertions),
     ));
-    app.manage(updater::UpdateState::load(
+    let (update_state, startup_verification) = updater::UpdateState::read_settings(
         app.package_info().version.clone(),
         &conn_arc.lock().unwrap(),
         update_cache,
-    )?);
+    )?;
+    app.manage(update_state);
     #[cfg(debug_assertions)]
-    if diagnostics.is_none() {
-        updater::cleanup_update_mounts();
-    }
+    let clean_update_mounts = diagnostics.is_none();
     #[cfg(not(debug_assertions))]
-    updater::cleanup_update_mounts();
+    let clean_update_mounts = true;
     app.manage(crate::services::recording_pause::RecordingPause::default());
     crate::services::clipboard::start_session_file_sweeper(app.handle().clone());
     app.manage(EncryptionQueueState(init_encryption_queue(app_handle.clone())));
@@ -243,6 +242,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     // 9. Tray Setup
     crate::app::tray::setup_tray(app, settings.hide_tray_icon)?;
+    updater::verify_on_startup(app_handle.clone(), startup_verification, clean_update_mounts);
     #[cfg(debug_assertions)]
     if diagnostics.is_none() {
         #[cfg(target_os = "macos")]

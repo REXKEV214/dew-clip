@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
 import type { Locale } from "../../shared/types";
 import { UpdateBanner, UpdateDialog, UpdateSettings } from "./UpdateNotice";
-import { useUpdateDialogTarget, type DownloadStatus, type InstallError, type InstallPreview, type UpdateSnapshot } from "./useUpdateStatus";
+import { IncompleteInstallNotice, useUpdateDialogTarget, type DownloadStatus, type InstallError, type InstallPreview, type UpdateSnapshot } from "./useUpdateStatus";
 
 const latest = {
   version: "1.2.0",
@@ -20,6 +20,41 @@ const status: UpdateSnapshot = {
   noticeVersion: latest.version,
 };
 const downloadable = { ...latest, asset: { size: 4_683_663 } };
+
+test("verification arriving before or after show consumes a known incomplete install once", () => {
+  for (const visibleFirst of [true, false]) {
+    const notice = new IncompleteInstallNotice();
+    notice.visible = visibleFirst;
+    notice.update(status);
+    expect(notice.next(() => true)).toBeNull();
+    const incomplete = { ...status, ready: latest, incompleteInstall: true };
+    notice.update(incomplete);
+    if (!visibleFirst) expect(notice.next(() => true)).toBeNull();
+    notice.visible = true;
+    expect(notice.next(() => false)).toBeNull();
+    expect(notice.next(() => true)).toBe("take");
+    notice.update(incomplete);
+    expect(notice.next(() => true)).toBeNull();
+    notice.visible = false;
+    notice.update({ ...incomplete, incompleteInstall: false });
+    notice.finish(latest);
+    expect(notice.next(() => true)).toBeNull();
+    notice.visible = true;
+    expect(notice.next(() => true)).toEqual(latest);
+    notice.update(incomplete);
+    expect(notice.next(() => true)).toBeNull();
+  }
+});
+
+test("a reset during the incomplete-install request discards the obsolete notice", () => {
+  const notice = new IncompleteInstallNotice();
+  notice.visible = true;
+  notice.update({ ...status, ready: latest, incompleteInstall: true });
+  expect(notice.next(() => true)).toBe("take");
+  notice.update(status);
+  notice.finish(latest);
+  expect(notice.next(() => true)).toBeNull();
+});
 const downloading: DownloadStatus = { state: "downloading", version: latest.version, received: 50, total: 100 };
 const localized = (locale: Locale) => (key: string) => translations[locale][key as TranslationKey];
 const noAction = () => {};

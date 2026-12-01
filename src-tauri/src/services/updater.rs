@@ -226,6 +226,7 @@ struct DownloadDeferral {
 
 #[derive(Default)]
 struct UpdateProgress {
+    verifying_cache: bool,
     cache: CachedCheck,
     onboarding_done: bool,
     skipped: Option<Version>,
@@ -324,6 +325,9 @@ impl UpdateProgress {
     }
 
     fn snapshot(&self, current: &Version) -> UpdateSnapshot {
+        if self.verifying_cache {
+            return Self::default().snapshot(current);
+        }
         let latest = self.latest(current);
         let notice = self.available(current);
         let status = if self.failure.is_some() {
@@ -370,6 +374,9 @@ impl UpdateProgress {
         now_ms: i64,
         now: Instant,
     ) -> Option<(CheckReceiver, Option<Request>)> {
+        if self.verifying_cache {
+            return None;
+        }
         if let Some(receiver) = &self.in_flight {
             self.manual_check_requested |= manual;
             return manual.then(|| (receiver.clone(), None));
@@ -499,6 +506,7 @@ impl UpdateProgress {
         tx.commit()?;
         let cleared = self.clear_downloads(cache);
         *self = Self {
+            verifying_cache: self.verifying_cache,
             generation: self.generation,
             active_download: self.active_download.take(),
             installing: self.installing,
@@ -525,7 +533,7 @@ impl UpdateProgress {
     }
 
     fn can_download(&self, release: &Release, manual: bool, now_ms: i64) -> bool {
-        !self.download_blocked
+        !self.verifying_cache && !self.download_blocked
             && release.asset.is_some()
             && self
                 .ready
@@ -662,14 +670,21 @@ pub struct UpdateState {
     current: Version,
     progress: Mutex<UpdateProgress>,
     cache: UpdateCache,
+    initialized: watch::Sender<bool>,
+}
+
+pub(crate) struct StartupVerification {
+    skipped: Option<Version>,
+    unreminded: Option<Version>,
+    generation: u64,
 }
 
 impl UpdateState {
-    pub(crate) fn load(
+    pub(crate) fn read_settings(
         current: Version,
         conn: &Connection,
         cache: UpdateCache,
-    ) -> rusqlite::Result<Self> {
+    ) -> rusqlite::Result<(Self, StartupVerification)> {
         let skipped = SqliteSettingsRepository::get_raw(conn, SKIPPED_KEY)?;
         let version = skipped
             .as_deref()
@@ -689,13 +704,6 @@ impl UpdateState {
                 [INSTALL_ATTEMPT_KEY, INSTALL_REMINDED_KEY],
             )?;
         }
-        let ready = match cache.load(&current, version.as_ref()) {
-            Ok(ready) => ready,
-            Err(_) => {
-                crate::error!("Update cache could not be loaded");
-                None
-            }
-        };
         let mut checked = CachedCheck::load(conn)?;
         if SqliteSettingsRepository::get_raw(conn, ENABLED_KEY)?.as_deref() == Some("false") {
             // A manual download can still be ready while checks are off.
@@ -704,17 +712,16 @@ impl UpdateState {
         let reminded = SqliteSettingsRepository::get_raw(conn, INSTALL_REMINDED_KEY)?
             .as_deref()
             .and_then(http::parse_version);
-        let incomplete_install = ready.as_ref().is_some_and(|ready| {
-            attempt.as_ref() == Some(&ready.release.version) && reminded != attempt
-        });
+        let verification = StartupVerification {
+            skipped: version.clone(),
+            unreminded: attempt.filter(|attempt| Some(attempt) != reminded.as_ref()),
+            generation: 0,
+        };
         let deferred = SqliteSettingsRepository::get_raw(conn, DOWNLOAD_RETRY_KEY)?
             .and_then(|value| serde_json::from_str::<DownloadDeferral>(&value).ok())
             .filter(|deferred| {
                 cache.usable
                     && newer_than(&deferred.version, &current)
-                    && ready
-                        .as_ref()
-                        .is_none_or(|ready| newer_than(&deferred.version, &ready.release.version))
                     && checked.release.as_ref().is_some_and(|release| {
                         release.asset.is_some() && release.version == deferred.version
                     })
@@ -723,26 +730,80 @@ impl UpdateState {
         if download_blocked {
             crate::error!("Update cache is unavailable for this run");
         }
-        Ok(Self {
+        let state = Self {
             current,
             cache,
+            initialized: watch::channel(false).0,
             progress: Mutex::new(UpdateProgress {
+                verifying_cache: true,
                 cache: checked,
                 onboarding_done: SqliteSettingsRepository::get_raw(conn, ONBOARDING_DONE_KEY)?
                     .as_deref()
                     == Some("true"),
                 skipped: version,
-                ready,
-                incomplete_install,
                 download_blocked,
                 deferred,
                 ..Default::default()
             }),
-        })
+        };
+        Ok((state, verification))
+    }
+
+    fn verify_cache(&self, startup: &StartupVerification) -> Option<Ready> {
+        self.cache
+            .load(&self.current, startup.skipped.as_ref())
+            .unwrap_or_else(|error| {
+                crate::error!("Update cache could not be loaded: {error}");
+                None
+            })
+    }
+
+    fn finish_startup(
+        &self,
+        startup: StartupVerification,
+        ready: Option<Ready>,
+        publish: impl FnOnce(&UpdateSnapshot),
+    ) {
+        let mut progress = self.progress.lock().unwrap();
+        if progress.generation == startup.generation {
+            if let Some(ready) = ready {
+                progress.incomplete_install =
+                    startup.unreminded.as_ref() == Some(&ready.release.version);
+                progress.deferred = progress.deferred.take()
+                    .filter(|retry| newer_than(&retry.version, &ready.release.version));
+                progress.ready = Some(ready);
+            }
+        }
+        progress.verifying_cache = false;
+        publish(&progress.snapshot(&self.current));
+        self.initialized.send_replace(true);
+    }
+
+    async fn wait_for_startup(&self) {
+        self.initialized.subscribe()
+            .wait_for(|done| *done)
+            .await
+            .expect("update state owns the sender");
+    }
+
+    fn progress_for(&self, generation: u64) -> Option<std::sync::MutexGuard<'_, UpdateProgress>> {
+        let progress = self.progress.lock().unwrap();
+        (progress.generation == generation).then_some(progress)
+    }
+
+    #[cfg(test)]
+    fn load(current: Version, conn: &Connection, cache: UpdateCache) -> rusqlite::Result<Self> {
+        let (state, startup) = Self::read_settings(current, conn, cache)?;
+        let ready = state.verify_cache(&startup);
+        state.finish_startup(startup, ready, |_| {});
+        Ok(state)
     }
 
     pub fn available_version(&self) -> Option<(String, bool)> {
         let progress = self.progress.lock().unwrap();
+        if progress.verifying_cache {
+            return None;
+        }
         progress.available(&self.current).map(|release| {
             let ready = progress
                 .ready
@@ -831,9 +892,9 @@ fn automatic_allowed(app: &AppHandle, progress: &UpdateProgress) -> bool {
             .load(Ordering::Relaxed)
 }
 
-fn begin(app: &AppHandle, manual: bool) -> Option<CheckReceiver> {
+fn begin(app: &AppHandle, generation: u64, manual: bool) -> Option<CheckReceiver> {
     let state = app.state::<UpdateState>();
-    let mut progress = state.progress.lock().unwrap();
+    let mut progress = state.progress_for(generation)?;
     if !manual && !automatic_allowed(app, &progress) {
         return None;
     }
@@ -918,11 +979,20 @@ async fn run(app: AppHandle, request: Request) {
 }
 
 fn poll_updates(app: &AppHandle) {
-    if begin(app, false).is_some() {
+    let generation = app.state::<UpdateState>().progress.lock().unwrap().generation;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        app.state::<UpdateState>().wait_for_startup().await;
+        poll_generation(&app, generation);
+    });
+}
+
+fn poll_generation(app: &AppHandle, generation: u64) {
+    if begin(app, generation, false).is_some() {
         return;
     }
     let state = app.state::<UpdateState>();
-    let mut progress = state.progress.lock().unwrap();
+    let Some(mut progress) = state.progress_for(generation) else { return };
     let invalidated = progress.invalidate_ready(&state.cache);
     let next = automatic_allowed(app, &progress)
         .then(|| progress.scheduled_download(&state.current, wall_clock_ms()))
@@ -951,8 +1021,16 @@ pub fn start_scheduler(app: AppHandle, first_open: bool) {
     });
 }
 
-pub(crate) fn cleanup_update_mounts() {
-    install::cleanup_mounts();
+pub(crate) fn verify_on_startup(app: AppHandle, startup: StartupVerification, clean_mounts: bool) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<UpdateState>();
+        if clean_mounts {
+            install::cleanup_mounts();
+        }
+        let ready = state.verify_cache(&startup);
+        state.finish_startup(startup, ready, |snapshot| publish(&app, snapshot));
+        crate::app::tray::refresh_tray(&app);
+    });
 }
 
 pub fn set_enabled(app: &AppHandle, enabled: bool) -> AppResult<()> {
@@ -1028,7 +1106,10 @@ pub fn get_update_state(app: AppHandle, state: State<'_, UpdateState>) -> Update
 
 #[tauri::command]
 pub async fn check_for_updates_now(app: AppHandle) -> AppResult<UpdateSnapshot> {
-    let mut receiver = begin(&app, true).expect("a manual check starts or joins a request");
+    let state = app.state::<UpdateState>();
+    let generation = state.progress.lock().unwrap().generation;
+    state.wait_for_startup().await;
+    let mut receiver = begin(&app, generation, true).ok_or_else(|| AppError::Validation("update_failed".into()))?;
     let completed = receiver
         .wait_for(Option::is_some)
         .await
@@ -1037,10 +1118,19 @@ pub async fn check_for_updates_now(app: AppHandle) -> AppResult<UpdateSnapshot> 
 }
 
 #[tauri::command]
-pub fn skip_update_version(app: AppHandle, version: Version) -> AppResult<UpdateSnapshot> {
+pub async fn skip_update_version(app: AppHandle, version: Version) -> AppResult<UpdateSnapshot> {
     let state = app.state::<UpdateState>();
+    let (generation, wait_for_manifest) = {
+        let progress = state.progress.lock().unwrap();
+        let known = progress.latest(&state.current).is_some_and(|release| release.version == version);
+        (progress.generation, progress.verifying_cache && !known)
+    };
+    if wait_for_manifest {
+        state.wait_for_startup().await;
+    }
     let (snapshot, cleanup) = {
-        let mut progress = state.progress.lock().unwrap();
+        let mut progress = state.progress_for(generation)
+            .ok_or_else(|| AppError::Validation("update_failed".into()))?;
         if !progress
             .latest(&state.current)
             .is_some_and(|release| release.version == version)
@@ -1113,16 +1203,21 @@ pub fn dismiss_update_banner(app: AppHandle, version: Version) -> UpdateSnapshot
     snapshot
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn take_incomplete_update(
     app: AppHandle,
     state: State<'_, UpdateState>,
 ) -> AppResult<Option<Release>> {
     let mut progress = state.progress.lock().unwrap();
     let invalidated = progress.invalidate_ready(&state.cache);
-    let db = app.state::<DbState>();
-    let release = progress.take_incomplete_install(&db.conn.lock().unwrap())?;
-    if invalidated {
+    let release = if progress.incomplete_install {
+        let db = app.state::<DbState>();
+        let conn = db.conn.lock().unwrap();
+        progress.take_incomplete_install(&conn)?
+    } else {
+        None
+    };
+    if invalidated || release.is_some() {
         publish(&app, &progress.snapshot(&state.current));
         drop(progress);
         crate::app::tray::refresh_tray(&app);
@@ -1131,10 +1226,13 @@ pub fn take_incomplete_update(
 }
 
 #[tauri::command]
-pub fn download_update_now(app: AppHandle, version: Version) -> AppResult<UpdateSnapshot> {
+pub async fn download_update_now(app: AppHandle, version: Version) -> AppResult<UpdateSnapshot> {
     let state = app.state::<UpdateState>();
+    let generation = state.progress.lock().unwrap().generation;
+    state.wait_for_startup().await;
     let snapshot = {
-        let mut progress = state.progress.lock().unwrap();
+        let mut progress = state.progress_for(generation)
+            .ok_or_else(|| AppError::Validation("update_failed".into()))?;
         if progress.download_blocked {
             return Err(AppError::Validation("update_failed".into()));
         }
@@ -1162,6 +1260,9 @@ async fn prepare_install(
     let state = app.state::<UpdateState>();
     let (release, generation) = {
         let mut progress = state.progress.lock().unwrap();
+        if progress.verifying_cache {
+            return Err(InstallError::Missing);
+        }
         let Some(release) = progress
             .ready
             .as_ref()
@@ -1354,6 +1455,81 @@ mod tests {
         let cached = CachedCheck::load(&conn).unwrap().release.unwrap();
         assert_eq!(cached.version, Version::new(1, 2, 0));
         assert!(cached.asset.is_none());
+    }
+
+    #[test]
+    fn startup_verification_keeps_install_and_transfers_idle_until_the_final_snapshot() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        let dirs = TestDirectory::new();
+        let cache = dirs.updates();
+        let bytes = b"cached update";
+        let release = downloadable_release("1.2.0", bytes);
+        cache.commit(release.clone(), stage(&cache, &release, bytes)).unwrap();
+        let mut conn = settings_db();
+        record_install_attempt(&mut conn, &release.version).unwrap();
+        let db = Mutex::new(conn);
+        let (state, startup) = UpdateState::read_settings(Version::new(1, 1, 0), &db.lock().unwrap(), cache).unwrap();
+        let mut waiting = std::pin::pin!(state.wait_for_startup());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        {
+            let mut progress = state.progress.lock().unwrap();
+            let snapshot = progress.snapshot(&state.current);
+            assert_eq!(snapshot.status, Status::Idle);
+            assert!(snapshot.ready.is_none() && !snapshot.available && !snapshot.incomplete_install);
+            assert!(progress.begin(true, 0, Instant::now()).is_none());
+            assert!(progress.begin_download(release.clone(), true, 0).is_none());
+        }
+        let conn = db.lock().unwrap();
+        let ready = std::thread::scope(|scope| scope.spawn(|| state.verify_cache(&startup)).join().unwrap());
+        assert!(ready.is_some());
+        assert!(state.available_version().is_none());
+        state.finish_startup(startup, ready, |snapshot| {
+            assert_eq!(snapshot.ready.as_ref().unwrap().version, release.version);
+            assert!(snapshot.incomplete_install);
+            assert!(waiting.as_mut().poll(&mut context).is_pending());
+        });
+        assert!(waiting.as_mut().poll(&mut context).is_ready());
+        let mut progress = state.progress.lock().unwrap();
+        assert!(progress.take_incomplete_install(&conn).unwrap().is_some());
+        assert!(progress.take_incomplete_install(&conn).unwrap().is_none());
+        assert!(progress.begin(true, 0, Instant::now()).is_some());
+    }
+
+    #[test]
+    fn skip_disable_and_reset_supersede_an_unpublished_cache_verification() {
+        for action in ["skip", "disable", "reset"] {
+            let dirs = TestDirectory::new();
+            let cache = dirs.updates();
+            let bytes = b"previously verified download";
+            let release = downloadable_release("1.2.0", bytes);
+            cache.commit(release.clone(), stage(&cache, &release, bytes)).unwrap();
+            let mut conn = settings_db();
+            record_install_attempt(&mut conn, &release.version).unwrap();
+            let (state, startup) = UpdateState::read_settings(Version::new(1, 1, 0), &conn, cache).unwrap();
+            let verified = state.verify_cache(&startup);
+            assert!(verified.is_some());
+            let waiting_request = state.progress.lock().unwrap().generation;
+            {
+                let mut progress = state.progress.lock().unwrap();
+                match action {
+                    "skip" => skip(&mut progress, &mut conn, &state.cache, release.version.clone()).unwrap(),
+                    "disable" => progress.disable(&mut conn, &state.cache).unwrap(),
+                    _ => progress.reset(&mut conn, &state.cache).unwrap(),
+                }
+                assert_ne!(progress.generation, startup.generation);
+                assert!(progress.verifying_cache);
+            }
+            state.finish_startup(startup, verified, |snapshot| {
+                assert!(!snapshot.available && !snapshot.incomplete_install);
+                assert!(snapshot.ready.is_none());
+                assert_eq!(snapshot.skipped_version.is_some(), action == "skip");
+            });
+            assert!(state.progress_for(waiting_request).is_none());
+            assert!(!state.cache.path(&release.version).exists());
+        }
     }
 
     #[test]

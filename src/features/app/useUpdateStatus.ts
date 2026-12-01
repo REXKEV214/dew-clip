@@ -47,6 +47,43 @@ export const noticedRelease = (snapshot: UpdateSnapshot | null): Release | null 
 
 const inspect = (version: string) => invoke<InstallPreview>("inspect_update", { version });
 
+export class IncompleteInstallNotice {
+  visible = false;
+  private pending: string | undefined;
+  private taking: string | undefined;
+  private ready: string | undefined;
+  private taken: Release | null = null;
+  private shown: string | undefined;
+
+  update(snapshot: UpdateSnapshot) {
+    this.ready = snapshot.ready?.version;
+    this.pending = snapshot.incompleteInstall ? this.ready : undefined;
+    if (this.taken?.version !== this.ready) this.taken = null;
+  }
+
+  next(canOpen: () => boolean): "take" | Release | null {
+    if (!this.visible || this.taking) return null;
+    if (!this.taken && (!this.pending || this.pending === this.shown)) return null;
+    if (!canOpen()) return null;
+    if (this.taken) {
+      const release = this.taken;
+      this.taken = null;
+      this.shown = release.version;
+      return release;
+    }
+    this.taking = this.pending;
+    return "take";
+  }
+
+  finish(release: Release | null) {
+    if (this.pending === this.taking) this.pending = undefined;
+    this.taking = undefined;
+    if (release && release.version === this.ready) this.taken = release;
+  }
+
+  failed() { this.taking = undefined; }
+}
+
 export const useUpdateDialogTarget = (snapshot: UpdateSnapshot | null) => {
   const [selection, select] = useState<{ version: string; incomplete?: boolean } | null>(null);
   const version = selection?.version;
@@ -66,55 +103,88 @@ export const useUpdateStatus = (canOpenDialog: () => boolean, onError: () => voi
   const manualInFlight = useRef(false);
   const canOpen = useRef(canOpenDialog);
   canOpen.current = canOpenDialog;
+  const retryIncomplete = useRef<() => void>(undefined);
+  useEffect(() => { retryIncomplete.current?.(); });
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
     let events = 0;
-    let openingIncomplete = false;
+    const notice = new IncompleteInstallNotice();
+    const dialogs = new MutationObserver(retry);
+    function retry() {
+      if (!active) return;
+      dialogs.disconnect();
+      retryIncomplete.current = undefined;
+      void openIncomplete().catch(console.error);
+    }
+    const canPresent = () => {
+      if (!active) return false;
+      if (canOpen.current()) return true;
+      // AppModal removes its portal from body when the current dialog closes.
+      dialogs.observe(document.body, { childList: true });
+      retryIncomplete.current = retry;
+      return false;
+    };
     const openIncomplete = async () => {
-      if (!active || openingIncomplete || !canOpen.current()) return;
-      openingIncomplete = true;
-      try {
-        const release = await invoke<Release | null>("take_incomplete_update");
-        if (active && release) {
-          selectDialog({ version: release.version, incomplete: true });
+      let next = notice.next(canPresent);
+      while (next === "take") {
+        try {
+          notice.finish(await invoke<Release | null>("take_incomplete_update"));
+        } catch (error) {
+          notice.failed();
+          throw error;
         }
-      } finally {
-        openingIncomplete = false;
+        next = notice.next(canPresent);
       }
+      if (next) selectDialog({ version: next.version, incomplete: true });
+    };
+    const receive = (snapshot: UpdateSnapshot) => {
+      setSnapshot(snapshot);
+      notice.update(snapshot);
+      retry();
     };
     const status = listen<UpdateSnapshot>("update-status-changed", ({ payload }) => {
       if (!active) return;
       events++;
-      setSnapshot(payload);
+      receive(payload);
     });
-    const shown = listen("clipboard-shown", () => void openIncomplete().catch(console.error));
+    let visibilityEvents = 0;
+    const visibility = (visible: boolean) => {
+      visibilityEvents++;
+      notice.visible = visible;
+      retry();
+    };
+    const shown = listen("clipboard-shown", () => visibility(true));
+    const hidden = listen("clipboard-hidden", () => visibility(false));
     const open = listen("open-update-dialog", () => {
       if (!active || !canOpen.current()) return;
       const revision = events;
       void invoke<UpdateSnapshot>("get_update_state").then((current) => {
         if (!active || !canOpen.current()) return;
         const release = noticedRelease(current);
-        if (events === revision) setSnapshot(current);
+        if (events === revision) receive(current);
         if (release) selectDialog({ version: release.version });
       }).catch(console.error);
     });
-    void status.then(async () => {
+    void Promise.all([status, shown, hidden]).then(async () => {
       const revision = events;
-      const initial = await invoke<UpdateSnapshot>("get_update_state");
+      const visibilityRevision = visibilityEvents;
+      const [initial, visible] = await Promise.all([
+        invoke<UpdateSnapshot>("get_update_state"), getCurrentWindow().isVisible(),
+      ]);
       if (!active) return;
-      if (events === revision) setSnapshot(initial);
-      if (initial.incompleteInstall) {
-        await shown;
-        if (active && await getCurrentWindow().isVisible()) await openIncomplete();
-      }
+      if (events === revision) receive(initial);
+      if (visibilityEvents === visibilityRevision) visibility(visible);
     }).catch(console.error);
     return () => {
       active = false;
+      dialogs.disconnect();
+      retryIncomplete.current = undefined;
       void status.then((off) => off()).catch(console.error);
       void open.then((off) => off()).catch(console.error);
       void shown.then((off) => off()).catch(console.error);
+      void hidden.then((off) => off()).catch(console.error);
     };
   }, [selectDialog]);
 
