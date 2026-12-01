@@ -1,0 +1,432 @@
+/* List ------------------------------------------------------------------- */
+
+.list-area {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.clipboard-list {
+  height: 100%;
+  /* Virtuoso sets touch inline. Let WebKit manage the layer across hides. */
+  -webkit-overflow-scrolling: auto !important;
+}
+
+.clipboard-list.is-repainting {
+  transform: translateZ(0);
+}
+
+/* Cards passing under a still mouse would each repaint for hover. */
+.clipboard-list.is-scrolling .card {
+  pointer-events: none;
+  transition: none;
+}
+
+.clipboard-list.is-scrolling .card * {
+  transition: none;
+}
+
+.list-row {
+  padding: 4px var(--space-page);
+}
+
+.list-row:first-child {
+  padding-top: 4px;
+}
+
+.list-footer {
+  padding: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.list-start {
+  height: 4px;
+}
+
+.list-end {
+  height: 8px;
+}
+
+.empty-state {
+  height: 100%;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 24px;
+  text-align: center;
+}
+
+.empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.empty-hint {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.error-boundary {
+  width: 100%;
+  text-align: center;
+  gap: 8px;
+}
+
+.error-boundary-body {
+  white-space: pre-line;
+}
+
+.error-boundary-detail {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+
+/* Card ------------------------------------------------------------------- */
+
+.card {
+  position: relative;
+  contain: layout style;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px 10px;
+  border-radius: var(--radius-card);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line), var(--glass-shadow);
+  transition:
+    background 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* The hovered card only lifts a little; its colour stays the same. */
+.card:hover {
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line), var(--glass-shadow-raised);
+  transform: translateY(-1.5px);
+}
+
+.card:active {
+  background: var(--glass-fill-active);
+  transform: translateY(0);
+}
+
+.card.is-selected,
+.card.is-checked {
+  background: var(--accent-soft);
+  box-shadow: var(--glass-highlight), 0 0 0 1px rgba(var(--accent-rgb), 0.55), var(--glass-shadow);
+}
+
+/* A search found its word in this card's text: a blue rim with a faint glow. */
+.card.is-search-hit {
+  box-shadow:
+    var(--glass-highlight),
+    0 0 0 1px rgba(var(--accent-rgb), 0.65),
+    0 0 12px rgba(var(--accent-rgb), 0.4),
+    var(--glass-shadow);
+}
+
+.card.is-search-hit:hover {
+  box-shadow:
+    var(--glass-highlight),
+    0 0 0 1px rgba(var(--accent-rgb), 0.65),
+    0 0 14px rgba(var(--accent-rgb), 0.45),
+    var(--glass-shadow-raised);
+}
+
+.card-main {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Name, icons and time share one bottom line, a fixed gap above the rule. */
+.card-meta {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  height: 20px;
+}
+
+.card-app {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  line-height: 16px;
+}
+
+.card-app-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+.card-app-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.card-actions {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  opacity: 0.55;
+  transition: opacity 0.16s ease;
+}
+
+/* Fades in together with the card's own hover brightening. */
+.card:hover .card-actions,
+.card.is-selected .card-actions {
+  opacity: 1;
+}
+
+/* Small versions of the 常用 pill. At rest only a hairline ring; on the
+   hovered (or keyboard-picked) card they fill in, which is what tells the
+   user which card the pointer is on. 删除 uses the same recipe in red. */
+.card-action {
+  --pill-rgb: var(--accent-rgb);
+  --pill-ink: var(--accent-ink);
+  flex: none;
+  width: 26px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--text-tertiary);
+  background: transparent;
+  box-shadow: 0 0 0 0.5px var(--glass-line-strong);
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.card-action.is-danger {
+  --pill-rgb: 229, 55, 47;
+  --pill-ink: var(--danger-ink);
+}
+
+.card:hover .card-action,
+.card.is-selected .card-action,
+.favorite-item:hover .card-action {
+  color: var(--pill-ink);
+  background: linear-gradient(180deg, rgba(var(--pill-rgb), 0.2), rgba(var(--pill-rgb), 0.12));
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px rgba(var(--pill-rgb), 0.34);
+}
+
+.card .card-action:hover,
+.favorite-item .card-action:hover {
+  background: linear-gradient(180deg, rgba(var(--pill-rgb), 0.3), rgba(var(--pill-rgb), 0.18));
+}
+
+.card .card-action:active,
+.favorite-item .card-action:active {
+  background: linear-gradient(180deg, rgba(var(--pill-rgb), 0.38), rgba(var(--pill-rgb), 0.24));
+}
+
+/* 已置顶: solid, like the 常用 button when its panel is open. */
+.card .card-action.is-active {
+  color: #fff;
+  background: var(--accent-glass-button);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.5), 0 0 0 0.5px rgba(var(--accent-strong-rgb), 0.5);
+}
+
+.card-time {
+  flex: none;
+  min-width: 36px;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.card-shortcut {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--glass-line);
+  border-radius: 4px;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+}
+
+:root[data-theme="dark"] .card-shortcut {
+  color: var(--text-secondary);
+  background: var(--badge-fill);
+}
+
+.card:hover .card-shortcut,
+.card.is-selected .card-shortcut {
+  color: var(--text-secondary);
+}
+
+.card-rule {
+  margin: var(--card-rule-gap) 0;
+  border-top: 1px dashed var(--card-rule-color);
+}
+
+.card-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-size: 13.5px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Searched: the same three lines, but a window the text can scroll in (a
+   line clamp can't), so a word further down can be brought into view. */
+.card-text.is-searched {
+  display: block;
+  -webkit-line-clamp: none;
+  max-height: calc(19px * 3);
+  overflow: hidden;
+}
+
+.card-text.is-searched.is-cut-top {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 12px);
+  mask-image: linear-gradient(180deg, transparent 0, #000 12px);
+}
+
+.card-text.is-searched.is-cut-bottom {
+  -webkit-mask-image: linear-gradient(0deg, transparent 0, #000 12px);
+  mask-image: linear-gradient(0deg, transparent 0, #000 12px);
+}
+
+.card-text.is-searched.is-cut-top.is-cut-bottom {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
+}
+
+/* The searched word itself: a light blue fill that glows a little. */
+.search-hit {
+  color: var(--search-hit-ink, inherit);
+  background: var(--search-hit-fill);
+  border-radius: 3px;
+  padding: 0 1px;
+  margin: 0 -1px;
+  box-shadow: 0 0 4px rgba(var(--accent-rgb), 0.35);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.card-text.is-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+/* Text carries its own leading; pictures need the same 2px to match the gap
+   between the app name and the rule. */
+.card-image-frame {
+  min-height: 48px;
+  margin-top: 2px;
+}
+
+/* Until the size is known. After that cardImageBox sets it inline. */
+.card-image {
+  display: block;
+  max-width: 100%;
+  max-height: 128px;
+  object-fit: contain;
+  border-radius: 7px;
+  box-shadow: 0 0 0 0.5px var(--glass-line);
+}
+
+.card-missing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 48px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.card-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.card-file-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+
+.card-file-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+
+.card-file-more {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.card-video-cover {
+  position: relative;
+  flex: none;
+  width: 56px;
+  height: 36px;
+  border-radius: 6px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.card-video-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.card-video-cover svg {
+  position: relative;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+}
+
+.card-check {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: var(--check-fill);
+  box-shadow: var(--glass-highlight), 0 0 0 1px var(--glass-line-strong);
+  transition: background 0.12s ease;
+}
+
+.card-check.is-on {
+  background: linear-gradient(180deg, var(--accent-control-light), var(--accent-control-mid));
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.5), 0 1px 2px rgba(var(--accent-strong-rgb), 0.3);
+}

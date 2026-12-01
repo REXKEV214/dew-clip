@@ -48,6 +48,7 @@ export default defineConfig(async () => ({
     },
   },
   test: {
+    css: { include: [/\?inline$/] },
     include: ["src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/artifacts/**"],
     // `npm run test:coverage`. Report only, no thresholds yet: the point is to
