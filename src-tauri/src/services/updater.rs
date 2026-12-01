@@ -4,7 +4,7 @@ mod http;
 mod install;
 
 use crate::app_state::SettingsState;
-use crate::database::DbState;
+use crate::database::{DbState, AUTOSTART_OFF_PENDING_KEY};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::repository::settings_repo::{
     SettingsRepository, SqliteSettingsRepository,
@@ -494,7 +494,7 @@ impl UpdateProgress {
 
     fn reset(&mut self, conn: &mut Connection, cache: &UpdateCache) -> AppResult<()> {
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM settings", [])?;
+        tx.execute("DELETE FROM settings WHERE key != ?1", [AUTOSTART_OFF_PENDING_KEY])?;
         crate::database::seed_defaults(&tx)?;
         tx.commit()?;
         let cleared = self.clear_downloads(cache);
@@ -1963,6 +1963,7 @@ mod tests {
 
     #[test]
     fn reset_restores_defaults_and_invalidates_an_in_flight_result() {
+        use crate::database::AUTOSTART_FIRST_RUN_KEY;
         let dirs = TestDirectory::new();
         let mut conn = settings_db();
         let mut progress = UpdateProgress::default();
@@ -1975,8 +1976,8 @@ mod tests {
             &mut conn,
         );
         conn.execute(
-            "INSERT INTO settings VALUES (?1, 'false'), (?2, '1.2.0')",
-            [ENABLED_KEY, SKIPPED_KEY],
+            "INSERT INTO settings VALUES (?1, 'false'), (?2, '1.2.0'), (?3, 'true'), (?4, 'true')",
+            [ENABLED_KEY, SKIPPED_KEY, AUTOSTART_FIRST_RUN_KEY, AUTOSTART_OFF_PENDING_KEY],
         )
         .unwrap();
         let (_, request) = progress.begin(true, 101, Instant::now()).unwrap();
@@ -1999,6 +2000,13 @@ mod tests {
                 .is_none());
         }
         assert!(!is_internal_setting(ENABLED_KEY));
+        assert!(SqliteSettingsRepository::get_raw(&conn, AUTOSTART_FIRST_RUN_KEY)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            SqliteSettingsRepository::get_raw(&conn, AUTOSTART_OFF_PENDING_KEY).unwrap().as_deref(),
+            Some("true"),
+        );
         assert_eq!(
             SqliteSettingsRepository::get_raw(&conn, ENABLED_KEY)
                 .unwrap()

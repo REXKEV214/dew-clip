@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.0 — 2026-12-01
+
+### New
+- **Title and tags when favoriting from history**: Right-clicking a history item and choosing **Add to Favorites** (or **Add Image to Favorites**, **Add Video to Favorites**, or **Add File to Favorites**) now opens a small dialog where you can add an optional title and tags, with suggestions from tags you already use.
+  - Press **Return** right away to add the item without a title or tags.
+  - If that text is already a favorite, the dialog shows its current title and tags, and saving updates them.
+  - For images, videos, and files, the dialog stays open while the file is copied and shows the reason if copying fails.
+
+### Fixed
+- **Launch at Login across updates**: Fixed an issue where **Launch at Login** stopped working after updating DewClip (and could leave a "Code Signature Invalid" crash report). Because DewClip is signed with its own certificate rather than an Apple Developer ID and has no Apple Team ID, macOS tied the previous login item to the exact app build and refused to start newer builds at login. DewClip 1.3.0 uses a standard login agent at `~/Library/LaunchAgents/io.github.rexkev214.dewclip.autostart.plist` instead, which keeps working across updates.
+  - On first launch, 1.3.0 moves an existing **Launch at Login** setting over automatically if DewClip is in `/Applications` or `~/Applications` (including subfolders). macOS may show a "Background Items Added" notification once.
+  - If you had turned **Launch at Login** off—either in DewClip or in **System Settings → General → Login Items & Extensions**—it stays off.
+  - Resetting settings no longer turns **Launch at Login** back on.
+  - If you later downgrade to 1.2.0, 1.2.0 still recognizes the login agent file so its **Launch at Login** switch can turn it off.
+
+### Upgrading
+- **In-app update from 1.2.0**: DewClip 1.2.0 downloads 1.3.0 in the background and prompts you to **Install and Reopen**. Reopening completes the **Launch at Login** move automatically. Your Accessibility permission (same signing certificate as 1.2.0), clipboard history, favorites, and settings are preserved.
+- **Manual install from the DMG**: If you install 1.3.0 by dragging `DewClip.app` from the DMG, open DewClip once before restarting your Mac; otherwise it will not start at that one login.
+- **App stored outside Applications**: If DewClip lives outside `/Applications` and `~/Applications`, open **Settings → General** after updating and turn **Launch at Login** off and back on.
+- **Unchanged**: No changes to privacy, network use, or data location.
+
 ## 1.2.0 — 2026-11-28
 
 ### New

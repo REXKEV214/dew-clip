@@ -1,4 +1,5 @@
-use rusqlite::{params, Connection, Result};
+use crate::database::AUTOSTART_FIRST_RUN_KEY;
+use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
     run_versioned_migrations(conn)?;
@@ -6,7 +7,13 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
 }
 
 fn run_versioned_migrations(conn: &Connection) -> Result<()> {
-    conn.execute(
+    let baseline = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let fresh: bool = baseline.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table')",
+        [],
+        |row| row.get(0),
+    )?;
+    baseline.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -14,17 +21,15 @@ fn run_versioned_migrations(conn: &Connection) -> Result<()> {
         [],
     )?;
 
-    let current_version: i32 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+    let current_version: i32 = baseline.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
 
     // Migration 1: Initial Baseline
     if current_version < 1 {
-        conn.execute_batch(
+        baseline.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS clipboard_history (
                 id INTEGER PRIMARY KEY,
@@ -40,8 +45,15 @@ fn run_versioned_migrations(conn: &Connection) -> Result<()> {
             );
         ",
         )?;
-        conn.execute("INSERT INTO schema_migrations (version) VALUES (1)", [])?;
+        baseline.execute("INSERT INTO schema_migrations (version) VALUES (1)", [])?;
+        if fresh {
+            baseline.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, 'true')",
+                [AUTOSTART_FIRST_RUN_KEY],
+            )?;
+        }
     }
+    baseline.commit()?;
 
     // Migration 2: Add core feature columns
     if current_version < 2 {

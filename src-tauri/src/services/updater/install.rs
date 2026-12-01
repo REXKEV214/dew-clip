@@ -409,13 +409,7 @@ mod macos {
 
     fn running_bundle() -> Option<PathBuf> {
         let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
-        let macos = executable.parent()?;
-        let contents = macos.parent()?;
-        let bundle = contents.parent()?;
-        (macos.ends_with("MacOS")
-            && contents.ends_with("Contents")
-            && bundle.extension().is_some_and(|ext| ext == "app"))
-        .then(|| bundle.to_owned())
+        crate::infrastructure::app_path::app_bundle_for_executable(&executable).map(Path::to_owned)
     }
 
     pub(super) fn prepare(

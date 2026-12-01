@@ -23,6 +23,9 @@ pub fn save_setting(
     if updater::is_internal_setting(&key) {
         return Err(AppError::Validation("update_failed".into()));
     }
+    if crate::database::is_internal_autostart_setting(&key) {
+        return Err(AppError::Validation("This setting is managed by DewClip".into()));
+    }
     if key == updater::ENABLED_KEY {
         return updater::set_enabled(&app_handle, value == "true");
     }
@@ -121,10 +124,17 @@ pub fn acquire_blur_guard(owner: String) -> Result<usize, String> {
 }
 
 #[tauri::command]
-pub fn release_blur_guard(owner: String) -> Result<usize, String> {
+pub fn release_blur_guard(
+    app_handle: AppHandle,
+    owner: String,
+    recheck_blur: Option<bool>,
+) -> Result<usize, String> {
     let owner = owner.trim();
     if owner.is_empty() {
         return Err("Blur guard owner cannot be empty".to_string());
+    }
+    if recheck_blur == Some(true) {
+        return Ok(panel::release_blur_guard_and_recheck(&app_handle, owner));
     }
     Ok(crate::global_state::release_blur_guard(owner))
 }
@@ -166,7 +176,9 @@ pub fn get_settings(
     state: State<'_, DbState>,
 ) -> AppResult<std::collections::HashMap<String, String>> {
     let mut settings = state.settings_repo.get_all()?;
-    settings.retain(|key, _| !updater::is_internal_setting(key));
+    settings.retain(|key, _| {
+        !updater::is_internal_setting(key) && !crate::database::is_internal_autostart_setting(key)
+    });
     Ok(settings)
 }
 

@@ -28,8 +28,8 @@ English · [简体中文](README.zh-CN.md)
 - **Sequential paste**: Start a collecting session from the header or menu bar so each copy queues up automatically, or launch a one-off round from Batch mode. Reorder or trim the queue in the side panel, then paste step by step with <kbd>⌥</kbd> <kbd>V</kbd> (customizable; active only while items are queued).
 
 ### Favorites
-- **Saved phrases & media**: Save phrases manually or add text, images, videos, and files from history. Media favorites are copied into DewClip's data folder so they stay available even if the original file moves or history is cleared.
-- **Organize & search**: Add optional titles and tags, drag to reorder, filter by tag, and search live across titles, tags, phrase text, and media file names.
+- **Saved phrases & media**: Save phrases manually or right-click text, images, videos, and files in history to add them. Media favorites are copied into DewClip's data folder so they stay available even if the original file moves or history is cleared; the add dialog stays open while copying and shows the reason if copying fails.
+- **Titles, tags & search**: When adding from history, a small dialog lets you set an optional title and tags (with suggestions from tags you already use)—press **Return** right away to skip them, or update the current title and tags if that text is already a favorite. Drag to reorder, filter by tag, and search live across titles, tags, phrase text, and media file names.
 
 ### On-Device OCR & Translation
 - **Local image OCR**: Uses Apple Vision on your Mac to recognize Simplified Chinese, Traditional Chinese, and English text in copied images for search and one-click "Paste as Text".
@@ -42,7 +42,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Installation
 
-Download `DewClip_1.2.0.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
+Download `DewClip_1.3.0.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
 
 1. Open the `.dmg` and drag `DewClip.app` into **Applications**.
 2. Launch DewClip from **Applications**.
@@ -82,7 +82,7 @@ Download `DewClip_1.2.0.dmg` (Apple silicon) from [GitHub Releases](https://gith
 
 ### Permissions & System Prompts
 - **Accessibility (recommended)**: Used only to simulate <kbd>⌘</kbd> <kbd>V</kbd> for automatic, batch, and sequential pasting. Without it, DewClip still records and searches history, and clicking an item copies it so you can paste manually with <kbd>⌘</kbd> <kbd>V</kbd>.
-- **Launch at Login**: On a fresh install launched from Applications, DewClip enables Launch at Login once (macOS may show a "Background Items Added" notification). You can toggle it off anytime in **Settings → General**.
+- **Launch at Login**: Uses a standard login agent (`~/Library/LaunchAgents/io.github.rexkev214.dewclip.autostart.plist`) so it keeps working across updates. On a fresh install launched from Applications, DewClip enables Launch at Login once (macOS may show a "Background Items Added" notification). You can toggle it off anytime in **Settings → General** (which removes the login agent file; resetting settings does not turn it back on).
 - **Folder access**: Asked by macOS on demand only when you copy or open files inside protected folders such as Desktop or Downloads.
 - **Keychain access**: Prompted only if you save a third-party translation API key.
 
@@ -107,11 +107,15 @@ DewClip has no accounts, no analytics, and no cloud sync. It only connects to th
 <details>
 <summary><strong>How do I update DewClip?</strong></summary>
 
-**Upgrading from 1.0.x or 1.1.x to 1.2.0**
+**Updating to 1.3.0 from 1.2.0**
 
-DewClip 1.1.0 can only notify you about 1.2.0 and link to the release page (1.0.0 has no update check), so upgrading to 1.2.0 is manual: download `DewClip_1.2.0.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one. Your clipboard history, favorites, and settings are preserved.
+DewClip 1.2.0 downloads 1.3.0 in the background and notifies you when it is ready—click **Install and Reopen** to update. Because 1.3.0 uses the same signing certificate as 1.2.0, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved. Reopening automatically moves an existing **Launch at Login** setting to the new login agent (for apps in `/Applications` or `~/Applications`, including subfolders); macOS may show a "Background Items Added" notification once, and if you had Launch at Login turned off (in DewClip or in **System Settings → General → Login Items & Extensions**), it stays off. If you keep DewClip outside `/Applications` and `~/Applications`, toggle **Launch at Login** off and back on in **Settings → General** after updating.
 
-**From 1.2.0 onward (in-app updates)**
+**Updating manually (from a DMG, or from 1.0.x / 1.1.x)**
+
+Download `DewClip_1.3.0.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). Open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
+
+**How in-app updates work**
 
 - By default, DewClip checks GitHub Releases once a day and downloads the release `.dmg` in the background to `~/Library/Caches/io.github.rexkev214.dewclip/updates/`. Only GitHub release download hosts are accepted, and both file size and SHA-256 are verified against GitHub's published checksum.
 - Automatic background downloads are skipped on metered connections (such as a Personal Hotspot) and in Low Data Mode, give up if stalled for 15 seconds or slower than about 100 KB/s, and retry an hour later. Clicking **Check for Updates** at the bottom of Settings starts the download right away, including on metered connections or in Low Data Mode.
@@ -150,7 +154,7 @@ Open **Settings → Translation** and switch to **DeepL** or an **OpenAI-compati
 <details>
 <summary><strong>How do I completely uninstall DewClip?</strong></summary>
 
-1. If **Launch at Login** is enabled, turn it off in **Settings → General**.
+1. If **Launch at Login** is enabled, turn it off in **Settings → General** before deleting the app so its login agent file is removed automatically. *(If you already deleted the app, the leftover file in `~/Library/LaunchAgents` is harmless and does nothing once the app is gone; step 4 below removes it, or you can delete it by hand.)*
 2. Quit DewClip from the menu bar icon (or Activity Monitor if the icon is hidden).
 3. Move `/Applications/DewClip.app` to the Trash.
 4. Remove local data, caches, preferences, and any LaunchAgent file:

@@ -7,6 +7,8 @@ use crate::app_state::{AppDataDir, EncryptionQueueState, PasteQueue, SessionHist
 use crate::database::{self, DbState};
 use crate::global_state::*;
 use crate::info;
+#[cfg(target_os = "macos")]
+use crate::infrastructure::macos_api::login_item::LoginIdentity;
 use crate::infrastructure::macos_api::window::{self as panel, WindowPinMode, PIN_MODE_KEY};
 use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
 use crate::infrastructure::repository::settings_repo::{
@@ -164,6 +166,11 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     crate::app::commands::thumbnail_cmd::init_thumbnail_cache(app.handle());
     crate::app::data_directory::prepare_session(&app_dir)?;
     setup_state(app, conn_arc.clone(), &settings, app_dir.clone());
+    #[cfg(target_os = "macos")]
+    app.manage(LoginIdentity::from_config(
+        &app.config().identifier,
+        cfg!(debug_assertions),
+    ));
     app.manage(updater::UpdateState::load(
         app.package_info().version.clone(),
         &conn_arc.lock().unwrap(),
@@ -497,49 +504,18 @@ fn setup_main_window(app: &App, s: &StartupSettings) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-/// New installs launch at login. Runs once, on the first start of a fresh
-/// database (see `database::AUTOSTART_PENDING_KEY`); upgrades never touch the
-/// user's login items.
-fn enable_autostart_on_first_run(db_state: &DbState) {
-    if db_state.settings_repo.get(database::AUTOSTART_PENDING_KEY).ok().flatten().is_none() {
-        return;
-    }
-    let done = || {
-        if let Ok(conn) = db_state.conn.lock() {
-            let _ = conn.execute("DELETE FROM settings WHERE key = ?1", [database::AUTOSTART_PENDING_KEY]);
-        }
-    };
-    // Dev builds and the portable exe move around; a login item would point
-    // at a stale path.
-    if cfg!(debug_assertions) || cfg!(feature = "portable") {
-        return;
-    }
-    // Run from the mounted DMG or a quarantine copy (App Translocation): the
-    // path is temporary, so wait for a start from the installed location.
-    #[cfg(target_os = "macos")]
-    if let Ok(exe) = std::env::current_exe() {
-        let path = exe.to_string_lossy();
-        if path.starts_with("/Volumes/") || path.contains("/AppTranslocation/") {
-            return;
-        }
-    }
-    use crate::app::commands::system_cmd::{apply_autostart, is_autostart_enabled};
-    let _ = apply_autostart(true);
-    if is_autostart_enabled().unwrap_or(false) {
-        done();
-    } else if login_item_switched_off() {
-        // Registered, but the user switched the app off in System Settings
-        // before (a reinstall): their choice, and nothing left to retry.
-        done();
-    } else {
-        eprintln!(">>> [STARTUP] enabling launch at login failed; retrying next start");
-    }
-}
-
 #[cfg(target_os = "macos")]
-fn login_item_switched_off() -> bool {
+fn reconcile_login_items(app: &App) -> crate::error::AppResult<()> {
     use crate::infrastructure::macos_api::login_item;
-    login_item::available() && login_item::requires_approval()
+    let home = app.path().home_dir()?;
+    let db = app.state::<DbState>();
+    let mut conn = db.conn.lock().unwrap();
+    login_item::reconcile_on_start(
+        &mut conn,
+        &home,
+        &app.config().identifier,
+        *app.state::<LoginIdentity>(),
+    )
 }
 
 
@@ -547,8 +523,10 @@ fn login_item_switched_off() -> bool {
 fn start_services(app: &App, s: &StartupSettings, app_handle: AppHandle) {
     crate::services::clipboard::start_clipboard_monitor(app_handle.clone());
 
-    let db_state = app.state::<DbState>();
-    enable_autostart_on_first_run(&db_state);
+    #[cfg(target_os = "macos")]
+    if let Err(error) = reconcile_login_items(app) {
+        crate::error!("[autostart] Could not reconcile login items: {error}");
+    }
     // Register initial hotkey
     let hotkey_str = s.main_hotkey.clone();
     {

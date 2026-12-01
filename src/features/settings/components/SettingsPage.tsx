@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, message, open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -77,6 +77,8 @@ const SettingsPage = ({
   const toggleSection = (id: string) => setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
 
   const [autostart, setAutostart] = useState(false);
+  const autostartRead = useRef(0);
+  const changingAutostart = useRef(false);
   const [accessibilityGranted, setAccessibilityGranted] = useState(true);
   const [dataPath, setDataPath] = useState("");
   const [installedApps, setInstalledApps] = useState<InstalledAppOption[]>([]);
@@ -84,8 +86,36 @@ const SettingsPage = ({
   const [appSelector, setAppSelector] = useState<string | null>(null);
   const [hasFixedPosition, setHasFixedPosition] = useState(false);
 
+  const refreshAutostart = useCallback(async () => {
+    const read = ++autostartRead.current;
+    try {
+      const enabled = await invoke<boolean>("is_autostart_enabled");
+      if (read === autostartRead.current) setAutostart(enabled);
+    } catch (error) {
+      console.error(error);
+    }
+  }, []);
+
   useEffect(() => {
-    invoke<boolean>("is_autostart_enabled").then(setAutostart).catch(console.error);
+    void refreshAutostart();
+    window.addEventListener("focus", refreshAutostart);
+    return () => window.removeEventListener("focus", refreshAutostart);
+  }, [refreshAutostart]);
+
+  const changeAutostart = async (enabled: boolean) => {
+    if (changingAutostart.current) return;
+    changingAutostart.current = true;
+    try {
+      await invoke("toggle_autostart", { enabled });
+    } catch (error) {
+      pushToast(formatError(error, t), 4000);
+    } finally {
+      await refreshAutostart();
+      changingAutostart.current = false;
+    }
+  };
+
+  useEffect(() => {
     invoke<string>("get_data_path").then(setDataPath).catch(console.error);
     invoke<boolean>("has_fixed_window_position").then(setHasFixedPosition).catch(console.error);
     invoke<{ name: string; path: string }[]>("scan_installed_apps")
@@ -221,10 +251,7 @@ const SettingsPage = ({
           <Toggle
             label={t("autostart")}
             checked={autostart}
-            onChange={(enabled) => {
-              setAutostart(enabled);
-              invoke("toggle_autostart", { enabled }).catch(() => setAutostart(!enabled));
-            }}
+            onChange={changeAutostart}
           />
         </Row>
         <Row label={t("silent_start")} hint={t("silent_start_hint")}>

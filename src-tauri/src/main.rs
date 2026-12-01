@@ -44,9 +44,7 @@ fn main() -> AppResult<()> {
         // Launching the app again brings the running instance forward: the way
         // back when the tray icon is hidden and the hotkey is forgotten.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            // A login-item start (--minimized / --autostart) is not the user
-            // asking for the window. On macOS, registering the login item
-            // starts one right away while the app is already running.
+            // A repeated login launch leaves the running window alone.
             if args.iter().any(|arg| arg == "--minimized" || arg == "--autostart") {
                 return;
             }
@@ -169,6 +167,7 @@ fn main() -> AppResult<()> {
             app::commands::get_image_thumbnail,
             app::commands::get_video_thumbnail,
             app::commands::list_favorites,
+            app::commands::prepare_favorite_from_entry,
             app::commands::add_favorite_from_entry,
             app::commands::add_favorite_text,
             app::commands::update_favorite_text,
