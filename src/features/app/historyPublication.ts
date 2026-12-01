@@ -1,0 +1,65 @@
+import type { ClipboardEntry } from "../../shared/types";
+
+export interface HistoryPage {
+  rows: ClipboardEntry[];
+  hasMore: boolean;
+  loading: boolean;
+  settledQuery: string | null;
+}
+
+export const EMPTY_HISTORY: HistoryPage = {
+  rows: [], hasMore: false, loading: false, settledQuery: null,
+};
+
+/** The current rows also supply pagination offsets while React is suspended. */
+export function createHistoryPublication(canPublish: () => boolean, publish: (page: HistoryPage) => void) {
+  let current = EMPTY_HISTORY;
+  let published = current;
+  let refreshPending = false;
+  let queryRevision = 0;
+  let firstPageRequest: number | null = null;
+
+  const flush = () => {
+    if (!canPublish() || published === current || refreshPending) return;
+    published = current;
+    publish(current);
+  };
+
+  return {
+    get current() { return current; },
+    get refreshPending() { return refreshPending; },
+    get queryRevision() { return queryRevision; },
+    get queryInFlight() { return firstPageRequest === queryRevision; },
+    isCurrentQueryPublished(page: HistoryPage, query: string) {
+      return !refreshPending && current === page && page.settledQuery === query;
+    },
+    startQuery() {
+      firstPageRequest = ++queryRevision;
+      return queryRevision;
+    },
+    endQuery(revision: number) {
+      if (firstPageRequest === revision) firstPageRequest = null;
+    },
+    deferRefresh() {
+      refreshPending = true;
+      // A reply from before the hidden change cannot replace the staged rows.
+      queryRevision++;
+    },
+    finishFailedRefresh() {
+      refreshPending = false;
+      flush();
+    },
+    update(changes: Partial<HistoryPage>) {
+      current = { ...current, ...changes };
+      flush();
+    },
+    replaceQuery(revision: number, changes: Omit<HistoryPage, "loading">) {
+      if (revision !== queryRevision) return false;
+      refreshPending = false;
+      current = { ...current, ...changes };
+      flush();
+      return true;
+    },
+    flush,
+  };
+}

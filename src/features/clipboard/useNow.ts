@@ -38,22 +38,34 @@ export const setClockVisible = (visible: boolean) => {
 
 export const isClockRunning = () => timer !== null;
 
+export const syncClockVisibility = (state: DocumentVisibilityState) =>
+  setClockVisible(state === "visible");
+
 const watchWindow = () => {
   if (watching) return;
   watching = true;
+  let panelHidden = false;
+  const syncVisibility = () => syncClockVisibility(panelHidden ? "hidden" : document.visibilityState);
   if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", () => setClockVisible(document.visibilityState !== "hidden"));
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
   }
   if (isTauriRuntime()) {
-    void listen("clipboard-hidden", () => setClockVisible(false));
-    void listen("clipboard-shown", () => setClockVisible(true));
+    void listen("clipboard-hidden", () => {
+      panelHidden = true;
+      syncVisibility();
+    });
+    void listen("clipboard-shown", () => {
+      panelHidden = false;
+      syncVisibility();
+    });
   }
 };
 
 /** Shared by every card; returns the unsubscribe. */
 export const subscribeClock = (listener: (now: number) => void) => {
-  listeners.add(listener);
   watchWindow();
+  listeners.add(listener);
   startTimer();
   return () => {
     listeners.delete(listener);

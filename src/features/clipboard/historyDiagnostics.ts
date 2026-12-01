@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TYPE_FILTERS } from "../../shared/lib/clipboardTypes";
+import { countCardsInHistoryViewport, historyListPadding, historyViewport } from "./historyViewport";
 
-type Scenario = "top" | "middle" | "empty" | "idle" | "rapid" | "silent";
-type Status = { log: string; automatic: Scenario | null };
+type Scenario = "top" | "middle" | "empty" | "idle" | "long" | "rapid" | "silent";
+type Status = { log: string; automatic: { scenario: Scenario; cycles: number } | null };
 const delayedSamples = [50, 250];
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
@@ -20,16 +21,11 @@ function measure() {
     const { x, y, width, height } = element.getBoundingClientRect();
     return { x, y, width, height };
   };
-  const paddingTop = scroll?.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']");
+  const readyViewport = scroll ? historyViewport(scroll) : null;
   const center = viewport && viewport.width > 0 && viewport.height > 0
     ? document.elementFromPoint(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
     : null;
-  const inViewport = viewport ? cards.filter((card) => {
-    const { top, bottom, left, right, width, height } = card.getBoundingClientRect();
-    return width > 0 && height > 0 &&
-      top < Math.min(viewport.bottom, window.innerHeight) && bottom > Math.max(viewport.top, 0) &&
-      left < Math.min(viewport.right, window.innerWidth) && right > Math.max(viewport.left, 0);
-  }).length : 0;
+  const inViewport = scroll && readyViewport ? countCardsInHistoryViewport(scroll, readyViewport) : 0;
   return {
     visibilityState: document.visibilityState,
     items: area?.dataset.historyItems === undefined ? null : Number(area.dataset.historyItems),
@@ -41,7 +37,7 @@ function measure() {
       scrollTop: scroll.scrollTop,
       scrollHeight: scroll.scrollHeight,
     } : null,
-    paddingTop: paddingTop ? getComputedStyle(paddingTop).paddingTop : null,
+    paddingTop: scroll ? historyListPadding(scroll) : null,
     cards: cards.length,
     inViewport,
     firstCards: cards.slice(0, 3).map(rect),
@@ -121,6 +117,7 @@ export async function startHistoryDiagnostics() {
     else clear();
   };
   document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("history-list-remount", () => sample("remount"));
   await Promise.all([
     listen("clipboard-hidden", () => { clear(); shownAt = null; }),
     listen("clipboard-shown", () => {
@@ -181,5 +178,8 @@ export async function startHistoryDiagnostics() {
     stop: () => { stopRequested = true; },
   } });
   console.info("DewClip history diagnostics", status.log);
-  if (status.automatic) console.info("DewClip history soak", await soak(status.automatic));
+  if (status.automatic) {
+    const { scenario, cycles } = status.automatic;
+    console.info("DewClip history soak", await soak(scenario, cycles));
+  }
 }

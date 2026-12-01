@@ -26,6 +26,7 @@ pub(crate) enum Scenario {
     Middle,
     Empty,
     Idle,
+    Long,
     Rapid,
     Silent,
 }
@@ -37,6 +38,7 @@ impl Scenario {
             "middle" => Ok(Self::Middle),
             "empty" => Ok(Self::Empty),
             "idle" => Ok(Self::Idle),
+            "long" => Ok(Self::Long),
             "rapid" => Ok(Self::Rapid),
             "silent" => Ok(Self::Silent),
             _ => Err(format!("Unknown DEWCLIP_SHOW_HIDE_SOAK scenario: {value}")),
@@ -46,15 +48,45 @@ impl Scenario {
     fn hidden_time(self) -> Duration {
         match self {
             Self::Idle => Duration::from_secs(180),
+            Self::Long => Duration::from_secs(30),
             Self::Rapid => Duration::from_millis(40),
             _ => Duration::from_millis(250),
         }
     }
 }
 
+#[derive(Clone, Copy, Serialize)]
+struct AutomaticSoak {
+    scenario: Scenario,
+    cycles: u16,
+}
+
+impl AutomaticSoak {
+    fn parse(scenario: &OsStr, cycles: Option<&OsStr>) -> Result<Self, String> {
+        let scenario = scenario
+            .to_str()
+            .ok_or("DEWCLIP_SHOW_HIDE_SOAK must be valid Unicode")?;
+        let scenario = Scenario::parse(scenario)?;
+        let silent = matches!(scenario, Scenario::Silent);
+        let cycles = match cycles {
+            Some(value) => value
+                .to_str()
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|cycles| (1..=500).contains(cycles))
+                .ok_or("DEWCLIP_SHOW_HIDE_SOAK_CYCLES must be an integer from 1 to 500")?,
+            None if silent => 1,
+            None => 50,
+        };
+        if silent && cycles != 1 {
+            return Err("Silent startup requires exactly one soak cycle".into());
+        }
+        Ok(Self { scenario, cycles })
+    }
+}
+
 pub(crate) struct Diagnostics {
     pub(crate) root: PathBuf,
-    automatic: Option<Scenario>,
+    automatic: Option<AutomaticSoak>,
     cycle: Mutex<()>,
     samples: std::sync::Mutex<File>,
 }
@@ -65,17 +97,20 @@ impl Diagnostics {
             identifier,
             std::env::var("DEWCLIP_HISTORY_DIAGNOSTICS").as_deref() == Ok("1"),
             std::env::var_os("DEWCLIP_SHOW_HIDE_SOAK").as_deref(),
+            std::env::var_os("DEWCLIP_SHOW_HIDE_SOAK_CYCLES").as_deref(),
         )
     }
 
-    fn start(identifier: &str, enabled: bool, soak: Option<&OsStr>) -> Option<Self> {
+    fn start(
+        identifier: &str,
+        enabled: bool,
+        soak: Option<&OsStr>,
+        cycles: Option<&OsStr>,
+    ) -> Option<Self> {
         let result = (|| {
             let automatic = match soak {
                 Some(value) if value != "0" => {
-                    let value = value.to_str().ok_or_else(|| {
-                        std::io::Error::other("DEWCLIP_SHOW_HIDE_SOAK must be valid Unicode")
-                    })?;
-                    Some(Scenario::parse(value).map_err(std::io::Error::other)?)
+                    Some(AutomaticSoak::parse(value, cycles).map_err(std::io::Error::other)?)
                 }
                 _ => None,
             };
@@ -95,7 +130,7 @@ impl Diagnostics {
         }
     }
 
-    fn create(identifier: &str, automatic: Option<Scenario>) -> std::io::Result<Self> {
+    fn create(identifier: &str, automatic: Option<AutomaticSoak>) -> std::io::Result<Self> {
         if identifier != DEV_ID {
             return Err(std::io::Error::other(format!(
                 "History diagnostics require {DEV_ID}"
@@ -130,14 +165,14 @@ impl Diagnostics {
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('app.onboarding_done', 'true')",
             [],
         )?;
-        if let Some(scenario) = self.automatic {
+        if let Some(soak) = self.automatic {
             seed_history(
                 conn,
                 &self.root,
                 HISTORY_ROWS,
                 chrono::Utc::now().timestamp_millis(),
             )?;
-            if matches!(scenario, Scenario::Silent) {
+            if matches!(soak.scenario, Scenario::Silent) {
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('app.silent_start', 'true')",
                     [],
@@ -202,7 +237,7 @@ pub(crate) fn guard(
 #[derive(Serialize)]
 pub(crate) struct Status {
     log: PathBuf,
-    automatic: Option<Scenario>,
+    automatic: Option<AutomaticSoak>,
 }
 
 #[tauri::command]
@@ -370,7 +405,7 @@ mod tests {
 
     #[test]
     fn invalid_soak_disables_diagnostics_even_when_the_probe_is_enabled() {
-        assert!(Diagnostics::start(DEV_ID, true, Some(OsStr::new("invalid"))).is_none());
+        assert!(Diagnostics::start(DEV_ID, true, Some(OsStr::new("invalid")), None).is_none());
     }
 
     #[test]
@@ -378,9 +413,30 @@ mod tests {
         assert!(Diagnostics::start(
             "io.github.rexkev214.dewclip",
             false,
-            Some(OsStr::new("top"))
+            Some(OsStr::new("top")),
+            None,
         )
         .is_none());
+    }
+
+    #[test]
+    fn long_soaks_wait_thirty_seconds_and_keep_the_default_cycle_counts() {
+        let long = AutomaticSoak::parse(OsStr::new("long"), None).unwrap();
+        assert_eq!(long.scenario.hidden_time(), Duration::from_secs(30));
+        assert_eq!(long.cycles, 50);
+        let silent = AutomaticSoak::parse(OsStr::new("silent"), None).unwrap();
+        assert_eq!(silent.cycles, 1);
+    }
+
+    #[test]
+    fn automatic_soaks_validate_cycle_overrides() {
+        let parse = |value| AutomaticSoak::parse(OsStr::new("long"), Some(OsStr::new(value)));
+        assert_eq!(parse("1").unwrap().cycles, 1);
+        assert_eq!(parse("500").unwrap().cycles, 500);
+        for invalid in ["0", "501", "2.5", ""] {
+            assert!(parse(invalid).is_err());
+        }
+        assert!(AutomaticSoak::parse(OsStr::new("silent"), Some(OsStr::new("2"))).is_err());
     }
 
     #[test]

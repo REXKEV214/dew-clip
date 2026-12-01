@@ -785,6 +785,12 @@ p {
 
 .clipboard-list {
   height: 100%;
+  /* Virtuoso sets touch inline. Let WebKit manage the layer across hides. */
+  -webkit-overflow-scrolling: auto !important;
+}
+
+.clipboard-list.is-repainting {
+  transform: translateZ(0);
 }
 
 /* Cards passing under a still mouse would each repaint for hover. */

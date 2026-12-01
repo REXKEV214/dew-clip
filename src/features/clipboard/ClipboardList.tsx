@@ -1,7 +1,8 @@
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Virtuoso, type Components, type VirtuosoHandle } from "react-virtuoso";
 import type { ReactNode } from "react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
+import { historyViewport, nudgeHistoryPaint, resetHistoryScroll, watchHistoryViewport } from "./historyViewport";
 
 /**
  * Rows get ready this far outside the view, in px, so pictures are in before
@@ -10,7 +11,7 @@ import type { ClipboardEntry, Translate } from "../../shared/types";
 const LIST_RENDER_AHEAD = { top: 300, bottom: 600 };
 
 export interface ClipboardListHandle {
-  scrollToTop: () => void;
+  resetForShow: (show: AbortSignal) => boolean;
 }
 
 interface ClipboardListProps {
@@ -20,6 +21,8 @@ interface ClipboardListProps {
   searching: boolean;
   hasMore: boolean;
   loading: boolean;
+  show: AbortSignal | null;
+  queryReady: boolean;
   selectedIndex: number | null;
   onLoadMore: () => void;
   renderItem: (item: ClipboardEntry, index: number) => ReactNode;
@@ -42,13 +45,37 @@ const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
 const itemKey = (_index: number, item: ClipboardEntry) => item.id;
 
 const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
-  ({ t, items, loaded, searching, hasMore, loading, selectedIndex, onLoadMore, renderItem }, ref) => {
+  ({ t, items, loaded, searching, hasMore, loading, show, queryReady, selectedIndex, onLoadMore, renderItem }, ref) => {
     const virtuosoRef = useRef<VirtuosoHandle>(null);
     const scrollerRef = useRef<HTMLElement | null>(null);
+    const scrolledFor = useRef<AbortSignal | null>(null);
+    const [scroller, setScrollerElement] = useState<HTMLElement | null>(null);
+    const [listKey, setListKey] = useState(0);
 
-    useImperativeHandle(ref, () => ({
-      scrollToTop: () => virtuosoRef.current?.scrollTo({ top: 0, behavior: "auto" }),
-    }));
+    const resetForShow = useCallback((signal: AbortSignal) => {
+      const scroller = scrollerRef.current;
+      if (signal.aborted || !scroller) return false;
+      nudgeHistoryPaint(scroller, signal);
+      if (scrolledFor.current === signal || !historyViewport(scroller)) return false;
+      const reset = resetHistoryScroll(scroller, () => virtuosoRef.current?.scrollTo({ top: 0, behavior: "auto" }));
+      if (reset) scrolledFor.current = signal;
+      return reset;
+    }, []);
+    useImperativeHandle(ref, () => ({ resetForShow }), [resetForShow]);
+
+    const hasItems = items.length > 0;
+    useLayoutEffect(() => {
+      if (!queryReady || !hasItems || !scroller || !show) return;
+      return watchHistoryViewport(scroller, show, () => resetForShow(show), () => {
+        if (import.meta.env.DEV) {
+          console.info("[history] Remounting the blank clipboard list");
+          if ("__DEWCLIP_HISTORY_DIAGNOSTICS__" in window) {
+            window.dispatchEvent(new Event("history-list-remount"));
+          }
+        }
+        setListKey((key) => key + 1);
+      });
+    }, [hasItems, queryReady, resetForShow, scroller, show]);
 
     useEffect(() => {
       if (selectedIndex !== null) {
@@ -58,6 +85,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
 
     const setScroller = useCallback((element: HTMLElement | Window | null) => {
       scrollerRef.current = element instanceof HTMLElement ? element : null;
+      setScrollerElement(scrollerRef.current);
     }, []);
     // Set directly: a render per scroll start would cost more than it saves.
     const markScrolling = useCallback(
@@ -84,6 +112,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
 
     return (
       <Virtuoso
+        key={listKey}
         ref={virtuosoRef}
         scrollerRef={setScroller}
         isScrolling={markScrolling}

@@ -11,6 +11,7 @@ import RecordingPauseBanner, { useRecordingPause } from "./features/app/Recordin
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
+import { blurPanelButtonOnShow, createPanelShows } from "./features/app/panelShows";
 import { useHistorySelection } from "./features/app/useHistorySelection";
 import { useSidePanel } from "./features/app/useSidePanel";
 import { usePasteActions } from "./features/app/usePasteActions";
@@ -120,11 +121,20 @@ const App = () => {
 
   const searchRef = useRef<SearchBoxHandle | null>(null);
   const listRef = useRef<ClipboardListHandle | null>(null);
+  const publishHistoryRef = useRef(true);
+  const [visibilityRevision, reviseVisibility] = useState(0);
+  const [historyShow, setHistoryShow] = useState<AbortSignal | null>(null);
+  const canPublishHistory = useCallback(
+    () => publishHistoryRef.current && document.visibilityState === "visible",
+    [],
+  );
 
-  const { items, hasMore, loading, loaded, settled, loadMore, refetch, removeItems } = useHistory(
+  const { items, hasMore, loading, loaded, settled, readyForViewport, loadMore, refetch, removeItems } = useHistory(
     search,
     typeFilter,
-    ready
+    ready,
+    canPublishHistory,
+    visibilityRevision,
   );
   const { panel, open: openPanel, close: closePanel } = useSidePanel();
   const batchMode = panel.kind === "batch";
@@ -562,18 +572,27 @@ const App = () => {
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    const subscriptions = [
-      // Each opening starts unfiltered: a filter is for digging one item out.
-      listen("clipboard-shown", () => {
+    const shows = createPanelShows((show, reset) => {
+      if (reset) {
+        const dialogOpen = hasOpenDialog();
         // A button left focused (the close button, Back) shows a focus ring when the panel reopens.
-        // An open dialog keeps its focus so its focus trap and default button still work.
-        const focused = document.activeElement;
-        if (focused instanceof HTMLButtonElement && !hasOpenDialog()) focused.blur();
+        blurPanelButtonOnShow(dialogOpen);
+        // Each opening starts unfiltered. The search text and open dialog stay in place.
         setTypeFilter(null);
         clearSelection();
-        listRef.current?.scrollToTop();
-        if (sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
-      }),
+        listRef.current?.resetForShow(show);
+        if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
+      }
+      publishHistoryRef.current = true;
+      reviseVisibility((revision) => revision + 1);
+      setHistoryShow(show);
+    }, () => { publishHistoryRef.current = false; });
+    const onVisibilityChange = () => shows.visibilityChanged(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    onVisibilityChange();
+    const subscriptions = [
+      listen("clipboard-shown", shows.shown),
+      listen("clipboard-hidden", shows.hidden),
       listen<boolean>("window-pinned-changed", ({ payload }) => updateWindowPinned(payload)),
       // The wake shortcut tried to hide a window pinned above other apps.
       listen("window-pinned-close-blocked", () => {
@@ -588,6 +607,8 @@ const App = () => {
       }),
     ];
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
   }, [cancelPreview, clearSelection, openQueuePanel, updateWindowPinned]);
@@ -801,7 +822,7 @@ const App = () => {
               className="list-area"
               {...(import.meta.env.DEV && "__DEWCLIP_HISTORY_DIAGNOSTICS__" in window ? {
                 "data-history-items": items.length,
-                "data-history-ready": loaded && !searchPending,
+                "data-history-ready": readyForViewport && !searchPending,
               } : {})}
             >
               <ClipboardList
@@ -812,6 +833,8 @@ const App = () => {
                 searching={search.length > 0 || typeFilter !== null}
                 hasMore={hasMore}
                 loading={loading}
+                show={historyShow}
+                queryReady={readyForViewport && !searchPending}
                 selectedIndex={selectedIndex}
                 onLoadMore={loadMoreItems}
                 renderItem={renderItem}
