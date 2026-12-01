@@ -489,9 +489,18 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
     if !has_column(conn, "favorites", "is_encrypted")? {
         conn.execute_batch("ALTER TABLE favorites ADD COLUMN is_encrypted INTEGER NOT NULL DEFAULT 0;")?;
     }
+    for name in ["image_width", "image_height"] {
+        if !has_column(conn, "clipboard_history", name)? {
+            conn.execute_batch(&format!("ALTER TABLE clipboard_history ADD COLUMN {name} INTEGER;"))?;
+        }
+    }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_history_display_order ON clipboard_history
               (is_pinned DESC, (CASE WHEN is_pinned = 1 THEN pinned_order ELSE 0 END) DESC,
+               sort_at DESC, id DESC);
+         CREATE INDEX IF NOT EXISTS idx_history_type_display_order ON clipboard_history
+              ((CASE WHEN content_type = 'rich_text' THEN 'text' ELSE content_type END),
+               is_pinned DESC, (CASE WHEN is_pinned = 1 THEN pinned_order ELSE 0 END) DESC,
                sort_at DESC, id DESC);
          CREATE TABLE IF NOT EXISTS pending_attachment_deletions (
              path TEXT PRIMARY KEY,
@@ -576,6 +585,9 @@ mod tests {
             for (query, expected) in queries.iter().zip(&before) {
                 assert_eq!(rows(&conn, query), *expected, "{query}");
             }
+            assert_eq!(rows(&conn, "SELECT image_width, image_height FROM clipboard_history ORDER BY id"),
+                vec![vec![rusqlite::types::Value::Null; 2]; 3]);
+            assert_eq!(conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get::<_, i32>(0)).unwrap(), 21);
         }
         let repo = SqliteClipboardRepository::new(Arc::new(Mutex::new(conn)));
         let history = repo.get_history_sorted(10, 0, None, ClipboardSortMode::Manual).unwrap();
@@ -588,6 +600,25 @@ mod tests {
         assert_eq!(image[0].id, 3);
         assert!(image[0].ocr_match);
         assert_eq!(repo.search_filtered("needle", 1, false, false, Some("text")).unwrap()[0].id, 2);
+    }
+
+    #[test]
+    fn schema_21_adds_each_image_dimension_independently() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_versioned_migrations(&conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE clipboard_history ADD COLUMN image_width INTEGER;
+             INSERT INTO clipboard_history (content_type, content, source_app, timestamp, preview, image_width)
+             VALUES ('image', '/old/shot.png', 'Preview', 1, 'Image', 1024);",
+        ).unwrap();
+        for _ in 0..2 {
+            run_migrations(&conn).unwrap();
+            let dimensions = conn.query_row("SELECT image_width, image_height FROM clipboard_history", [], |row| {
+                Ok((row.get::<_, Option<u32>>(0)?, row.get::<_, Option<u32>>(1)?))
+            }).unwrap();
+            assert_eq!(dimensions, (Some(1024), None));
+            assert_eq!(conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get::<_, i32>(0)).unwrap(), 21);
+        }
     }
 
     #[test]

@@ -599,24 +599,16 @@ pub async fn paste_batch(
     result?;
     restored?;
 
-    let mut history_changed = false;
-    let mut result = Ok(());
     for source in sources {
-        match handle_post_paste_actions(
+        handle_post_paste_actions(
             &app_handle,
             &state,
             Some(source),
             delete_after_use.unwrap_or(false),
             move_to_top,
-        ).await {
-            Ok(changed) => history_changed |= changed,
-            Err(error) => { result = Err(error); break; }
-        }
+        ).await?;
     }
-    if history_changed {
-        let _ = app_handle.emit("clipboard-changed", ());
-    }
-    result
+    Ok(())
 }
 
 pub(super) async fn handle_window_focus_for_paste(app_handle: &tauri::AppHandle) -> AppResult<()> {
@@ -1039,10 +1031,7 @@ async fn perform_paste_action(
     paste_to_target_and_then(PasteTarget::previous_app(), async {
         // Hide after paste if not pinned
         hide_window_after_paste(app_handle).await;
-        if handle_post_paste_actions(app_handle, state, source, delete_after_use, move_to_top).await? {
-            let _ = app_handle.emit("clipboard-changed", ());
-        }
-        Ok(())
+        handle_post_paste_actions(app_handle, state, source, delete_after_use, move_to_top).await
     })
     .await
 }
@@ -1082,13 +1071,13 @@ pub(super) async fn handle_post_paste_actions(
     source: Option<EntryIdentity>,
     delete_after_use: bool,
     move_to_top: Option<bool>,
-) -> AppResult<bool> {
-    let Some(source) = source else { return Ok(false); };
+) -> AppResult<()> {
+    let Some(source) = source else { return Ok(()); };
     let change = record_paste_history(app_handle, state, source, delete_after_use, move_to_top)?;
     if matches!(change, Some(PasteHistoryChange::Deleted)) {
         crate::services::paste_queue::remove_deleted_items(app_handle, |identity| identity == source).await;
     }
-    Ok(matches!(change, Some(PasteHistoryChange::Deleted | PasteHistoryChange::MovedToTop)))
+    Ok(())
 }
 
 pub(super) fn record_paste_history(
@@ -1130,6 +1119,20 @@ pub(super) fn record_paste_history(
             None
         }
     };
+    match change {
+        Some(PasteHistoryChange::Deleted) => {
+            let _ = app_handle.emit("clipboard-removed", source);
+        }
+        Some(PasteHistoryChange::Used | PasteHistoryChange::MovedToTop) => {
+            use crate::app::commands::history_cmd::{current_history_entry, emit_history_entry};
+            match current_history_entry(app_handle, source) {
+                Ok(Some(entry)) => emit_history_entry(app_handle, entry),
+                Ok(None) => {}
+                Err(error) => crate::error!("Reading updated paste history: {error}"),
+            }
+        }
+        None => {}
+    }
     Ok(change)
 }
 

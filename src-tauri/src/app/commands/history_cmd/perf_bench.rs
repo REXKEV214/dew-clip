@@ -43,13 +43,16 @@ fn history_page_scaling() {
     let mut conn = init_db(path).unwrap();
     let start = Instant::now();
     seed_history(&mut conn, root, HISTORY_ROWS, 1_700_000_000_000).unwrap();
+    conn.execute_batch("DROP INDEX idx_history_type_display_order").unwrap();
     drop(conn);
     eprintln!(
         "seeded {HISTORY_ROWS} rows in {:?}, SQLite file {:.1} MB",
         start.elapsed(),
         db_path.metadata().unwrap().len() as f64 / 1_000_000.0
     );
+    let start = Instant::now();
     let conn = init_db(path).unwrap();
+    eprintln!("existing library startup with first type index: {:.2} ms", ms(start.elapsed()));
     let repo = SqliteClipboardRepository::new(Arc::new(Mutex::new(conn)));
     let page = |limit, offset, kind| {
         repo.history_with_session(vec![], limit, offset, kind, ClipboardSortMode::Manual)
@@ -121,6 +124,12 @@ fn history_page_scaling() {
             start.elapsed()
         );
     }
+    let id = page(1, 0, None)[0].id;
+    let start = Instant::now();
+    let mut updated = repo.get_entry_by_id(id).unwrap().unwrap();
+    prepare_list_item(&mut updated, root);
+    let bytes = serde_json::to_vec(&updated).unwrap().len();
+    eprintln!("single history update in {:?}, JSON={bytes} B", start.elapsed());
 
     let cache = root.join("thumbnails");
     let original = image_path(root, 17);
@@ -149,6 +158,7 @@ fn history_file_icons() {
     use crate::infrastructure::macos_api::apps::{get_executable_icon, get_file_icon};
     use std::collections::HashSet;
     let dir = BenchDir::new();
+    let cache = dir.0.join("icons");
     let extensions = [
         "pdf", "docx", "xlsx", "key", "pages", "txt", "md", "zip", "png", "mov", "rs", "py",
         "html", "csv", "json", "swift", "mp3", "dmg", "psd", "sketch", "txt",
@@ -162,25 +172,25 @@ fn history_file_icons() {
             std::fs::write(&path, "DewClip icon benchmark").unwrap();
         }
         let start = Instant::now();
-        let icon = get_file_icon(path.to_string_lossy().into_owned())
+        let icon = get_file_icon(path.to_str().unwrap(), &cache)
             .unwrap()
             .unwrap();
         eprintln!(
             "file icon {extension} ({index}): {:.2} ms, {} B",
             ms(start.elapsed()),
-            icon.len()
+            std::fs::metadata(&icon).unwrap().len()
         );
-        distinct_icons.insert(icon);
+        distinct_icons.insert(std::fs::read(&icon).unwrap());
     }
     let start = Instant::now();
-    let icon = get_executable_icon("/System/Applications/TextEdit.app".into())
+    let icon = get_executable_icon("/System/Applications/TextEdit.app", &cache)
         .unwrap()
         .unwrap();
     eprintln!(
         "app icon TextEdit: {:.2} ms, {} B",
         ms(start.elapsed()),
-        icon.len()
+        std::fs::metadata(&icon).unwrap().len()
     );
-    distinct_icons.insert(icon);
+    distinct_icons.insert(std::fs::read(&icon).unwrap());
     eprintln!("distinct icon payloads: {}", distinct_icons.len());
 }

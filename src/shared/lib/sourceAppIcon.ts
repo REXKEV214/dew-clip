@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { setBounded } from "./boundedCache";
 
 const SOURCE_ICON_CACHE_LIMIT = 200;
@@ -34,7 +34,7 @@ export const getSourceAppIcon = async (sourceAppPath?: string | null): Promise<s
 
   const request = invoke<string | null>("get_executable_icon", { executablePath: rawPath })
     .then((icon) => {
-      const normalizedIcon = typeof icon === "string" && icon.trim() ? icon : null;
+      const normalizedIcon = icon ? convertFileSrc(icon) : null;
       setBounded(sourceAppIconCache, cacheKey, normalizedIcon, SOURCE_ICON_CACHE_LIMIT);
       return normalizedIcon;
     })

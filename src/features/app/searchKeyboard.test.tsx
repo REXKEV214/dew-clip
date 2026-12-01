@@ -7,14 +7,15 @@ import { installBrowserAcceleratorBlocker } from "../../shared/lib/blockBrowserA
 import type { ClipboardEntry, Locale } from "../../shared/types";
 import ClipboardCard from "../clipboard/ClipboardCard";
 import AppHeader from "./AppHeader";
-import SearchBox, { type SearchBoxHandle } from "./SearchBox";
+import { HistorySearchBox, type SearchBoxHandle } from "./SearchBox";
 import { useKeyboard } from "./useKeyboard";
 import { useHistorySelection } from "./useHistorySelection";
-import { useLiveSearch } from "../../shared/hooks/useLiveSearch";
+import { useLiveSearchController } from "../../shared/hooks/useLiveSearch";
 import { useShortcutBadges } from "./useShortcutBadges";
 import { useWindowClose } from "./useWindowClose";
 import { useOverlays } from "./useOverlays";
 import { ConfirmDialog } from "../../shared/components/Overlays";
+import AppModal from "../../shared/components/AppModal";
 import { useSpacePreview } from "../preview/useSpacePreview";
 
 const items: ClipboardEntry[] = [
@@ -29,16 +30,18 @@ let used: string[];
 
 const Harness = ({
   blocked = false, batch = false, settled = true, language = "en", rows = items,
-  unsaved = false, closingBlocked = false,
+  unsaved = false, closingBlocked = false, dialogOpen = false,
 }: {
   blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: ClipboardEntry[];
-  unsaved?: boolean; closingBlocked?: boolean;
+  unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean;
 }) => {
   const t = (key: string) => translations[language][key as TranslationKey];
   const { confirmDialog, closeConfirm, openConfirm } = useOverlays(t);
-  const search = useLiveSearch(150);
+  const search = useLiveSearchController(150);
+  const renders = useRef(0);
+  renders.current += 1;
   const field = useRef<SearchBoxHandle>(null);
-  const pending = search.draft.trim() !== search.search || !settled;
+  const pending = search.getDraft().trim() !== search.search || !settled;
   const badges = useShortcutBadges(!batch && !blocked);
   const { selectedIndex, setSelectedIndex, clearSelection } = useHistorySelection(
     rows, search.search, null, Boolean(search.search) && !pending && !batch
@@ -75,8 +78,8 @@ const Harness = ({
     copy: (entry) => used.push(`copy ${entry.id}`),
     remove: noAction,
     focusSearch: () => field.current?.focus(),
-    searchPending: pending,
-    flushSearch: () => search.flush(search.draft),
+    searchPending: () => search.getDraft().trim() !== search.search || !settled,
+    flushSearch: () => search.flush(search.getDraft()),
     isSearchComposing: search.isComposing,
     ...windowClose,
     dismiss: () => {
@@ -98,20 +101,17 @@ const Harness = ({
         onBack={noAction} onToggleFavorites={noAction} onToggleSequential={noAction} onTogglePinned={noAction}
         onSelectPinMode={noAction} onCloseWindow={windowClose.requestCloseWindow} onClearHistory={noAction}
         onOpenSettings={noAction} />
-      <SearchBox
+      <HistorySearchBox
         ref={field}
         t={(key) => translations[language][key as TranslationKey]}
-        value={search.draft}
-        onChange={search.change}
-        onSubmit={search.flush}
+        liveSearch={search}
         onClear={clear}
-        onCompositionStart={search.startComposition}
-        onCompositionEnd={search.endComposition}
-        pending={pending}
+        settled={settled}
       />
-      <output data-badges={badges} data-selected={selectedIndex ?? undefined}>{search.search}</output>
+      <output data-badges={badges} data-selected={selectedIndex ?? undefined} data-renders={renders.current}>{search.search}</output>
       <p>Preview text</p>
       <textarea aria-label="Editor" />
+      <AppModal open={dialogOpen} onClose={noAction} ariaLabel="Open dialog"><button>Close</button></AppModal>
       <ConfirmDialog state={confirmDialog} confirmLabel={confirmDialog.confirmLabel ?? t("confirm")}
         cancelLabel={t("cancel")} onClose={closeConfirm} />
     </>
@@ -362,10 +362,9 @@ test("badges stay hidden outside the main search and disappear when a dialog ope
   act(() => input().focus());
   key("Meta", { metaKey: true }, input());
   advance(300);
-  const dialog = document.createElement("div");
-  dialog.setAttribute("aria-modal", "true");
+  expect(badges()).toBe(true);
+  mount({ dialogOpen: true });
   await act(async () => {
-    host.append(dialog);
     await vi.advanceTimersByTimeAsync(0);
   });
   expect(badges()).toBe(false);
@@ -377,10 +376,12 @@ test("badges stay hidden outside the main search and disappear when a dialog ope
 describe("live search", () => {
   test("debounces input by 150 ms and clears immediately", () => {
     mount();
+    const renders = host.querySelector("output")!.dataset.renders;
     edit("a");
     advance(100);
     edit("ab");
     advance(149);
+    expect(host.querySelector("output")!.dataset.renders).toBe(renders);
     expect(applied()).toBe("");
     advance(1);
     expect(applied()).toBe("ab");

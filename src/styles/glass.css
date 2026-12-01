@@ -799,6 +799,10 @@ p {
   transition: none;
 }
 
+.clipboard-list.is-scrolling .card * {
+  transition: none;
+}
+
 .list-row {
   padding: 4px var(--space-page);
 }
@@ -865,6 +869,7 @@ p {
 
 .card {
   position: relative;
+  contain: layout style;
   display: flex;
   align-items: center;
   gap: 10px;

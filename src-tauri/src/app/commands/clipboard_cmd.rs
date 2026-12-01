@@ -32,60 +32,66 @@ pub async fn toggle_clipboard_pin(
 ) -> AppResult<()> {
     let _guard = crate::services::clipboard_ops::PASTE_LOCK.lock().await;
     let identity = EntryIdentity { id, created_at };
-    if id > 0 && !state.repo.set_pin_if_current(identity, is_pinned)? {
-        return Err(AppError::Validation(SELECTION_CHANGED.into()));
-    }
-    let mut entry_to_save = None;
-
-    {
-        let mut session_items = session.inner().0.lock().unwrap();
-        if let Some(item) = session_items.iter_mut().find(|item| identity.matches(item)) {
-            item.is_pinned = is_pinned;
-            if id < 0 && is_pinned {
-                entry_to_save = Some(item.clone());
-            }
-        }
-    }
-
-    let mut persisted = None;
-    let pin_result = {
-        // Take other locks before the connection, never while holding it.
-        let data_dir = entry_to_save
-            .as_ref()
-            .map(|_| app_data_dir.0.lock().unwrap().clone());
+    let data_dir = app_data_dir.0.lock().unwrap().clone();
+    let (mut entry, persisted) = {
+        let _attachments = database::ATTACHMENT_WRITERS.read().unwrap();
+        let mut session_items = session.0.lock().unwrap();
         let conn = state.conn.lock().unwrap();
-
-        if let (Some(entry), Some(data_dir)) = (entry_to_save, data_dir) {
-            if let Ok(new_id) = state
-                .repo
-                .save_with_conn(&conn, &entry, Some(&data_dir), None)
-            {
-                persisted = Some(EntryIdentity {
-                    id: new_id,
-                    created_at: if entry.created_at > 0 { entry.created_at } else { entry.timestamp },
-                });
+        if id > 0 {
+            if !state.repo.set_pin_if_current_with_conn(&conn, identity, is_pinned)? {
+                return Err(AppError::Validation(SELECTION_CHANGED.into()));
             }
-        }
-
-        if let Some(saved) = persisted {
-            state.repo.set_pin_if_current_with_conn(&conn, saved, is_pinned)
+            let saved = state.repo.get_entry_by_id_with_conn(&conn, id)?
+                .filter(|entry| identity.matches(entry))
+                .ok_or_else(|| AppError::Validation(SELECTION_CHANGED.into()))?;
+            session_items.retain(|item| !identity.matches(item));
+            (saved, None)
         } else {
-            Ok(true)
+            let item = session_items.iter_mut().find(|item| identity.matches(item))
+                .ok_or_else(|| AppError::Validation(SELECTION_CHANGED.into()))?;
+            if is_pinned {
+                let saved = pin_session_entry(&state.repo, &conn, &data_dir, item)?;
+                let stored_identity = EntryIdentity::from_entry(&saved);
+                session_items.retain(|item| !identity.matches(item));
+                (saved, Some(stored_identity))
+            } else {
+                item.is_pinned = false;
+                (item.clone(), None)
+            }
         }
     };
-
-    if !pin_result? {
-        return Err(AppError::Validation(SELECTION_CHANGED.into()));
-    }
-    if let Some(saved) = persisted {
-        let mut session_items = session.inner().0.lock().unwrap();
-        // Once persisted, the database is the sole owner of this entry.
-        session_items.retain(|item| !identity.matches(item) && !saved.matches(item));
+    if persisted.is_some() {
+        super::history_cmd::prepare_list_item(&mut entry, &data_dir);
+        let _ = app_handle.emit("clipboard-promoted", super::history_cmd::HistoryPromotion {
+            previous: identity, entry,
+        });
+    } else {
+        super::history_cmd::emit_history_entry(&app_handle, entry);
     }
     crate::services::paste_queue::reconcile_history(&app_handle, identity, persisted, &[]).await;
-
-    let _ = app_handle.emit("clipboard-changed", ());
     Ok(())
+}
+
+fn pin_session_entry(
+    repo: &crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository,
+    conn: &rusqlite::Connection,
+    data_dir: &std::path::Path,
+    item: &database::ClipboardEntry,
+) -> AppResult<database::ClipboardEntry> {
+    let mut entry = item.clone();
+    entry.is_pinned = true;
+    entry.pinned_order = conn.query_row(
+        "SELECT COALESCE(MAX(pinned_order), 0) + 1 FROM clipboard_history WHERE is_pinned = 1",
+        [], |row| row.get(0),
+    )?;
+    if entry.created_at == 0 {
+        entry.created_at = entry.timestamp;
+    }
+    entry.sort_at = chrono::Utc::now().timestamp_millis();
+    entry.timestamp = entry.sort_at;
+    let id = repo.save_with_conn(conn, &entry, Some(data_dir), None)?;
+    repo.get_entry_by_id_with_conn(conn, id)?
+        .ok_or_else(|| AppError::Internal("Pinned entry is missing".into()))
 }
 
 
@@ -122,13 +128,50 @@ pub async fn add_manual_item(
         is_external: false,
         pinned_order: 0,
         file_preview_exists: true,
+        image_width: None,
+        image_height: None,
     };
 
     let app_data_dir = app_handle.state::<AppDataDir>();
     let data_dir = app_data_dir.0.lock().unwrap().clone();
     let new_id = state.repo.save(&entry, Some(&data_dir))?;
-    let _ = app_handle.emit("clipboard-changed", ());
+    if let Some(saved) = state.repo.get_entry_by_id(new_id)?.filter(|entry| entry.created_at == timestamp) {
+        super::history_cmd::emit_history_entry(&app_handle, saved);
+    }
     Ok(new_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn pinning_a_session_image_returns_its_stored_identity_and_attachment() {
+        let root = std::env::temp_dir().join(format!("dewclip-pin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        crate::app::data_directory::prepare_session(&root).unwrap();
+        let path = crate::app::data_directory::session_storage_root(&root).join("attachments/shot.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbImage::new(32, 16).save(&path).unwrap();
+        let entry: database::ClipboardEntry = serde_json::from_value(serde_json::json!({
+            "id": -1, "content": path, "content_type": "image", "source_app": "Preview",
+            "timestamp": 40, "created_at": 35, "sort_at": 40, "preview": "Image",
+            "is_pinned": false, "is_external": true, "image_width": 32, "image_height": 16,
+        })).unwrap();
+        let conn = Arc::new(Mutex::new(database::init_db(":memory:").unwrap()));
+        let repo = SqliteClipboardRepository::new(conn.clone());
+        let stored = pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap();
+        assert!(stored.id > 0 && stored.is_pinned);
+        assert_eq!(stored.created_at, entry.created_at);
+        assert_eq!((stored.image_width, stored.image_height), (Some(32), Some(16)));
+        assert!(std::path::Path::new(&stored.content).starts_with(root.join("attachments")));
+        assert_eq!(std::fs::read(&stored.content).unwrap(), std::fs::read(&entry.content).unwrap());
+        let listed = repo.get_history(10, 0, Some("image")).unwrap();
+        assert_eq!(EntryIdentity::from_entry(&listed[0]), EntryIdentity::from_entry(&stored));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[tauri::command]
@@ -161,6 +204,8 @@ pub async fn update_item_content(
         }
     }
 
-    let _ = app_handle.emit("clipboard-changed", ());
+    if let Some(entry) = super::history_cmd::current_history_entry(&app_handle, identity)? {
+        super::history_cmd::emit_history_entry(&app_handle, entry);
+    }
     Ok(())
 }

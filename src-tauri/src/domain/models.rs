@@ -36,6 +36,10 @@ pub struct ClipboardEntry {
     pub pinned_order: i64, // For manual sorting of pinned items
     #[serde(default = "default_true")]
     pub file_preview_exists: bool, // Transient field: does the file exist on disk?
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_height: Option<u32>,
     /// Text recognized in an image. Lists leave it out; search and 粘贴为文字 read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_text: Option<String>,

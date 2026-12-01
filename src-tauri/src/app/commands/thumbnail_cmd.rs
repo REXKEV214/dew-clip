@@ -1,4 +1,6 @@
 use crate::error::AppError;
+use crate::database::DbState;
+use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -29,6 +31,8 @@ const THUMBNAIL_CACHE_MAX_BYTES: u64 = 300 * 1024 * 1024;
 
 static THUMBNAIL_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 pub(crate) static THUMBNAIL_WRITERS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static IMAGE_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static VIDEO_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 pub(crate) fn thumbnail_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     if let Some(dir) = THUMBNAIL_DIR.get() {
@@ -124,6 +128,7 @@ pub fn remove_cached_thumbnails(path: &Path) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let key = thumbnail_cache_key(&canonical, meta.len(), mtime_nanos);
+    let version = source_version(&canonical).ok();
     let session_cache = path
         .parent()
         .and_then(Path::parent)
@@ -134,8 +139,10 @@ pub fn remove_cached_thumbnails(path: &Path) {
         .into_iter()
         .chain(session_cache.as_ref())
     {
-        for ext in ["jpg", "png"] {
-            let _ = fs::remove_file(dir.join(format!("{key}.{ext}")));
+        for key in std::iter::once(&key).chain(version.iter()) {
+            for ext in ["jpg", "png"] {
+                let _ = fs::remove_file(dir.join(format!("{key}.{ext}")));
+            }
         }
     }
 }
@@ -159,12 +166,101 @@ fn thumbnail_generation(cache_dir: &Path, key: &str) -> Arc<Mutex<()>> {
 /// Returns an absolute path to a thumbnail (longest side <= 800 px) for `path`.
 /// Images that already fit return `path` unchanged; larger animated ones get a
 /// still thumbnail of their first frame.
+#[derive(serde::Serialize)]
+pub struct ImageThumbnail {
+    pub(crate) path: String,
+    revision: String,
+}
+
 #[tauri::command]
-pub async fn get_image_thumbnail(app: AppHandle, path: String) -> Result<String, AppError> {
+pub async fn get_image_thumbnail(
+    app: AppHandle,
+    path: String,
+    entry: Option<EntryIdentity>,
+) -> Result<ImageThumbnail, AppError> {
     let cache_dir = thumbnail_dir_for_path(&app, &path)?;
-    tauri::async_runtime::spawn_blocking(move || build_thumbnail(&path, &cache_dir))
+    let permit = IMAGE_REQUESTS.acquire().await.map_err(|error| AppError::Internal(error.to_string()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let (source, version, thumbnail) = {
+            let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
+            let source = Path::new(&path).canonicalize()?;
+            let version = source_version(&source)?;
+            let thumbnail = build_thumbnail(&path, &cache_dir)?;
+            (source, version, thumbnail)
+        };
+        if let Some(identity) = entry.filter(|entry| entry.id > 0) {
+            if let Ok(size) = image_dimensions(&source) {
+                let data_dir = app.state::<crate::app_state::AppDataDir>().0.lock().unwrap().clone();
+                let db = app.state::<DbState>();
+                let conn = db.conn.lock().unwrap();
+                backfill_image_dimensions(&db.repo, &conn, &data_dir, identity, (&source, &version), size)?;
+            }
+        }
+        Ok(ImageThumbnail { path: thumbnail, revision: version })
+    })
         .await
         .map_err(|e| AppError::Internal(format!("thumbnail task failed: {}", e)))?
+}
+
+pub(crate) fn image_dimensions(path: &Path) -> Result<(u32, u32), AppError> {
+    use image::metadata::Orientation;
+    let mut decoder = open_reader(path)?.into_decoder().map_err(|_| decode_error())?;
+    let (width, height) = decoder.dimensions();
+    Ok(match decoder.orientation().ok() {
+        Some(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH) => (height, width),
+        _ => (width, height),
+    })
+}
+
+fn source_version(path: &Path) -> Result<String, AppError> {
+    let metadata = fs::metadata(path)?;
+    let modified = metadata.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let key = thumbnail_cache_key(path, metadata.len(), modified);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(format!("{key}-{}-{}-{}", metadata.ino(), metadata.ctime(), metadata.ctime_nsec()))
+    }
+    #[cfg(not(unix))]
+    Ok(key)
+}
+
+fn backfill_image_dimensions(
+    repo: &crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository,
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    identity: EntryIdentity,
+    (source, version): (&Path, &str),
+    (width, height): (u32, u32),
+) -> Result<(), AppError> {
+    let Some(entry) = repo.get_entry_by_id_with_conn(conn, identity.id)?
+        .filter(|entry| identity.matches(entry) && entry.content_type == "image") else {
+        return Ok(());
+    };
+    if (entry.image_width, entry.image_height) == (Some(width), Some(height)) {
+        return Ok(());
+    }
+    let same_file = crate::database::resolve_entry_file_path(&entry.content, data_dir)
+        .and_then(|path| path.canonicalize().ok()).as_deref() == Some(source);
+    if same_file && source_version(source).is_ok_and(|current| current == version) {
+        conn.execute(
+            "UPDATE clipboard_history SET image_width = ?1, image_height = ?2 WHERE id = ?3 AND created_at = ?4",
+            rusqlite::params![width, height, identity.id, identity.created_at],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn pre_generate_image_thumbnail(app: &AppHandle, entry: &ClipboardEntry) {
+    if entry.content.starts_with("data:") {
+        return;
+    }
+    let path = entry.content.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = get_image_thumbnail(app, path, None).await;
+    });
 }
 
 /// Returns an absolute path to a still of a video (longest side <= 320 px),
@@ -174,7 +270,11 @@ pub async fn get_image_thumbnail(app: AppHandle, path: String) -> Result<String,
 #[tauri::command]
 pub async fn get_video_thumbnail(app: AppHandle, path: String) -> Result<String, AppError> {
     let cache_dir = thumbnail_dir_for_path(&app, &path)?;
-    tauri::async_runtime::spawn_blocking(move || build_video_thumbnail(&path, &cache_dir))
+    let permit = VIDEO_REQUESTS.acquire().await.map_err(|error| AppError::Internal(error.to_string()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        build_video_thumbnail(&path, &cache_dir)
+    })
         .await
         .map_err(|e| AppError::Internal(format!("video thumbnail task failed: {}", e)))?
 }
@@ -313,13 +413,7 @@ pub(crate) fn build_thumbnail(path: &str, cache_dir: &Path) -> Result<String, Ap
     if !meta.is_file() {
         return Err(AppError::IO("image path is not a file".to_string()));
     }
-    let mtime_nanos = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let key = thumbnail_cache_key(&canonical, meta.len(), mtime_nanos);
+    let key = source_version(&canonical)?;
     let generation = thumbnail_generation(cache_dir, &key);
     let _generation = generation.lock().unwrap();
 
@@ -492,7 +586,7 @@ mod native_thumbnail {
 }
 
 /// Write via a temp file + rename so concurrent callers never see a partial file.
-fn write_atomically(final_path: &PathBuf, bytes: &[u8]) -> Result<(), AppError> {
+pub(crate) fn write_atomically(final_path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     let temp_path = final_path.with_extension(format!(
         "tmp-{}-{}",
         std::process::id(),
@@ -622,5 +716,39 @@ mod tests {
         remove_cached_thumbnails(&attachment);
         assert!(!Path::new(&thumbnail).exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn dimensions_backfill_checks_identity_and_replaced_file_version() {
+        use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, SqliteClipboardRepository};
+        let root = std::env::temp_dir().join(format!("dewclip-dimensions-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let source = root.join("shot.png");
+        image::RgbImage::new(40, 20).save(&source).unwrap();
+        let before = source_version(&source).unwrap();
+        let conn = Arc::new(Mutex::new(crate::database::init_db(":memory:").unwrap()));
+        let repo = SqliteClipboardRepository::new(conn.clone());
+        let identity = EntryIdentity { id: 1, created_at: 42 };
+        {
+            let conn = conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO clipboard_history (id, created_at, timestamp, content_type, content, source_app, preview)
+                 VALUES (1, 42, 42, 'image', ?1, 'Preview', 'Image')",
+                [source.to_str().unwrap()],
+            ).unwrap();
+            backfill_image_dimensions(&repo, &conn, &root, EntryIdentity { id: 1, created_at: 41 },
+                (&source, &before), (40, 20)).unwrap();
+            assert_eq!(repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap().image_width, None);
+            backfill_image_dimensions(&repo, &conn, &root, identity, (&source, &before), (40, 20)).unwrap();
+            image::RgbImage::new(20, 60).save(&source).unwrap();
+            backfill_image_dimensions(&repo, &conn, &root, identity, (&source, &before), (20, 60)).unwrap();
+            assert_eq!(repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap().image_width, Some(40));
+            let after = source_version(&source).unwrap();
+            backfill_image_dimensions(&repo, &conn, &root, identity, (&source, &after), image_dimensions(&source).unwrap()).unwrap();
+        }
+        let rows = repo.get_history(20, 0, Some("image")).unwrap();
+        assert_eq!((rows[0].image_width, rows[0].image_height), (Some(20), Some(60)));
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -152,8 +152,13 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-const TYPE_FILTER_SQL: &str =
-    "(:kind IS NULL OR content_type = :kind OR (:kind = 'text' AND content_type = 'rich_text'))";
+fn type_filter_sql(kind: Option<&str>) -> &'static str {
+    match kind {
+        None => ":kind IS NULL",
+        Some("rich_text") => "content_type = :kind",
+        Some(_) => "(CASE WHEN content_type = 'rich_text' THEN 'text' ELSE content_type END) = :kind",
+    }
+}
 
 const HISTORY_READABLE: &str =
     "(CASE WHEN content GLOB 'enc1:*' OR content GLOB 'dpapi:*' THEN dewclip_decodable(content) ELSE 1 END)
@@ -172,7 +177,8 @@ fn history_columns() -> String {
          CASE WHEN content_type IN ('text','code','url','rich_text') AND instr(content, char(0)) = 0
               THEN substr({DECODED_CONTENT}, 1, 2001) ELSE {DECODED_CONTENT} END,
          source_app, sort_at, {DECODED_PREVIEW}, is_pinned, tags, use_count,
-         is_external, pinned_order, source_app_path, note, created_at, last_used_at"
+         is_external, pinned_order, source_app_path, note, created_at, last_used_at,
+         image_width, image_height"
     )
 }
 
@@ -496,9 +502,22 @@ impl SqliteClipboardRepository {
             created_at: row.get(13)?,
             last_used_at: row.get(14)?,
             ocr_text: None,
-            ocr_match: row.get(15)?,
+            image_width: row.get(15)?,
+            image_height: row.get(16)?,
+            ocr_match: row.get(17)?,
             file_preview_exists: true,
         })
+    }
+
+    fn history_page_sql(kind: Option<&str>, mode: ClipboardSortMode) -> String {
+        let order = mode.order_clause();
+        let columns = history_columns();
+        let filter = type_filter_sql(kind);
+        format!(
+            "SELECT {columns}, 0 FROM clipboard_history
+             WHERE {filter} AND (:since IS NULL OR sort_at > :since) AND {HISTORY_READABLE}
+             ORDER BY {order} LIMIT :limit OFFSET :offset"
+        )
     }
 
     fn fetch_history(
@@ -509,13 +528,7 @@ impl SqliteClipboardRepository {
         kind: Option<&str>,
         mode: ClipboardSortMode,
     ) -> rusqlite::Result<Vec<ClipboardEntry>> {
-        let order = mode.order_clause();
-        let columns = history_columns();
-        let sql = format!(
-            "SELECT {columns}, 0 FROM clipboard_history
-             WHERE {TYPE_FILTER_SQL} AND (:since IS NULL OR sort_at > :since) AND {HISTORY_READABLE}
-             ORDER BY {order} LIMIT :limit OFFSET :offset"
-        );
+        let sql = Self::history_page_sql(kind, mode);
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(
             rusqlite::named_params! { ":kind": kind, ":since": since, ":limit": limit, ":offset": offset },
@@ -526,13 +539,18 @@ impl SqliteClipboardRepository {
 
     fn history_connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        self.ensure_history_functions(&conn)?;
+        Ok(conn)
+    }
+
+    fn ensure_history_functions(&self, conn: &Connection) -> Result<(), String> {
         if self.history_functions_registered.get().is_none() {
-            register_history_functions(&conn).map_err(|e| e.to_string())?;
+            register_history_functions(conn).map_err(|e| e.to_string())?;
             self.history_functions_registered
                 .set(())
                 .expect("registration holds the connection lock");
         }
-        Ok(conn)
+        Ok(())
     }
 
     fn load_history(
@@ -550,7 +568,7 @@ impl SqliteClipboardRepository {
 
     pub fn history_with_session(
         &self,
-        mut session: Vec<&ClipboardEntry>,
+        session: Vec<&ClipboardEntry>,
         limit: i32,
         offset: i32,
         kind: Option<&str>,
@@ -559,8 +577,21 @@ impl SqliteClipboardRepository {
         if limit <= 0 {
             return Ok(Vec::new());
         }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        self.history_with_session_from(&conn, session, limit, offset, kind, mode)
+    }
+
+    pub(crate) fn history_with_session_from(
+        &self,
+        conn: &Connection,
+        mut session: Vec<&ClipboardEntry>,
+        limit: i32,
+        offset: i32,
+        kind: Option<&str>,
+        mode: ClipboardSortMode,
+    ) -> Result<Vec<ClipboardEntry>, String> {
+        self.ensure_history_functions(conn)?;
         let offset = offset.max(0);
-        let conn = self.history_connection()?;
         let result = (|| -> rusqlite::Result<Vec<ClipboardEntry>> {
             session.retain(|entry| matches_type(entry, kind));
             if !session.is_empty() {
@@ -597,9 +628,10 @@ impl SqliteClipboardRepository {
                         mode.sort_expression()
                     )
                 };
+                let filter = type_filter_sql(kind);
                 let sql = format!(
                     "SELECT count(*) FROM clipboard_history
-                     WHERE {TYPE_FILTER_SQL} AND {key_filter} AND {HISTORY_READABLE}"
+                     WHERE {filter} AND {key_filter} AND {HISTORY_READABLE}"
                 );
                 let mut rank = conn.prepare_cached(&sql)?;
                 while left < right {
@@ -620,7 +652,7 @@ impl SqliteClipboardRepository {
                 }
             }
             let database =
-                Self::fetch_history(&conn, None, limit, offset - left as i32, kind, mode)?;
+                Self::fetch_history(conn, None, limit, offset - left as i32, kind, mode)?;
             let mut database = database.into_iter().peekable();
             let mut session = session.into_iter().skip(left).peekable();
             let mut page = Vec::new();
@@ -680,9 +712,10 @@ impl SqliteClipboardRepository {
             ocr_match
         };
         let columns = history_columns();
+        let filter = type_filter_sql(kind);
         let sql = format!(
             "SELECT {columns}, ({ocr_match}) FROM clipboard_history ch
-             WHERE {TYPE_FILTER_SQL} AND {condition} AND {HISTORY_READABLE}
+             WHERE {filter} AND {condition} AND {HISTORY_READABLE}
              ORDER BY sort_at DESC, id DESC LIMIT :limit"
         );
         let conn = self.history_connection()?;
@@ -824,6 +857,7 @@ impl SqliteClipboardRepository {
                     tags = ?8, 
                     is_external = ?9,
                     source_app_path = ?10,
+                    image_width = ?13, image_height = ?14,
                     use_count = use_count + 1
                  WHERE id = ?11 AND created_at = ?12",
                 params![
@@ -839,6 +873,7 @@ impl SqliteClipboardRepository {
                     entry.source_app_path.as_deref(),
                     entry.id,
                     entry.created_at,
+                    entry.image_width, entry.image_height,
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -849,8 +884,8 @@ impl SqliteClipboardRepository {
         } else {
             // Insert new entry
             transaction.execute(
-                "INSERT INTO clipboard_history (content_type, content, html_content, source_app, timestamp, created_at, last_used_at, sort_at, preview, is_pinned, content_hash, tags, is_external, pinned_order, source_app_path, note, use_count)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                "INSERT INTO clipboard_history (content_type, content, html_content, source_app, timestamp, created_at, last_used_at, sort_at, preview, is_pinned, content_hash, tags, is_external, pinned_order, source_app_path, note, use_count, image_width, image_height)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     entry.content_type,
                     content,
@@ -868,7 +903,7 @@ impl SqliteClipboardRepository {
                     entry.pinned_order,
                     entry.source_app_path.as_deref(),
                     entry.note,
-                    entry.use_count
+                    entry.use_count, entry.image_width, entry.image_height,
                 ],
             ).map_err(|e| e.to_string())?;
 
@@ -899,6 +934,7 @@ impl SqliteClipboardRepository {
         })? == Some(1))
     }
 
+    #[cfg(test)]
     pub(crate) fn set_pin_if_current(&self, entry: EntryIdentity, pinned: bool) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         self.set_pin_if_current_with_conn(&conn, entry, pinned)
@@ -1583,7 +1619,7 @@ impl SqliteClipboardRepository {
         strict_tags: bool,
     ) -> Result<Option<ClipboardEntry>, String> {
         let mut stmt = conn.prepare(
-            "SELECT id, content_type, content, html_content, source_app, sort_at, preview, is_pinned, tags, use_count, is_external, pinned_order, source_app_path, note, created_at, last_used_at, sort_at
+            "SELECT id, content_type, content, html_content, source_app, sort_at, preview, is_pinned, tags, use_count, is_external, pinned_order, source_app_path, note, created_at, last_used_at, sort_at, image_width, image_height
              FROM clipboard_history 
              WHERE id = ? 
              LIMIT 1",
@@ -1628,6 +1664,8 @@ impl SqliteClipboardRepository {
                 source_app_path: row.get(12).unwrap_or(None),
                 note: row.get::<_, String>(13).unwrap_or_default(),
                 ocr_text: None,
+                image_width: row.get(17).map_err(|e| e.to_string())?,
+                image_height: row.get(18).map_err(|e| e.to_string())?,
                 ocr_match: false,
                 file_preview_exists: true,
             }))
@@ -1706,6 +1744,8 @@ impl SqliteClipboardRepository {
             "UPDATE clipboard_history SET content = ?1, preview = ?2, html_content = NULL,
                 content_hash = COALESCE(?3, content_hash),
                 ocr_text = CASE WHEN ?3 IS NOT NULL THEN NULL ELSE ocr_text END,
+                image_width = CASE WHEN ?3 IS NOT NULL THEN NULL ELSE image_width END,
+                image_height = CASE WHEN ?3 IS NOT NULL THEN NULL ELSE image_height END,
                 is_external = COALESCE(?4, is_external) WHERE id = ?5",
             params![
                 content_value,
@@ -2534,24 +2574,32 @@ mod tests {
         assert_eq!(loaded, expected[..79]);
         assert_eq!(fetch(loaded.len() as i32), expected[79..160]);
         assert_eq!(fetch(159), expected[159..]);
+        let backend = |limit, offset| repo.history_with_session(
+            vec![&session], limit, offset, Some("text"), ClipboardSortMode::Manual,
+        ).unwrap();
+        let two_pages = backend(80, 0).into_iter().chain(backend(80, 80)).collect::<Vec<_>>();
+        let contiguous = backend(160, 0);
+        assert_eq!(two_pages.len(), contiguous.len());
+        for (page_row, reference_row) in two_pages.iter().zip(&contiguous) {
+            assert_eq!(serde_json::to_value(page_row).unwrap(), serde_json::to_value(reference_row).unwrap());
+        }
     }
 
     #[test]
     fn default_history_queries_use_the_display_order_index() {
         let repo = search_repository("");
         let conn = repo.history_connection().unwrap();
-        let columns = history_columns();
         for mode in [ClipboardSortMode::Manual, ClipboardSortMode::Activity] {
-            let order = mode.order_clause();
-            let mut stmt = conn.prepare(&format!(
-                "EXPLAIN QUERY PLAN SELECT {columns}, 0 FROM clipboard_history
-                 WHERE {TYPE_FILTER_SQL} AND {HISTORY_READABLE}
-                 ORDER BY {order} LIMIT 81 OFFSET 0",
-            )).unwrap();
-            let plan = stmt.query_map(rusqlite::named_params! { ":kind": "text" }, |row| row.get::<_, String>(3))
-                .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join(" ");
-            assert!(plan.contains("idx_history_display_order"), "{plan}");
-            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            for (kind, index) in [(None, "idx_history_display_order"), (Some("text"), "idx_history_type_display_order"), (Some("image"), "idx_history_type_display_order")] {
+                let sql = SqliteClipboardRepository::history_page_sql(kind, mode);
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                let plan = stmt.query_map(
+                    rusqlite::named_params! { ":kind": kind, ":since": Option::<i64>::None, ":limit": 81, ":offset": 0 },
+                    |row| row.get::<_, String>(3),
+                ).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join(" ");
+                assert!(plan.contains(index), "{plan}");
+                assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            }
         }
     }
 

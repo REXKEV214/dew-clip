@@ -3,7 +3,7 @@ use crate::database::{
     attachment_extension, calc_image_hash, calc_text_hash, is_text_type, stable_bytes_hash,
     DbState, PendingAttachments,
 };
-use crate::domain::models::{ClipboardEntry, EntryVersion};
+use crate::domain::models::{ClipboardEntry, EntryIdentity, EntryVersion};
 use crate::services::clipboard::utils::*;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -26,7 +26,7 @@ pub struct PipelineContext {
     captured_at: std::time::Instant,
     pub entry: Option<ClipboardEntry>,
     pub should_stop: bool,
-    pub pending_removals: Vec<i64>,
+    pub pending_removals: Vec<EntryIdentity>,
     pub encoded_image: Option<(Vec<u8>, String)>,
     content_hash: Option<i64>,
     persistent: bool,
@@ -184,6 +184,8 @@ impl PipelineStage for DiscoveryStage {
             is_external,
             pinned_order: 0,
             file_preview_exists: true,
+            image_width: None,
+            image_height: None,
         });
     }
 }
@@ -249,7 +251,15 @@ impl PipelineStage for TransformationStage {
                 &storage_root,
                 &mut ctx.pending_attachments,
             ) {
-                Some(hash) => ctx.content_hash = Some(hash),
+                Some(hash) => {
+                    ctx.content_hash = Some(hash);
+                    if let Ok((width, height)) = crate::app::commands::thumbnail_cmd::image_dimensions(
+                        std::path::Path::new(&entry.content),
+                    ) {
+                        entry.image_width = Some(width);
+                        entry.image_height = Some(height);
+                    }
+                }
                 None => {
                     eprintln!(">>> [CLIPBOARD] Could not save captured image");
                     ctx.should_stop = true;
@@ -470,7 +480,7 @@ impl PipelineStage for PersistenceStage {
             session.0.lock().unwrap().retain(|item| {
                 let duplicate = matches_capture(entry, item, ctx.formats_cleared);
                 if duplicate {
-                    ctx.pending_removals.push(item.id);
+                    ctx.pending_removals.push(EntryIdentity::from_entry(item));
                 }
                 !duplicate
             });
@@ -489,7 +499,7 @@ impl PipelineStage for PersistenceStage {
                     let duplicate =
                         item.id != id && matches_capture(entry, item, ctx.formats_cleared);
                     if duplicate {
-                        ctx.pending_removals.push(item.id);
+                        ctx.pending_removals.push(EntryIdentity::from_entry(item));
                     }
                     !duplicate
                 });
@@ -501,7 +511,7 @@ impl PipelineStage for PersistenceStage {
             session.push_back(entry.clone());
             if session.len() > 500 {
                 if let Some(removed) = session.pop_front() {
-                    ctx.pending_removals.push(removed.id);
+                    ctx.pending_removals.push(EntryIdentity::from_entry(&removed));
                 }
             }
         }
@@ -513,19 +523,20 @@ pub struct DistributionStage;
 impl PipelineStage for DistributionStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let entry = ctx.entry.as_ref().unwrap();
-        for id in &ctx.pending_removals {
-            let _ = ctx.app_handle.emit("clipboard-removed", *id);
+        for identity in &ctx.pending_removals {
+            let _ = ctx.app_handle.emit("clipboard-removed", *identity);
         }
 
         // Notify
-        let _ = ctx
-            .app_handle
-            .emit("clipboard-updated", truncate_entry_for_ui(entry.clone()));
+        let mut listed = entry.clone();
+        crate::app::commands::history_cmd::prepare_list_item(&mut listed, &ctx.data_dir);
+        let _ = ctx.app_handle.emit("clipboard-updated", listed);
         if !crate::services::paste_queue::on_captured(&ctx.app_handle, entry, ctx.captured_at, &ctx.pending_removals) {
             crate::app::capsule::notify_copied(&ctx.app_handle, entry);
         }
 
         if entry.content_type == "image" {
+            crate::app::commands::thumbnail_cmd::pre_generate_image_thumbnail(&ctx.app_handle, entry);
             crate::services::ocr::enqueue(&ctx.app_handle, entry);
         }
 

@@ -273,12 +273,36 @@ pub(crate) fn debug_history_sample(
     sample: serde_json::Value,
 ) -> Result<(), String> {
     let diagnostics = active(&app)?;
+    write_sample(&diagnostics, sample)
+}
+
+fn write_sample(diagnostics: &Diagnostics, sample: serde_json::Value) -> Result<(), String> {
     let line = sample.to_string();
     if line.len() > 8192 {
         return Err("History diagnostic sample is too large".into());
     }
     let mut samples = diagnostics.samples.lock().unwrap();
     writeln!(samples, "{line}").map_err(|error| error.to_string())
+}
+
+pub(crate) fn with_measured_db_lock<T>(
+    app: &AppHandle,
+    conn: &std::sync::Mutex<Connection>,
+    command: &str,
+    read: impl FnOnce(&Connection) -> T,
+) -> Option<T> {
+    let diagnostics = app.try_state::<Diagnostics>()?;
+    let start = std::time::Instant::now();
+    let conn = conn.lock().unwrap();
+    let wait = start.elapsed();
+    let result = read(&conn);
+    drop(conn);
+    if let Err(error) = write_sample(&diagnostics, serde_json::json!({
+        "phase": "sqlite-lock-wait", "command": command, "waitMs": wait.as_secs_f64() * 1000.0,
+    })) {
+        crate::error!("[history diagnostics] {error}");
+    }
+    Some(result)
 }
 
 #[tauri::command(async)]

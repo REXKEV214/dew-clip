@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import AppHeader from "./features/app/AppHeader";
-import SearchBox, { type SearchBoxHandle } from "./features/app/SearchBox";
+import { HistorySearchBox, type SearchBoxHandle } from "./features/app/SearchBox";
 import TypeTabs from "./features/app/TypeTabs";
 import FixedPositionBanner from "./features/app/FixedPositionBanner";
 import RecordingPauseBanner, { useRecordingPause } from "./features/app/RecordingPauseBanner";
@@ -21,7 +21,7 @@ import { useUpdateStatus } from "./features/app/useUpdateStatus";
 import { UpdateBanner, UpdateDialog } from "./features/app/UpdateNotice";
 import { useShortcutBadges } from "./features/app/useShortcutBadges";
 import ClipboardCard from "./features/clipboard/ClipboardCard";
-import ClipboardList, { type ClipboardListHandle } from "./features/clipboard/ClipboardList";
+import ClipboardList, { type CardSelection, type ClipboardListHandle } from "./features/clipboard/ClipboardList";
 import FavoritesPanel, { type FavoritesPanelHandle } from "./features/favorites/FavoritesPanel";
 import AddFavoriteDialog from "./features/favorites/AddFavoriteDialog";
 import EditPanel from "./features/edit/EditPanel";
@@ -51,7 +51,7 @@ import PermissionOnboarding from "./shared/components/PermissionOnboarding";
 import { ConfirmDialog, ToastContainer } from "./shared/components/Overlays";
 import { useContextMenuBlock } from "./shared/hooks/useContextMenuBlock";
 import { useFocusCoordinator } from "./shared/hooks/useFocusCoordinator";
-import { useLiveSearch } from "./shared/hooks/useLiveSearch";
+import { useLiveSearchController } from "./shared/hooks/useLiveSearch";
 import { isTextEntry, type TypeFilter } from "./shared/lib/clipboardTypes";
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "./shared/lib/nativeMenu";
 import { isTauriRuntime } from "./shared/lib/tauriRuntime";
@@ -89,8 +89,8 @@ const App = () => {
   const [showSettings, setShowSettings] = useState(false);
   const showSettingsRef = useRef(showSettings);
   showSettingsRef.current = showSettings;
-  const liveSearch = useLiveSearch(SEARCH_DELAY_MS);
-  const { draft, search, clear: resetSearch } = liveSearch;
+  const liveSearch = useLiveSearchController(SEARCH_DELAY_MS);
+  const { getDraft, search, clear: resetSearch } = liveSearch;
   const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
   const [isWindowPinned, setIsWindowPinned] = useState(false);
   const pinMode = normalizePinMode(values[PIN_MODE_KEY]);
@@ -123,22 +123,24 @@ const App = () => {
   const listRef = useRef<ClipboardListHandle | null>(null);
   const publishHistoryRef = useRef(true);
   const [visibilityRevision, reviseVisibility] = useState(0);
+  const [longHidden, setLongHidden] = useState(false);
+  const hiddenAt = useRef<number | null>(null);
   const [historyShow, setHistoryShow] = useState<AbortSignal | null>(null);
   const canPublishHistory = useCallback(
     () => publishHistoryRef.current && document.visibilityState === "visible",
     [],
   );
 
-  const { items, hasMore, loading, loaded, settled, readyForViewport, loadMore, refetch, removeItems } = useHistory(
+  const { items, hasMore, loading, loaded, settled, readyForViewport, loadMore, refetch, removeItems, deleteOne } = useHistory(
     search,
     typeFilter,
-    ready,
     canPublishHistory,
     visibilityRevision,
+    longHidden,
   );
   const { panel, open: openPanel, close: closePanel } = useSidePanel();
   const batchMode = panel.kind === "batch";
-  const searchPending = draft.trim() !== search || !settled;
+  const searchPending = getDraft().trim() !== search || !settled;
   const openQueuePanel = useCallback(() => {
     setShowSettings(false);
     setEditing(null);
@@ -335,14 +337,11 @@ const App = () => {
 
   const deleteEntry = useCallback(
     (item: ClipboardEntry) => {
-      const identity = entryKey(item);
-      removeItems([identity]);
-      invoke("delete_clipboard_entry", { ...identity }).catch((error) => {
+      void deleteOne(item).catch((error) => {
         pushToast(t("delete_failed") + String(error), 3000);
-        void refetch(true);
       });
     },
-    [pushToast, refetch, removeItems, t]
+    [deleteOne, pushToast, t]
   );
 
   const closeSidePanel = useCallback(() => {
@@ -489,11 +488,11 @@ const App = () => {
 
   const dismiss = useCallback((inSearch: boolean) => {
     if (settingFixedPosition) return true;
-    if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !(draft || search))) {
+    if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !(getDraft() || search))) {
       if (!favoritesRef.current?.dismiss()) closeSidePanel();
       return true;
     }
-    if (!showSettings && panel.kind !== "edit" && panel.kind !== "translate" && (draft || search)) {
+    if (!showSettings && panel.kind !== "edit" && panel.kind !== "translate" && (getDraft() || search)) {
       clearSearch();
       return true;
     }
@@ -511,7 +510,7 @@ const App = () => {
     }
     return false;
   }, [
-    clearSearch, clearSelection, closeSidePanel, draft, favoriteEditing, leaveSettings, panel.kind, search,
+    clearSearch, clearSelection, closeSidePanel, getDraft, favoriteEditing, leaveSettings, panel.kind, search,
     selectedIndex, settingFixedPosition, showSettings,
   ]);
 
@@ -533,8 +532,8 @@ const App = () => {
     focusSearch: () => {
       if (!favoritesRef.current?.focusSearchIfWithin()) searchRef.current?.focus();
     },
-    searchPending,
-    flushSearch: () => liveSearch.flush(draft),
+    searchPending: () => getDraft().trim() !== search || !settled,
+    flushSearch: () => liveSearch.flush(getDraft()),
     isSearchComposing: (inSearch) => inSearch ? liveSearch.isComposing() : favoritesRef.current?.isSearchComposing() === true,
     dismiss,
     ...windowClose,
@@ -584,9 +583,14 @@ const App = () => {
         if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
       }
       publishHistoryRef.current = true;
+      setLongHidden(hiddenAt.current !== null && Date.now() - hiddenAt.current > 5 * 60_000);
+      hiddenAt.current = null;
       reviseVisibility((revision) => revision + 1);
       setHistoryShow(show);
-    }, () => { publishHistoryRef.current = false; });
+    }, () => {
+      publishHistoryRef.current = false;
+      hiddenAt.current ??= Date.now();
+    });
     const onVisibilityChange = () => shows.visibilityChanged(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", onVisibilityChange);
     onVisibilityChange();
@@ -705,17 +709,18 @@ const App = () => {
 
   // No highlighted card in batch mode: it would look ticked.
   const selectedId = !batchMode && selectedIndex !== null ? items[selectedIndex]?.id : undefined;
+  const cardSelection = useMemo(() => ({ selectedId, batchMode, batchIds }), [selectedId, batchMode, batchIds]);
   const allSelected = useMemo(() => allVisibleSelected(batchItems, items), [batchItems, items]);
 
   // Stable between keystrokes in the search box, so typing doesn't re-render the list.
   const renderItem = useCallback(
-    (item: ClipboardEntry, index: number) => (
+    (item: ClipboardEntry, index: number, selection: CardSelection) => (
       <ClipboardCard
         item={item}
         t={t}
-        selected={item.id === selectedId}
-        batchMode={batchMode}
-        batchChecked={batchIds.has(item.id)}
+        selected={item.id === selection.selectedId}
+        batchMode={selection.batchMode}
+        batchChecked={selection.batchIds.has(item.id)}
         shortcutNumber={showShortcutBadges && index < 9 ? index + 1 : undefined}
         onPaste={paste as (entry: ClipboardEntry) => void}
         onToggleBatch={toggleBatch}
@@ -729,15 +734,12 @@ const App = () => {
       />
     ),
     [
-      batchIds,
-      batchMode,
       canTranslate,
       deleteEntry,
       editEntry,
       paste,
       pasteImageTextEntry,
       search,
-      selectedId,
       showCardMenu,
       showShortcutBadges,
       t,
@@ -805,16 +807,12 @@ const App = () => {
         ) : (
           <>
             <div className="list-toolbar">
-              <SearchBox
+              <HistorySearchBox
                 ref={searchRef}
                 t={t}
-                value={draft}
-                onChange={liveSearch.change}
-                onSubmit={liveSearch.flush}
+                liveSearch={liveSearch}
+                settled={settled}
                 onClear={clearSearch}
-                onCompositionStart={liveSearch.startComposition}
-                onCompositionEnd={liveSearch.endComposition}
-                pending={searchPending}
               />
               <TypeTabs t={t} value={typeFilter} onChange={setTypeFilter} />
             </div>
@@ -836,6 +834,7 @@ const App = () => {
                 show={historyShow}
                 queryReady={readyForViewport && !searchPending}
                 selectedIndex={selectedIndex}
+                selection={cardSelection}
                 onLoadMore={loadMoreItems}
                 renderItem={renderItem}
               />

@@ -10,7 +10,7 @@ use crate::infrastructure::repository::clipboard_repo::{
 use crate::infrastructure::repository::tag_repo::TagRepository;
 use crate::services::clipboard::entry_matches_search;
 use std::collections::{HashSet, VecDeque};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(test)]
 mod perf_bench;
@@ -64,6 +64,7 @@ fn validate_and_repair_external_media(item: &mut ClipboardEntry, data_dir: &std:
 // files, a disconnected network share) and froze the UI on every list load.
 #[tauri::command(async)]
 pub fn get_clipboard_history(
+    app: AppHandle,
     state: State<'_, DbState>,
     session: State<'_, SessionHistory>,
     app_data: State<'_, AppDataDir>,
@@ -73,11 +74,12 @@ pub fn get_clipboard_history(
     sort_mode: Option<String>,
 ) -> AppResult<Vec<ClipboardEntry>> {
     let sort_mode = ClipboardSortMode::from_setting(sort_mode.as_deref());
-    history_page(&state, &session, &app_data, limit, offset, content_type, sort_mode)
+    history_page(&app, &state, &session, &app_data, limit, offset, content_type, sort_mode)
 }
 
 /// One page of history (database and session entries merged) in `sort_mode`.
 pub fn history_page(
+    _app: &AppHandle,
     state: &DbState,
     session: &SessionHistory,
     app_data: &AppDataDir,
@@ -92,13 +94,27 @@ pub fn history_page(
     }
     let mut history = {
         let items = session.0.lock().unwrap();
-        state.repo.history_with_session(
+        #[cfg(debug_assertions)]
+        let measured = if offset <= 0 {
+            crate::app::history_diagnostics::with_measured_db_lock(
+                _app, &state.conn, "get_clipboard_history", |conn| {
+                    state.repo.history_with_session_from(
+                        conn, items.iter().collect(), limit, 0, content_type.as_deref(), sort_mode,
+                    )
+                },
+            )
+        } else {
+            None
+        };
+        #[cfg(not(debug_assertions))]
+        let measured = None;
+        measured.unwrap_or_else(|| state.repo.history_with_session(
             items.iter().collect(),
             limit,
             offset.max(0),
             content_type.as_deref(),
             sort_mode,
-        )?
+        ))?
     };
     for item in &mut history {
         prepare_list_item(item, &data_dir);
@@ -106,7 +122,7 @@ pub fn history_page(
     Ok(history)
 }
 
-fn prepare_list_item(item: &mut ClipboardEntry, data_dir: &std::path::Path) {
+pub(crate) fn prepare_list_item(item: &mut ClipboardEntry, data_dir: &std::path::Path) {
     validate_and_repair_external_media(item, data_dir);
     item.html_content = None;
     item.ocr_text = None;
@@ -123,6 +139,40 @@ fn prepare_list_item(item: &mut ClipboardEntry, data_dir: &std::path::Path) {
             );
         }
     }
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct HistoryPromotion {
+    pub previous: EntryIdentity,
+    pub entry: ClipboardEntry,
+}
+
+pub(crate) fn emit_history_entry(app: &AppHandle, mut entry: ClipboardEntry) {
+    let directory = app.state::<AppDataDir>().0.lock().unwrap().clone();
+    prepare_list_item(&mut entry, &directory);
+    let _ = app.emit("clipboard-updated", entry);
+}
+
+pub(crate) fn current_history_entry(
+    app: &AppHandle,
+    identity: EntryIdentity,
+) -> AppResult<Option<ClipboardEntry>> {
+    if identity.id > 0 {
+        let entry = app.state::<DbState>().repo.get_entry_by_id(identity.id)?;
+        return Ok(entry.filter(|entry| identity.matches(entry)));
+    }
+    Ok(app.state::<SessionHistory>().0.lock().unwrap().iter()
+        .find(|entry| identity.matches(entry)).cloned())
+}
+
+#[tauri::command(async)]
+pub fn get_clipboard_list_entry(app: AppHandle, id: i64, created_at: i64) -> AppResult<Option<ClipboardEntry>> {
+    let mut entry = current_history_entry(&app, EntryIdentity { id, created_at })?;
+    if let Some(entry) = &mut entry {
+        let directory = app.state::<AppDataDir>().0.lock().unwrap().clone();
+        prepare_list_item(entry, &directory);
+    }
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -476,10 +526,18 @@ pub async fn delete_clipboard_entry(
             return Err(AppError::Validation(SELECTION_CHANGED.into()));
         }
     }
-    session.0.lock().unwrap().retain(|item| !identity.matches(item));
+    let removed_session = {
+        let mut items = session.0.lock().unwrap();
+        let before = items.len();
+        items.retain(|item| !identity.matches(item));
+        items.len() != before
+    };
+    if id <= 0 && !removed_session {
+        return Err(AppError::Validation(SELECTION_CHANGED.into()));
+    }
     paste_queue::remove_deleted_items(&app_handle, |queued| queued == identity).await;
     crate::services::clipboard::sweep_session_files(&app_handle);
-    let _ = app_handle.emit("clipboard-changed", ());
+    let _ = app_handle.emit("clipboard-removed", identity);
     Ok(())
 }
 

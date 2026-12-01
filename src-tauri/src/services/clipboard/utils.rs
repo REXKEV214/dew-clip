@@ -1822,6 +1822,8 @@ mod tests {
             is_external: false,
             pinned_order: 0,
             file_preview_exists: true,
+            image_width: None,
+            image_height: None,
         }
     }
 

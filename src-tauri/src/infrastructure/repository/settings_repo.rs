@@ -78,6 +78,32 @@ impl SqliteSettingsRepository {
         encryption::decrypt_stored_value(value)
             .map_err(|e| Self::encryption_error(format!("sensitive setting '{key}': {e}")))
     }
+
+    pub(crate) fn all_from(conn: &Connection) -> Result<HashMap<String, String>> {
+        let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+
+        let mut settings = HashMap::new();
+        for row in rows {
+            let (key, value) = row?;
+            if is_translation_secret(&key) {
+                continue;
+            }
+            match Self::decode_value(&key, value) {
+                Ok(decrypted) => {
+                    settings.insert(key, decrypted);
+                }
+                // One unreadable secret used to fail every setting, so the app
+                // ran on defaults and settings sync stopped. It stays stored
+                // untouched and is left out; see undecryptable_keys.
+                Err(_) if is_sensitive_key(&key) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(settings)
+    }
 }
 
 impl SettingsRepository for SqliteSettingsRepository {
@@ -105,30 +131,7 @@ impl SettingsRepository for SqliteSettingsRepository {
     }
 
     fn get_all(&self) -> Result<HashMap<String, String>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-
-        let mut settings = HashMap::new();
-        for row in rows {
-            let (key, value) = row?;
-            if is_translation_secret(&key) {
-                continue;
-            }
-            match self.maybe_decrypt(&key, &value) {
-                Ok(decrypted) => {
-                    settings.insert(key, decrypted);
-                }
-                // One unreadable secret used to fail every setting, so the app
-                // ran on defaults and settings sync stopped. It stays stored
-                // untouched and is left out; see undecryptable_keys.
-                Err(_) if is_sensitive_key(&key) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(settings)
+        Self::all_from(&self.conn.lock().unwrap())
     }
 
     fn undecryptable_keys(&self) -> Result<Vec<String>> {

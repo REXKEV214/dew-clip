@@ -316,7 +316,7 @@ test("an open favorite dialog keeps list shortcuts and badges inactive", async (
     useKeyboard({
       items: [entry], enabled: true, selectedIndex: 0, setSelectedIndex: record("select"),
       typeFilter: null, setTypeFilter: record("filter"), paste: record("paste"), pastePlain: record("paste plain"),
-      copy: record("copy"), remove: record("remove"), focusSearch: record("search"), searchPending: false,
+      copy: record("copy"), remove: record("remove"), focusSearch: record("search"), searchPending: () => false,
       flushSearch: record("search"), isSearchComposing: () => false, isComposing: () => false,
       requestCloseWindow: record("close"), dismiss: () => false, panel: null, blocked: false, batchCount: 0,
       canSelectAll: true, startBatchSelectAll: record("batch"), toggleSelectAll: record("batch"), requestBatchDelete: record("delete batch"),

@@ -463,7 +463,7 @@ pub async fn reconcile_history(
     app: &AppHandle,
     source: EntryIdentity,
     replacement: Option<EntryIdentity>,
-    deleted_ids: &[i64],
+    deleted: &[EntryIdentity],
 ) {
     if let Some(((), clipboard)) = update(app, |queue| {
         let mut changed = false;
@@ -477,7 +477,7 @@ pub async fn reconcile_history(
                 changed = true;
             }
         }
-        let removed = queue.remove_where(|item| deleted_ids.contains(&item.identity.id));
+        let removed = queue.remove_where(|item| deleted.contains(&item.identity));
         (changed || removed).then_some(())
     }) {
         if let Err(error) = restore(clipboard).await {
@@ -490,10 +490,10 @@ pub fn on_captured(
     app: &AppHandle,
     entry: &ClipboardEntry,
     captured_at: Instant,
-    deleted_ids: &[i64],
+    deleted: &[EntryIdentity],
 ) -> bool {
     let state = app.state::<PasteQueue>();
-    if deleted_ids.is_empty() && state.0.lock().unwrap().kind != SequentialSessionKind::Recording {
+    if deleted.is_empty() && state.0.lock().unwrap().kind != SequentialSessionKind::Recording {
         return false;
     }
     let _guard = PASTE_LOCK.blocking_lock();
@@ -504,7 +504,7 @@ pub fn on_captured(
         .unwrap()
         .recording_since
         .is_some_and(|started| captured_at >= started);
-    let still_exists = if recording && !deleted_ids.contains(&entry.id) {
+    let still_exists = if recording && !deleted.contains(&identity) {
         match get_entry(app, identity) {
             Ok(current) => current.is_some(),
             Err(error) => {
@@ -516,7 +516,7 @@ pub fn on_captured(
         false
     };
     let change = update(app, |queue| {
-        let removed = queue.remove_where(|item| deleted_ids.contains(&item.identity.id));
+        let removed = queue.remove_where(|item| deleted.contains(&item.identity));
         if still_exists {
             let new_round = queue.collect(entry, captured_at);
             Some(Some((queue.items.len(), new_round)))
@@ -695,8 +695,8 @@ async fn paste_next(app: &AppHandle, target: PasteTarget) -> AppResult<()> {
             tokio::time::sleep(Duration::from_millis(clipboard_ops::BATCH_STEP_DELAY_MS)).await;
         }
         let _ = app.emit("queue-item-pasted", source.id);
-        let history_changed = match history_before_notice {
-            Some(result) => result.map(|change| change == Some(PasteHistoryChange::Deleted)),
+        let history_update = match history_before_notice {
+            Some(result) => result.map(|_| ()),
             None => {
                 clipboard_ops::handle_post_paste_actions(
                     app,
@@ -708,12 +708,8 @@ async fn paste_next(app: &AppHandle, target: PasteTarget) -> AppResult<()> {
                 .await
             }
         };
-        match history_changed {
-            Ok(true) => {
-                let _ = app.emit("clipboard-changed", ());
-            }
-            Ok(false) => {}
-            Err(error) => crate::error!("Updating history after Sequential Paste: {error}"),
+        if let Err(error) = history_update {
+            crate::error!("Updating history after Sequential Paste: {error}");
         }
     }
     Ok(())

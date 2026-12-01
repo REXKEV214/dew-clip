@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { ClipboardEntry } from "../../shared/types";
-import { insertEntry, removeEntries } from "./historyList";
+import { entryKey } from "../../shared/lib/clipboardTypes";
+import { appendPage, insertEntry, removeIdentities } from "./historyList";
 import { createHistoryPublication, type HistoryPage } from "./historyPublication";
 
 const row = (id: number): ClipboardEntry => ({
@@ -20,8 +21,8 @@ test("hidden inserts and removals maintain the page offset and publish once on r
   const history = createHistoryPublication(() => visible, (page) => renders.push(page));
   receivePage(history, { rows: [row(3), row(2)], hasMore: true, settledQuery: "" });
   visible = false;
-  history.update({ rows: insertEntry(history.current.rows, row(4), null, history.current.hasMore) });
-  history.update({ rows: removeEntries(history.current.rows, [2, 3]) });
+  history.updateRows(insertEntry(history.current.rows, row(4), null, history.current.hasMore));
+  history.updateRows(removeIdentities(history.current.rows, [entryKey(row(2)), entryKey(row(3))]));
   expect(history.current.rows.map(({ id }) => id)).toEqual([4]);
   expect(renders).toHaveLength(1);
 
@@ -29,7 +30,7 @@ test("hidden inserts and removals maintain the page offset and publish once on r
   history.flush();
   history.flush();
   expect(renders.map(({ rows }) => rows.map(({ id }) => id))).toEqual([[3, 2], [4]]);
-  history.update({ rows: insertEntry(history.current.rows, row(5), null, true) });
+  history.updateRows(insertEntry(history.current.rows, row(5), null, true));
   expect(renders.at(-1)?.rows.map(({ id }) => id)).toEqual([5, 4]);
 });
 
@@ -87,4 +88,28 @@ test("a reply invalidated while hidden cannot overwrite the staged rows or finis
 
   expect(history.replaceQuery(newRequest, { ...oldQuery, rows: history.current.rows })).toBe(true);
   expect(renders).toHaveLength(2);
+});
+
+test("an addition or removal invalidates a pending offset, even for an unloaded row", () => {
+  const history = createHistoryPublication(() => true, () => {});
+  receivePage(history, { rows: [row(5), row(4)], hasMore: true, settledQuery: "" });
+  const initialRevision = history.rowsRevision;
+  expect(history.current.rows).toHaveLength(2);
+
+  history.updateRows(insertEntry(history.current.rows, row(6), null, true));
+  expect(history.rowsRevision).not.toBe(initialRevision);
+  expect(history.current.rows).toHaveLength(3);
+  const nextRevision = history.rowsRevision;
+
+  history.updateRows(removeIdentities(history.current.rows, [entryKey(row(4)), entryKey(row(3))]));
+  expect(history.rowsRevision).not.toBe(nextRevision);
+  expect(history.current.rows).toHaveLength(2);
+  const previous = history.current.rows;
+  const retryRevision = history.rowsRevision;
+
+  history.updateRows(removeIdentities(previous, [entryKey(row(1))]));
+  expect(history.rowsRevision).not.toBe(retryRevision);
+  expect(history.current.rows).toBe(previous);
+  history.updateRows(appendPage(history.current.rows, [row(2)]), false);
+  expect(history.current.rows).toEqual([row(6), row(5), row(2)]);
 });

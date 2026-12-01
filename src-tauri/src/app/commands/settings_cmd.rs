@@ -171,11 +171,19 @@ pub fn set_window_pin_mode(app_handle: AppHandle, mode: WindowPinMode) -> AppRes
         .map_err(|error| AppError::Internal(error.to_string()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_settings(
+    _app: AppHandle,
     state: State<'_, DbState>,
 ) -> AppResult<std::collections::HashMap<String, String>> {
-    let mut settings = state.settings_repo.get_all()?;
+    #[cfg(debug_assertions)]
+    let measured = crate::app::history_diagnostics::with_measured_db_lock(
+        &_app, &state.conn, "get_settings",
+        crate::infrastructure::repository::settings_repo::SqliteSettingsRepository::all_from,
+    );
+    #[cfg(not(debug_assertions))]
+    let measured = None;
+    let mut settings = measured.unwrap_or_else(|| state.settings_repo.get_all())?;
     settings.retain(|key, _| {
         !updater::is_internal_setting(key) && !crate::database::is_internal_autostart_setting(key)
     });

@@ -275,13 +275,9 @@ fn payload_for(app: &AppHandle, entry: &ClipboardEntry) -> CapsulePayload {
         "image" => {
             let path = entry.content.trim();
             if !path.starts_with("data:") && std::path::Path::new(path).is_file() {
-                payload.image_path =
-                    crate::app::commands::thumbnail_cmd::thumbnail_dir_for_path(app, path)
-                        .ok()
-                        .and_then(|dir| {
-                            crate::app::commands::thumbnail_cmd::build_thumbnail(path, &dir).ok()
-                        })
-                        .or_else(|| Some(path.to_string()));
+                payload.image_path = tauri::async_runtime::block_on(
+                    crate::app::commands::thumbnail_cmd::get_image_thumbnail(app.clone(), path.to_owned(), None),
+                ).ok().map(|thumbnail| thumbnail.path).or_else(|| Some(path.to_owned()));
             }
         }
         "file" | "video" => {
@@ -293,8 +289,9 @@ fn payload_for(app: &AppHandle, entry: &ClipboardEntry) -> CapsulePayload {
     }
     #[cfg(target_os = "macos")]
     if let Some(path) = entry.source_app_path.as_deref().filter(|path| !path.is_empty()) {
-        payload.app_icon =
-            crate::infrastructure::macos_api::apps::get_executable_icon(path.to_string()).ok().flatten();
+        payload.app_icon = crate::app::commands::system_cmd::icon_cache_dir(app).ok().and_then(|cache| {
+            crate::infrastructure::macos_api::apps::get_executable_icon(path, &cache).ok().flatten()
+        });
     }
     payload
 }

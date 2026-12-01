@@ -110,6 +110,7 @@ fn main() -> AppResult<()> {
             services::translate::save_translation_config,
             services::translate::test_translation_config,
             app::commands::get_clipboard_history,
+            app::commands::get_clipboard_list_entry,
             app::commands::search_clipboard_history,
             app::commands::delete_clipboard_entry,
             app::commands::delete_clipboard_entries,

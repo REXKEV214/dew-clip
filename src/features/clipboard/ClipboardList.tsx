@@ -14,6 +14,12 @@ export interface ClipboardListHandle {
   resetForShow: (show: AbortSignal) => boolean;
 }
 
+export interface CardSelection {
+  selectedId?: number;
+  batchMode: boolean;
+  batchIds: ReadonlySet<number>;
+}
+
 interface ClipboardListProps {
   t: Translate;
   items: ClipboardEntry[];
@@ -24,13 +30,15 @@ interface ClipboardListProps {
   show: AbortSignal | null;
   queryReady: boolean;
   selectedIndex: number | null;
+  selection: CardSelection;
   onLoadMore: () => void;
-  renderItem: (item: ClipboardEntry, index: number) => ReactNode;
+  renderItem: (item: ClipboardEntry, index: number, selection: CardSelection) => ReactNode;
 }
 
 interface ListContext {
   t: Translate;
   loading: boolean;
+  selection: CardSelection;
 }
 
 // Defined once: components created during render are remounted on every render.
@@ -42,10 +50,10 @@ const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
 };
 
 // By entry, not index: a new copy shifts every index.
-const itemKey = (_index: number, item: ClipboardEntry) => item.id;
+const itemKey = (_index: number, item: ClipboardEntry) => `${item.id}:${item.created_at ?? 0}`;
 
 const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
-  ({ t, items, loaded, searching, hasMore, loading, show, queryReady, selectedIndex, onLoadMore, renderItem }, ref) => {
+  ({ t, items, loaded, searching, hasMore, loading, show, queryReady, selectedIndex, selection, onLoadMore, renderItem }, ref) => {
     const virtuosoRef = useRef<VirtuosoHandle>(null);
     const scrollerRef = useRef<HTMLElement | null>(null);
     const scrolledFor = useRef<AbortSignal | null>(null);
@@ -93,13 +101,18 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
       []
     );
     const itemContent = useCallback(
-      (index: number, item: ClipboardEntry) => <div className="list-row">{renderItem(item, index)}</div>,
+      (index: number, item: ClipboardEntry, context: ListContext) => (
+        <div className="list-row">{renderItem(item, index, context.selection)}</div>
+      ),
       [renderItem]
     );
     const endReached = useCallback(() => {
       if (hasMore && !loading) onLoadMore();
     }, [hasMore, loading, onLoadMore]);
-    const context = useMemo(() => ({ t, loading }), [loading, t]);
+    const rangeChanged = useCallback(({ endIndex }: { endIndex: number }) => {
+      if (endIndex >= items.length - 40) endReached();
+    }, [endReached, items.length]);
+    const context = useMemo(() => ({ t, loading, selection }), [loading, selection, t]);
 
     if (loaded && items.length === 0) {
       return (
@@ -122,6 +135,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
         computeItemKey={itemKey}
         itemContent={itemContent}
         endReached={endReached}
+        rangeChanged={rangeChanged}
         increaseViewportBy={LIST_RENDER_AHEAD}
         components={LIST_COMPONENTS}
       />

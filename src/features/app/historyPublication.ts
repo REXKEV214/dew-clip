@@ -17,6 +17,7 @@ export function createHistoryPublication(canPublish: () => boolean, publish: (pa
   let published = current;
   let refreshPending = false;
   let queryRevision = 0;
+  let rowsRevision = 0;
   let firstPageRequest: number | null = null;
 
   const flush = () => {
@@ -29,6 +30,7 @@ export function createHistoryPublication(canPublish: () => boolean, publish: (pa
     get current() { return current; },
     get refreshPending() { return refreshPending; },
     get queryRevision() { return queryRevision; },
+    get rowsRevision() { return rowsRevision; },
     get queryInFlight() { return firstPageRequest === queryRevision; },
     isCurrentQueryPublished(page: HistoryPage, query: string) {
       return !refreshPending && current === page && page.settledQuery === query;
@@ -53,8 +55,16 @@ export function createHistoryPublication(canPublish: () => boolean, publish: (pa
       current = { ...current, ...changes };
       flush();
     },
+    updateRows(rows: ClipboardEntry[], hasMore = current.hasMore) {
+      rowsRevision++;
+      if (rows !== current.rows || hasMore !== current.hasMore) {
+        current = { ...current, rows, hasMore };
+        flush();
+      }
+    },
     replaceQuery(revision: number, changes: Omit<HistoryPage, "loading">) {
       if (revision !== queryRevision) return false;
+      rowsRevision++;
       refreshPending = false;
       current = { ...current, ...changes };
       flush();
