@@ -192,6 +192,30 @@ impl PipelineStage for DiscoveryStage {
 
 // Stage 2: Transformation
 pub struct TransformationStage;
+fn clean_capture(entry: &mut ClipboardEntry, app: &str, path: Option<&str>, cleanup: &CaptureCleanup) -> Option<bool> {
+    let mut changed = false;
+    let apply = |entry: &mut ClipboardEntry, rules: &[(regex::Regex, CleanupAction)]| {
+        if rules.is_empty() || !is_text_type(&entry.content_type) {
+            return Some(false);
+        }
+        let text = apply_cleanup_rules(&entry.content, rules)?;
+        if text.trim().is_empty() || text == "__IGNORE_CAPTURE__" {
+            return None;
+        }
+        Some(apply_cleaned_text(entry, text))
+    };
+    for (policy, rules) in cleanup.apps.iter() {
+        if app_cleanup_policy_matches(policy, app, path, &entry.content_type) {
+            if policy.action.eq_ignore_ascii_case("ignore") {
+                return None;
+            }
+            changed |= apply(entry, rules)?;
+        }
+    }
+    changed |= apply(entry, &cleanup.global)?;
+    Some(changed)
+}
+
 impl PipelineStage for TransformationStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let entry = ctx.entry.as_mut().unwrap();
@@ -202,40 +226,12 @@ impl PipelineStage for TransformationStage {
 
         // App policies first: an image from an app set to "ignore" must not be
         // written to disk at all (it used to be saved, then dropped, and left).
-        let app_cleanup_policies_raw = settings.app_cleanup_policies.lock().unwrap().clone();
-        if !app_cleanup_policies_raw.trim().is_empty() {
-            let app_cleanup_policies = parse_app_cleanup_policies(&app_cleanup_policies_raw);
-            for policy in app_cleanup_policies {
-                if !app_cleanup_policy_matches(
-                    &policy,
-                    &ctx.source_app,
-                    ctx.source_app_path.as_deref(),
-                    &entry.content_type,
-                ) {
-                    continue;
-                }
-
-                if policy.action.eq_ignore_ascii_case("ignore") {
-                    ctx.should_stop = true;
-                    return;
-                }
-
-                if is_text_type(&entry.content_type) && !policy.cleanup_rules.trim().is_empty() {
-                    let rules = parse_cleanup_rules(&policy.cleanup_rules);
-                    if !rules.is_empty() {
-                        let Some(cleaned) = apply_cleanup_rules(&entry.content, &rules) else {
-                            ctx.should_stop = true;
-                            return;
-                        };
-                        if cleaned.trim().is_empty() || cleaned == "__IGNORE_CAPTURE__" {
-                            ctx.should_stop = true;
-                            return;
-                        }
-                        ctx.formats_cleared |= apply_cleaned_text(entry, cleaned);
-                    }
-                }
-            }
-        }
+        let cleanup = settings.cleanup.lock().unwrap().clone();
+        let Some(changed) = clean_capture(entry, &ctx.source_app, ctx.source_app_path.as_deref(), &cleanup) else {
+            ctx.should_stop = true;
+            return;
+        };
+        ctx.formats_cleared |= changed;
 
         // Session-only mode keeps images out of the permanent attachments folder:
         // they live under session/ for this run only (see session_storage_root).
@@ -264,24 +260,6 @@ impl PipelineStage for TransformationStage {
                     eprintln!(">>> [CLIPBOARD] Could not save captured image");
                     ctx.should_stop = true;
                     return;
-                }
-            }
-        }
-
-        if is_text_type(&entry.content_type) {
-            let cleanup_rules_raw = settings.cleanup_rules.lock().unwrap().clone();
-            if !cleanup_rules_raw.trim().is_empty() {
-                let cleanup_rules = parse_cleanup_rules(&cleanup_rules_raw);
-                if !cleanup_rules.is_empty() {
-                    let Some(cleaned) = apply_cleanup_rules(&entry.content, &cleanup_rules) else {
-                        ctx.should_stop = true;
-                        return;
-                    };
-                    if cleaned.trim().is_empty() || cleaned == "__IGNORE_CAPTURE__" {
-                        ctx.should_stop = true;
-                        return;
-                    }
-                    ctx.formats_cleared |= apply_cleaned_text(entry, cleaned);
                 }
             }
         }
@@ -709,6 +687,29 @@ pub fn start_session_file_sweeper(app: tauri::AppHandle) {
 #[cfg(test)]
 mod dedup_tests {
     use super::*;
+
+    #[test]
+    fn compiled_app_rules_run_before_global_rules_and_filter_images_before_capture() {
+        let mut cleanup = CaptureCleanup::default();
+        cleanup.set_apps(r#"[{"appName":"Notes","cleanupRules":"private => local"},{"appName":"Preview","action":"ignore"}]"#);
+        cleanup.set_global("local => public");
+        let snapshot = cleanup.clone();
+        let mut entry: ClipboardEntry = serde_json::from_value(serde_json::json!({
+            "id": 1, "content_type": "rich_text", "content": "private", "source_app": "Notes",
+            "timestamp": 1, "preview": "private", "is_pinned": false, "html_content": "<b>private</b>"
+        })).unwrap();
+        assert_eq!(clean_capture(&mut entry, "Notes", None, &snapshot), Some(true));
+        assert_eq!(entry.content, "public");
+        assert!(entry.html_content.is_none());
+        cleanup.set_global("local => revised");
+        assert!(std::sync::Arc::ptr_eq(&cleanup.apps, &snapshot.apps));
+        entry.content = "private".into();
+        assert_eq!(clean_capture(&mut entry, "Notes", None, &cleanup), Some(true));
+        assert_eq!(entry.content, "revised");
+        entry.content_type = "image".into();
+        assert_eq!(clean_capture(&mut entry, "Preview", None, &cleanup), None);
+        assert_eq!(clean_capture(&mut entry, "Notes", None, &cleanup), Some(false));
+    }
 
     #[test]
     fn cleaned_text_does_not_reuse_html_or_native_formats() {

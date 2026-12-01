@@ -20,8 +20,7 @@ pub struct SettingsState {
     pub capture_rich_text: AtomicBool,
     pub silent_start: AtomicBool,
     pub delete_after_paste: AtomicBool,
-    pub cleanup_rules: Mutex<String>,
-    pub app_cleanup_policies: Mutex<String>,
+    pub cleanup: Mutex<crate::services::clipboard::CaptureCleanup>,
     pub sequential_paste_hotkey: Mutex<String>,
     pub hide_tray_icon: AtomicBool,
     pub hide_dock_icon: AtomicBool,
@@ -55,8 +54,7 @@ impl SettingsState {
             capture_rich_text,
             silent_start,
             delete_after_paste,
-            cleanup_rules,
-            app_cleanup_policies,
+            cleanup,
             sequential_paste_hotkey,
             hide_tray_icon,
             hide_dock_icon,
@@ -79,8 +77,7 @@ impl SettingsState {
         self.capture_rich_text.store(capture_rich_text.into_inner(), Ordering::Relaxed);
         self.silent_start.store(silent_start.into_inner(), Ordering::Relaxed);
         self.delete_after_paste.store(delete_after_paste.into_inner(), Ordering::Relaxed);
-        *self.cleanup_rules.lock().unwrap() = cleanup_rules.into_inner().unwrap();
-        *self.app_cleanup_policies.lock().unwrap() = app_cleanup_policies.into_inner().unwrap();
+        *self.cleanup.lock().unwrap() = cleanup.into_inner().unwrap();
         *self.sequential_paste_hotkey.lock().unwrap() = sequential_paste_hotkey.into_inner().unwrap();
         self.hide_tray_icon.store(hide_tray_icon.into_inner(), Ordering::Relaxed);
         self.hide_dock_icon.store(hide_dock_icon.into_inner(), Ordering::Relaxed);
@@ -163,6 +160,7 @@ mod tests {
         assert_eq!(*defaults.appearance.lock().unwrap(), AppearancePreference::System);
         repo.set("app.delete_after_paste", "true").unwrap();
         repo.set("app.cleanup_rules", "secret => ").unwrap();
+        repo.set("app.app_cleanup_policies", r#"[{"appName":"Notes","cleanupRules":"draft => final"}]"#).unwrap();
         repo.set("app.hotkey", "Ctrl+Shift+K").unwrap();
         repo.set(PIN_MODE_KEY, "normal").unwrap();
         repo.set("app.persistent_limit_enabled", "true").unwrap();
@@ -178,6 +176,11 @@ mod tests {
         repo.set("app.remote_image_max_mb", "16").unwrap();
         repo.set(SETTING_KEY, "dark").unwrap();
         let running = settings_state_from(&load_settings(&repo).unwrap());
+        {
+            let cleanup = running.cleanup.lock().unwrap();
+            assert_eq!(cleanup.global.len(), 1);
+            assert_eq!(cleanup.apps[0].1.len(), 1);
+        }
         assert_eq!(*running.appearance.lock().unwrap(), AppearancePreference::Dark);
         assert!(running.delete_after_paste.load(Ordering::Relaxed));
         assert_eq!(*running.window_pin_mode.lock().unwrap(), WindowPinMode::Normal);
@@ -194,7 +197,8 @@ mod tests {
 
         assert_eq!(*running.appearance.lock().unwrap(), AppearancePreference::System);
         assert!(!running.delete_after_paste.load(Ordering::Relaxed));
-        assert_eq!(*running.cleanup_rules.lock().unwrap(), *defaults.cleanup_rules.lock().unwrap());
+        assert!(running.cleanup.lock().unwrap().global.is_empty());
+        assert!(running.cleanup.lock().unwrap().apps.is_empty());
         assert_eq!(*running.main_hotkey.lock().unwrap(), *defaults.main_hotkey.lock().unwrap());
         assert_eq!(*running.window_pin_mode.lock().unwrap(), WindowPinMode::AlwaysOnTop);
         assert_eq!(running.history_retention_days.load(Ordering::Relaxed), 0);

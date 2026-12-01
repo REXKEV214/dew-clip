@@ -2797,6 +2797,25 @@ pub fn apply_cleanup_rules(text: &str, rules: &[(Regex, CleanupAction)]) -> Opti
     Some(text)
 }
 
+#[derive(Clone, Default)]
+pub struct CaptureCleanup {
+    pub global: std::sync::Arc<[(Regex, CleanupAction)]>,
+    pub apps: std::sync::Arc<[(AppCleanupPolicy, Vec<(Regex, CleanupAction)>)]>,
+}
+
+impl CaptureCleanup {
+    pub fn set_global(&mut self, rules: &str) {
+        self.global = parse_cleanup_rules(rules).into();
+    }
+
+    pub fn set_apps(&mut self, policies: &str) {
+        self.apps = parse_app_cleanup_policies(policies).into_iter().map(|policy| {
+            let rules = parse_cleanup_rules(&policy.cleanup_rules);
+            (policy, rules)
+        }).collect();
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppCleanupPolicy {

@@ -370,6 +370,8 @@ pub struct StartupSettings {
     pub window_height: Option<f64>,
     pub main_hotkey: String,
     pub window_position_mode: String,
+    pub last_position: String,
+    pub fixed_position: String,
     pub window_pin_mode: WindowPinMode,
     /// No window has been shown yet: a new user, or settings just restored.
     pub first_open: bool,
@@ -412,6 +414,8 @@ pub(crate) fn load_settings(repo: &SqliteSettingsRepository) -> rusqlite::Result
         hide_tray_icon: flag("app.hide_tray_icon", false),
         hide_dock_icon: flag("app.hide_dock_icon", false),
         window_pinned: flag("app.window_pinned", false),
+        last_position: get(crate::app::window_positions::LAST_KEY, ""),
+        fixed_position: get(crate::app::window_positions::FIXED_KEY, ""),
         window_width: size("app.window_logical_width"),
         window_height: size("app.window_logical_height"),
         main_hotkey: get("app.hotkey", "Alt+Z"),
@@ -449,6 +453,9 @@ fn setup_state(
     let repo = SqliteClipboardRepository::new(conn_arc.clone());
     let settings_repo = SqliteSettingsRepository::new(conn_arc.clone());
     let tag_repo = SqliteTagRepository::new(conn_arc.clone());
+    app.manage(crate::app::window_positions::WindowPositions::new(
+        &s.last_position, &s.fixed_position, SqliteSettingsRepository::new(conn_arc.clone()),
+    ));
     app.manage(DbState {
         conn: conn_arc,
         repo,
@@ -466,6 +473,9 @@ fn setup_state(
 }
 
 pub(crate) fn settings_state_from(s: &StartupSettings) -> SettingsState {
+    let mut cleanup = crate::services::clipboard::CaptureCleanup::default();
+    cleanup.set_global(&s.cleanup_rules);
+    cleanup.set_apps(&s.app_cleanup_policies);
     SettingsState {
         persistent: AtomicBool::new(s.persistent),
         history_retention_days: AtomicU64::new(s.history_retention_days),
@@ -477,8 +487,7 @@ pub(crate) fn settings_state_from(s: &StartupSettings) -> SettingsState {
         capture_rich_text: AtomicBool::new(true),
         silent_start: AtomicBool::new(s.silent_start),
         delete_after_paste: AtomicBool::new(s.delete_after_paste),
-        cleanup_rules: std::sync::Mutex::new(s.cleanup_rules.clone()),
-        app_cleanup_policies: std::sync::Mutex::new(s.app_cleanup_policies.clone()),
+        cleanup: std::sync::Mutex::new(cleanup),
         sequential_paste_hotkey: std::sync::Mutex::new(s.sequential_hotkey.clone()),
         hide_tray_icon: AtomicBool::new(s.hide_tray_icon),
         hide_dock_icon: AtomicBool::new(s.hide_dock_icon),

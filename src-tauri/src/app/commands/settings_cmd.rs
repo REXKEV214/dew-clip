@@ -49,6 +49,8 @@ pub fn save_setting(
         return Ok(());
     }
     match key.as_str() {
+        "app.cleanup_rules" => return set_cleanup_rules(settings_state, db_state, value),
+        "app.app_cleanup_policies" => return set_app_cleanup_policies(settings_state, db_state, value),
         appearance::SETTING_KEY => return appearance::set_appearance(app_handle, AppearancePreference::from_setting(&value)),
         "app.hotkey" => return super::hotkey_cmd::register_hotkey(app_handle, value),
         "app.sequential_hotkey" => return super::hotkey_cmd::set_sequential_hotkey(app_handle, value),
@@ -78,9 +80,10 @@ pub fn save_setting(
                 .store(value == "true", Ordering::Relaxed);
         }
         "app.window_position_mode" => {
-            if let Ok(mut guard) = settings_state.window_position_mode.lock() {
-                *guard = crate::app::window_manager::normalize_position_mode(&value).to_string();
-            }
+            app_handle.state::<crate::app::window_positions::WindowPositions>().save_mode(&value)?;
+            *settings_state.window_position_mode.lock().unwrap() =
+                crate::app::window_manager::normalize_position_mode(&value).to_string();
+            return Ok(());
         }
         PIN_MODE_KEY => return set_window_pin_mode(app_handle, WindowPinMode::from_setting(&value)),
         crate::app::capsule::ENABLED_KEY => {
@@ -148,10 +151,8 @@ pub fn set_window_pinned(app_handle: AppHandle, pinned: bool) {
 pub fn set_pinned_state(app_handle: &AppHandle, pinned: bool) {
     crate::WINDOW_PINNED.store(pinned, Ordering::Relaxed);
     let _ = panel::refresh_clipboard_panel_policy(app_handle);
-    if let Some(state) = app_handle.try_state::<DbState>() {
-        let _ = state
-            .settings_repo
-            .set("app.window_pinned", &pinned.to_string());
+    if let Err(error) = app_handle.state::<crate::app::window_positions::WindowPositions>().pinned(pinned) {
+        crate::error!("Saving window pin state: {error}");
     }
 }
 
@@ -247,12 +248,10 @@ pub fn set_cleanup_rules(
     db_state: State<'_, DbState>,
     rules: String,
 ) -> AppResult<()> {
-    let mut guard = state.cleanup_rules.lock().unwrap();
-    *guard = rules.clone();
-    db_state
-        .settings_repo
-        .set("app.cleanup_rules", &rules)
-        .map_err(AppError::from)
+    let mut cleanup = state.cleanup.lock().unwrap();
+    db_state.settings_repo.set("app.cleanup_rules", &rules)?;
+    cleanup.set_global(&rules);
+    Ok(())
 }
 
 #[tauri::command]
@@ -261,9 +260,9 @@ pub fn set_app_cleanup_policies(
     db_state: State<'_, DbState>,
     policies: String,
 ) -> AppResult<()> {
-    let mut guard = state.app_cleanup_policies.lock().unwrap();
+    let mut cleanup = state.cleanup.lock().unwrap();
     db_state.settings_repo.set("app.app_cleanup_policies", &policies)?;
-    *guard = policies;
+    cleanup.set_apps(&policies);
     Ok(())
 }
 
@@ -284,10 +283,16 @@ pub fn reset_settings(
     state: State<'_, DbState>,
     settings_state: State<'_, crate::app_state::SettingsState>,
 ) -> AppResult<()> {
-    updater::reset_settings(&app)?;
+    // Both reset and window geometry run on the main thread. Drain older saves
+    // before the transaction, then reload what actually committed.
+    let positions = app.state::<crate::app::window_positions::WindowPositions>();
+    positions.flush()?;
+    let reset = updater::reset_settings(&app);
     // Running state follows the defaults now, not after the next start.
     let fresh = crate::app::setup::load_settings(&state.settings_repo)?;
+    positions.reload(&fresh.last_position, &fresh.fixed_position);
     settings_state.take_values_from(crate::app::setup::settings_state_from(&fresh));
+    reset?;
     appearance::reapply(&app)?;
     crate::app::tray::refresh_tray(&app);
     panel::refresh_clipboard_panel_policy(&app)

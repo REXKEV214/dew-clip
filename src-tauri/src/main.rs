@@ -213,6 +213,10 @@ fn main() -> AppResult<()> {
             info!(">>> [STARTUP] Tauri app built successfully.");
             app.run(|app_handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
+                    use tauri::Manager;
+                    if let Err(error) = app_handle.state::<app::window_positions::WindowPositions>().flush() {
+                        error!("Flushing window settings: {error}");
+                    }
                     crate::logger::flush();
                 }
                 if let tauri::RunEvent::ExitRequested { api, .. } = &event {
