@@ -2793,21 +2793,35 @@ mod tests {
 
     #[test]
     fn delayed_decryption_skips_a_replacement() {
-        use crate::services::encryption_queue::{EncryptionAction, EncryptionJob};
         let repo = search_repository(
-            "INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, created_at, preview)
-             VALUES (1, 'text', 'plain:new copy', 'Notes', 20, 20, 'new copy');",
+            "INSERT INTO clipboard_history (content_type, content, source_app, timestamp, created_at, preview)
+             VALUES ('text', 'original', 'Notes', 10, 10, 'original');",
         );
+        let original = EntryIdentity::from_entry(&repo.get_entry_by_id(1).unwrap().unwrap());
         let conn = repo.conn.lock().unwrap();
-        let read_stored = || conn.query_row("SELECT content FROM clipboard_history WHERE id = 1", [], |row| row.get::<_, String>(0)).unwrap();
-        let job = EncryptionJob {
-            entry: EntryIdentity { id: 1, created_at: 10 },
-            action: EncryptionAction::Decrypt,
+        repo.delete_with_conn(&conn, original.id, None).unwrap();
+        conn.execute(
+            "INSERT INTO clipboard_history (content_type, content, source_app, timestamp, created_at, preview)
+             VALUES ('text', 'plain:new copy', 'Notes', 20, 20, 'new copy')",
+            [],
+        ).unwrap();
+        let replacement = EntryIdentity::from_entry(
+            &repo.get_entry_by_id_with_conn(&conn, conn.last_insert_rowid()).unwrap().unwrap(),
+        );
+        assert_eq!(original.id, replacement.id);
+        assert_ne!(original.created_at, replacement.created_at);
+
+        let decrypt = |entry: EntryIdentity| {
+            SqliteClipboardRepository::mutate_if_current(&conn, entry, |tx| {
+                repo.decrypt_entry_with_conn(tx, entry.id)
+            }).unwrap()
         };
-        job.apply(&conn, &repo).unwrap();
+        let read_stored = || conn.query_row(
+            "SELECT content FROM clipboard_history WHERE id = ?", [replacement.id], |row| row.get::<_, String>(0),
+        ).unwrap();
+        assert_eq!(decrypt(original), None);
         assert_eq!(read_stored(), "plain:new copy");
-        EncryptionJob { entry: EntryIdentity { id: 1, created_at: 20 }, ..job }
-            .apply(&conn, &repo).unwrap();
+        assert_eq!(decrypt(replacement), Some(()));
         assert_eq!(read_stored(), "new copy");
     }
 
