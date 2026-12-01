@@ -91,6 +91,45 @@ fn image_dedup_does_not_return_text_with_the_same_path() {
 }
 
 #[test]
+fn paste_reads_the_complete_saved_text_and_html_beyond_the_list_preview() {
+    let repo = search_repository("");
+    let text = format!("{}\nfinal line\t ", "正文".repeat(4096));
+    let html = format!("<pre>{text}</pre>");
+    let entry: ClipboardEntry = serde_json::from_value(serde_json::json!({
+        "id": 0, "created_at": 19, "timestamp": 20, "content_type": "rich_text",
+        "content": text, "html_content": html, "source_app": "Notes",
+        "preview": "正文", "is_pinned": false
+    })).unwrap();
+    let id = repo.save(&entry, None).unwrap();
+    // 单项粘贴与顺序粘贴分别通过这两个入口读取记录。
+    let full = repo.get_entry_content_with_html(id).unwrap().unwrap();
+    assert_eq!(full, (text.clone(), "rich_text".into(), Some(html.clone()), 19));
+    let queued = repo.get_entry_by_id(id).unwrap().unwrap();
+    assert_eq!(queued.content, text);
+    assert_eq!(queued.html_content.as_ref(), Some(&html));
+    assert_eq!(queued.created_at, 19);
+}
+
+#[test]
+fn failed_tag_sync_rolls_back_a_new_capture_and_its_earlier_tags() {
+    let repo = search_repository("");
+    let conn = repo.conn.lock().unwrap();
+    conn.execute_batch("CREATE TRIGGER reject_second_tag BEFORE INSERT ON entry_tags
+        WHEN NEW.tag = 'second' BEGIN SELECT RAISE(ABORT, 'second tag rejected'); END;").unwrap();
+    let entry = serde_json::from_value(serde_json::json!({
+        "id": 0, "timestamp": 1, "content_type": "text", "content": "tagged",
+        "source_app": "Notes", "preview": "tagged", "is_pinned": false,
+        "tags": ["first", "second"]
+    })).unwrap();
+    assert!(repo.save_with_conn(&conn, &entry, None, None).unwrap_err().contains("second tag rejected"));
+    let counts: (i64, i64) = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM clipboard_history), (SELECT COUNT(*) FROM entry_tags)",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(counts, (0, 0));
+}
+
+#[test]
 fn failed_tag_sync_rolls_back_capture_update() {
     let repo = search_repository("INSERT INTO clipboard_history (id, content_type, content, timestamp, source_app, preview) VALUES (1,'text','original',1,'test','');");
     let conn = repo.conn.lock().unwrap();

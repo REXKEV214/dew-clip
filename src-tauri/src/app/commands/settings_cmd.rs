@@ -4,7 +4,7 @@ use crate::app_state::SettingsState;
 use crate::database::DbState;
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::macos_api::window::{self as panel, WindowPinMode, PIN_MODE_KEY};
-use crate::infrastructure::repository::settings_repo::SettingsRepository;
+use crate::infrastructure::repository::settings_repo::{SettingsRepository, SqliteSettingsRepository};
 use crate::services::updater;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, State};
@@ -17,35 +17,14 @@ pub fn save_setting(
     key: String,
     value: String,
 ) -> AppResult<()> {
-    if crate::database::is_translation_setting(&key) {
-        return Err(AppError::Validation("use save_translation_config".into()));
-    }
-    if updater::is_internal_setting(&key) {
-        return Err(AppError::Validation("update_failed".into()));
-    }
-    if crate::database::is_internal_autostart_setting(&key) {
-        return Err(AppError::Validation("This setting is managed by DewClip".into()));
-    }
+    validate_setting_key(&key)?;
     if key == updater::ENABLED_KEY {
         return updater::set_enabled(&app_handle, value == "true");
     }
     if key == updater::ONBOARDING_DONE_KEY {
         return updater::set_onboarding_done(&app_handle, &value);
     }
-    let atomic_setting = match key.as_str() {
-        "app.history_retention_days" => Some((&settings_state.history_retention_days, value.parse().unwrap_or(0))),
-        "app.storage_limit_mb" => Some((&settings_state.storage_limit_mb, value.parse().unwrap_or(0))),
-        "app.remote_image_max_mb" => Some((&settings_state.remote_image_max_bytes, crate::database::remote_image_max_bytes(&value))),
-        _ => None,
-    };
-    if let Some((setting, parsed)) = atomic_setting {
-        db_state.settings_repo.set(&key, &value)?;
-        setting.store(parsed, Ordering::Relaxed);
-        return Ok(());
-    }
-    if key == "app.download_remote_images" {
-        db_state.settings_repo.set(&key, &value)?;
-        settings_state.download_remote_images.store(value == "true", Ordering::Relaxed);
+    if save_capture_setting(&db_state.settings_repo, &settings_state, &key, &value)? {
         return Ok(());
     }
     match key.as_str() {
@@ -54,6 +33,62 @@ pub fn save_setting(
         appearance::SETTING_KEY => return appearance::set_appearance(app_handle, AppearancePreference::from_setting(&value)),
         "app.hotkey" => return super::hotkey_cmd::register_hotkey(app_handle, value),
         "app.sequential_hotkey" => return super::hotkey_cmd::set_sequential_hotkey(app_handle, value),
+        "app.window_position_mode" => {
+            app_handle.state::<crate::app::window_positions::WindowPositions>().save_mode(&value)?;
+            *settings_state.window_position_mode.lock().unwrap() =
+                crate::app::window_manager::normalize_position_mode(&value).to_string();
+            return Ok(());
+        }
+        PIN_MODE_KEY => return set_window_pin_mode(app_handle, WindowPinMode::from_setting(&value)),
+        _ => apply_cached_setting(&app_handle, &settings_state, &key, &value),
+    }
+
+    db_state
+        .settings_repo
+        .set(&key, &value)
+        .map_err(AppError::from)?;
+    if key == "app.language" {
+        crate::app::tray::refresh_tray(&app_handle);
+    }
+    Ok(())
+}
+
+fn validate_setting_key(key: &str) -> AppResult<()> {
+    if crate::database::is_translation_setting(key) {
+        return Err(AppError::Validation("use save_translation_config".into()));
+    }
+    if updater::is_internal_setting(key) {
+        return Err(AppError::Validation("update_failed".into()));
+    }
+    if crate::database::is_internal_autostart_setting(key) {
+        return Err(AppError::Validation("This setting is managed by DewClip".into()));
+    }
+    Ok(())
+}
+
+fn save_capture_setting(
+    repo: &SqliteSettingsRepository, settings_state: &SettingsState, key: &str, value: &str,
+) -> AppResult<bool> {
+    let numeric = match key {
+        "app.history_retention_days" => Some((&settings_state.history_retention_days, value.parse().unwrap_or(0))),
+        "app.storage_limit_mb" => Some((&settings_state.storage_limit_mb, value.parse().unwrap_or(0))),
+        "app.remote_image_max_mb" => Some((&settings_state.remote_image_max_bytes, crate::database::remote_image_max_bytes(value))),
+        _ => None,
+    };
+    if let Some((setting, parsed)) = numeric {
+        repo.set(key, value)?;
+        setting.store(parsed, Ordering::Relaxed);
+    } else if key == "app.download_remote_images" {
+        repo.set(key, value)?;
+        settings_state.download_remote_images.store(value == "true", Ordering::Relaxed);
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn apply_cached_setting(app_handle: &AppHandle, settings_state: &SettingsState, key: &str, value: &str) {
+    match key {
         "app.persistent" => {
             settings_state
                 .persistent
@@ -79,41 +114,25 @@ pub fn save_setting(
                 .hide_dock_icon
                 .store(value == "true", Ordering::Relaxed);
         }
-        "app.window_position_mode" => {
-            app_handle.state::<crate::app::window_positions::WindowPositions>().save_mode(&value)?;
-            *settings_state.window_position_mode.lock().unwrap() =
-                crate::app::window_manager::normalize_position_mode(&value).to_string();
-            return Ok(());
-        }
-        PIN_MODE_KEY => return set_window_pin_mode(app_handle, WindowPinMode::from_setting(&value)),
         crate::app::capsule::ENABLED_KEY => {
             let enabled = value != "false";
             settings_state.capsule_enabled.store(enabled, Ordering::Relaxed);
             if !enabled {
-                crate::app::capsule::dismiss(&app_handle);
+                crate::app::capsule::dismiss(app_handle);
             }
         }
         crate::app::capsule::DURATION_KEY => {
             settings_state
                 .capsule_duration_ms
-                .store(crate::app::capsule::normalize_duration(&value), Ordering::Relaxed);
+                .store(crate::app::capsule::normalize_duration(value), Ordering::Relaxed);
         }
         crate::app::capsule::STYLE_KEY => {
             if let Ok(mut guard) = settings_state.capsule_style.lock() {
-                *guard = crate::app::capsule::normalize_style(&value).to_string();
+                *guard = crate::app::capsule::normalize_style(value).to_string();
             }
         }
         _ => {}
     }
-
-    db_state
-        .settings_repo
-        .set(&key, &value)
-        .map_err(AppError::from)?;
-    if key == "app.language" {
-        crate::app::tray::refresh_tray(&app_handle);
-    }
-    Ok(())
 }
 
 
@@ -359,4 +378,43 @@ pub fn set_dock_visible(
         .map_err(AppError::from)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::setup::{load_settings, settings_state_from};
+    use crate::infrastructure::repository::migrations::run_migrations;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn managed_settings_keep_their_command_errors() {
+        for (key, message) in [
+            (crate::database::TRANSLATE_PROVIDER, "use save_translation_config"),
+            ("app.update_install_attempt", "update_failed"),
+            (crate::database::AUTOSTART_OFF_PENDING_KEY, "This setting is managed by DewClip"),
+        ] {
+            assert!(matches!(validate_setting_key(key), Err(AppError::Validation(reason)) if reason == message));
+        }
+        assert!(validate_setting_key(updater::ENABLED_KEY).is_ok());
+    }
+
+    #[test]
+    fn capture_settings_keep_the_stored_value_and_publish_only_after_a_successful_write() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let conn = Arc::new(Mutex::new(conn));
+        let repo = SqliteSettingsRepository::new(conn.clone());
+        let settings = settings_state_from(&load_settings(&repo).unwrap());
+        let limit = "app.remote_image_max_mb";
+        let download = "app.download_remote_images";
+        assert!(save_capture_setting(&repo, &settings, limit, "invalid").unwrap());
+        assert!(save_capture_setting(&repo, &settings, download, "false").unwrap());
+        assert_eq!(repo.get(limit).unwrap().as_deref(), Some("invalid"));
+        assert_eq!(settings.remote_image_max_bytes.load(Ordering::Relaxed), 8 * 1024 * 1024);
+        conn.lock().unwrap().execute_batch("PRAGMA query_only = ON").unwrap();
+        assert!(save_capture_setting(&repo, &settings, limit, "2").is_err());
+        assert!(save_capture_setting(&repo, &settings, download, "true").is_err());
+        assert_eq!(settings.remote_image_max_bytes.load(Ordering::Relaxed), 8 * 1024 * 1024);
+        assert!(!settings.download_remote_images.load(Ordering::Relaxed));
+    }
+}
 

@@ -241,45 +241,47 @@ impl PipelineStage for TransformationStage {
             session_storage_root(&ctx.data_dir)
         };
         if entry.content_type == "image" {
-            match capture_image(
-                entry,
-                ctx.encoded_image.take(),
-                &storage_root,
-                &mut ctx.pending_attachments,
-            ) {
-                Some(hash) => {
-                    ctx.content_hash = Some(hash);
-                    if let Ok((width, height)) = crate::app::commands::thumbnail_cmd::image_dimensions(
-                        std::path::Path::new(&entry.content),
-                    ) {
-                        entry.image_width = Some(width);
-                        entry.image_height = Some(height);
-                    }
-                }
-                None => {
-                    eprintln!(">>> [CLIPBOARD] Could not save captured image");
-                    ctx.should_stop = true;
-                    return;
-                }
-            }
-        }
-
-        if entry.content_type != "image" {
+            let Some(hash) = capture_image_with_dimensions(
+                entry, ctx.encoded_image.take(), &storage_root, &mut ctx.pending_attachments,
+            ) else {
+                eprintln!(">>> [CLIPBOARD] Could not save captured image");
+                ctx.should_stop = true;
+                return;
+            };
+            ctx.content_hash = Some(hash);
+        } else {
             ctx.content_hash = Some(calc_text_hash(&entry.content) as i64);
         }
         if let Some(html) = &entry.html_content {
-            entry.html_content = if ctx.persistent {
-                let html =
-                    process_local_images_in_html(html, &storage_root, &mut ctx.pending_attachments);
-                Some(externalize_rich_image_fallback(
-                    &html,
-                    &storage_root,
-                    &mut ctx.pending_attachments,
-                ))
-            } else {
-                Some(embed_local_images(html))
-            };
+            entry.html_content = Some(prepare_capture_html(
+                html, &storage_root, ctx.persistent, &mut ctx.pending_attachments,
+            ));
         }
+    }
+}
+
+fn capture_image_with_dimensions(
+    entry: &mut ClipboardEntry, encoded: Option<(Vec<u8>, String)>,
+    root: &std::path::Path, pending: &mut PendingAttachments,
+) -> Option<i64> {
+    let hash = capture_image(entry, encoded, root, pending)?;
+    if let Ok((width, height)) = crate::app::commands::thumbnail_cmd::image_dimensions(
+        std::path::Path::new(&entry.content),
+    ) {
+        entry.image_width = Some(width);
+        entry.image_height = Some(height);
+    }
+    Some(hash)
+}
+
+fn prepare_capture_html(
+    html: &str, root: &std::path::Path, persistent: bool, pending: &mut PendingAttachments,
+) -> String {
+    if persistent {
+        let html = process_local_images_in_html(html, root, pending);
+        externalize_rich_image_fallback(&html, root, pending)
+    } else {
+        embed_local_images(html)
     }
 }
 

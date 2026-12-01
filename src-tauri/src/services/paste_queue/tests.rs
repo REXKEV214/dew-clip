@@ -9,6 +9,31 @@ fn item(id: i64, text: &str) -> ClipboardEntry {
 }
 
 #[test]
+fn an_unconfirmed_foreground_target_leaves_the_same_item_queued_for_retry() {
+    let mut queue = PasteQueueState {
+        kind: SequentialSessionKind::OneShot,
+        ..Default::default()
+    };
+    let first = item(1, "First");
+    let source = EntryIdentity::from_entry(&first);
+    queue.push(&first);
+    queue.push(&item(2, "Next"));
+    let first_queue_id = queue.items[0].queue_id;
+    let result = tauri::async_runtime::block_on(paste_prepared_queue_item(
+        PasteTarget::ForegroundApp(0), 0,
+        async {
+            queue.finish_step(source, Some(Instant::now()), false, None);
+            Ok(())
+        },
+    ));
+    assert!(matches!(result, Err(AppError::Validation(reason)) if reason == "paste_target_unavailable"));
+    assert_eq!(queue.items[0].queue_id, first_queue_id);
+    assert_eq!(queue.items.len(), 2);
+    assert_eq!(queue.pasted_in_round, 0);
+    assert!(queue.last_paste_at.is_none());
+}
+
+#[test]
 fn a_copy_after_a_paste_replaces_the_remaining_round() {
     let mut queue = PasteQueueState {
         kind: SequentialSessionKind::Recording,

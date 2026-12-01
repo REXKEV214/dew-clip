@@ -725,134 +725,133 @@ pub async fn prepare_clipboard_payload(
     html_content: Option<&str>,
     paste_with_format: bool,
 ) -> AppResult<()> {
-    match content_type {
-        "image" | "video" | "file" => {
-            let file_paths = payload_file_paths(content, content_type);
-            if let Some(file_paths) = file_paths {
-                if content_type == "image" {
-                    // For image type with local path, read pixels for better compatibility with chat apps
-                    let image_path = &file_paths[0];
-                    let bytes = std::fs::read(image_path).map_err(|_| {
-                        AppError::Validation(IMAGE_FILE_MISSING.to_string())
-                    })?;
-                    copy_image_bytes_to_clipboard(bytes, Some(image_path))?;
-                } else {
-                    // Paste the files that still exist. A missing one made
-                    // Explorer/Finder abort or error while the app said it worked.
-                    let file_paths: Vec<String> = file_paths
-                        .into_iter()
-                        .filter(|path| std::path::Path::new(path).exists())
-                        .collect();
-                    if file_paths.is_empty() {
-                        return Err(AppError::Validation(FILES_MISSING.to_string()));
-                    }
-                    #[cfg(target_os = "macos")]
-                    {
-                        crate::infrastructure::macos_api::clipboard::set_clipboard_files(
-                            file_paths,
-                        )
-                        .map_err(AppError::Internal)?;
-                    }
+    if matches!(content_type, "image" | "video" | "file") {
+        return write_media_payload(content, content_type);
+    }
+    if let Some(html) = html_content.filter(|_| paste_with_format) {
+        return write_rich_text_payload(content, html);
+    }
+    copy_text_with_retry(content).await
+}
 
-                }
-            } else if content_type == "image" {
-                let b64_data = if content.starts_with("data:image") {
-                    content.split(',').nth(1).unwrap_or(content)
-                } else {
-                    content
-                };
-
-                let bytes = general_purpose::STANDARD
-                    .decode(b64_data)
-                    .map_err(|e| AppError::Internal(format!("无法读取图片内容。\n详情：{}", e)))?;
-
-                copy_image_bytes_to_clipboard(bytes, None)?;
-            } else {
-                #[cfg(target_os = "macos")]
-                crate::infrastructure::macos_api::clipboard::set_clipboard_text_and_html(
-                    content, "",
+fn write_media_payload(content: &str, content_type: &str) -> AppResult<()> {
+    let file_paths = payload_file_paths(content, content_type);
+    if let Some(file_paths) = file_paths {
+        if content_type == "image" {
+            // For image type with local path, read pixels for better compatibility with chat apps
+            let image_path = &file_paths[0];
+            let bytes = std::fs::read(image_path).map_err(|_| {
+                AppError::Validation(IMAGE_FILE_MISSING.to_string())
+            })?;
+            copy_image_bytes_to_clipboard(bytes, Some(image_path))?;
+        } else {
+            // Paste the files that still exist. A missing one made
+            // Explorer/Finder abort or error while the app said it worked.
+            let file_paths: Vec<String> = file_paths
+                .into_iter()
+                .filter(|path| std::path::Path::new(path).exists())
+                .collect();
+            if file_paths.is_empty() {
+                return Err(AppError::Validation(FILES_MISSING.to_string()));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                crate::infrastructure::macos_api::clipboard::set_clipboard_files(
+                    file_paths,
                 )
                 .map_err(AppError::Internal)?;
-                #[cfg(not(target_os = "macos"))]
-                {
-                let mut clipboard = arboard::Clipboard::new().map_err(AppError::from)?;
-                clipboard
-                    .set_text(content.to_string())
-                    .map_err(AppError::from)?;
-                }
             }
         }
-        ct if ct == "rich_text" || (paste_with_format && html_content.is_some()) => {
-            if let Some(html) = html_content {
-                if paste_with_format {
-                    let (html_without_formats, named_formats) =
-                        split_rich_html_and_named_formats(html);
-                    let (clean_html, fallback_image_data_url) =
-                        split_rich_html_and_image_fallback(&html_without_formats);
-                    let base_html = if clean_html.trim().is_empty() {
-                        repair_html_fragment(html)
-                    } else {
-                        repair_html_fragment(&clean_html)
-                    };
-                    let (final_html, image_bytes) = materialize_rich_html_for_paste(
-                        &base_html,
-                        fallback_image_data_url.as_deref(),
-                    );
-                    let mut paste_html = sanitize_tabular_html_for_paste(&final_html);
-                    let mut paste_plain = plain_text_from_tabular_html(&paste_html)
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| normalize_plain_text_for_clipboard_paste(content));
-                    if rich_paste_needs_exact_text(content, &paste_html) {
-                        paste_plain = normalize_plain_text_for_clipboard_paste(content);
-                        paste_html =
-                            sanitize_tabular_html_for_paste(&build_exact_paste_html(content));
-                    }
+    } else if content_type == "image" {
+        let b64_data = if content.starts_with("data:image") {
+            content.split(',').nth(1).unwrap_or(content)
+        } else {
+            content
+        };
 
-                    #[cfg(target_os = "macos")]
-                    {
-                        let paste_target = (
-                            crate::global_state::get_last_active_app_name(),
-                            None::<String>,
-                        );
-                        let paste_rtf = if app_likely_word_processor(
-                            &paste_target.0,
-                            paste_target.1.as_deref(),
-                        ) {
-                            rtf_bytes_from_named_formats(&named_formats)
-                        } else {
-                            None
-                        };
-                        crate::infrastructure::macos_api::clipboard::set_clipboard_text_html_rtf_and_image(
-                            &paste_plain,
-                            &paste_html,
-                            paste_rtf,
-                            image_bytes,
-                        )
-                        .map_err(AppError::Internal)?;
-                    }
+        let bytes = general_purpose::STANDARD
+            .decode(b64_data)
+            .map_err(|e| AppError::Internal(format!("无法读取图片内容。\n详情：{}", e)))?;
 
-
-                    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-                    {
-                        let _ = image_bytes;
-                        let mut clipboard = arboard::Clipboard::new().map_err(AppError::from)?;
-                        clipboard
-                            .set_html(paste_html, Some(paste_plain))
-                            .map_err(AppError::from)?;
-                    }
-                } else {
-                    copy_text_with_retry(content).await?;
-                }
-            } else {
-                copy_text_with_retry(content).await?;
-            }
-        }
-        _ => {
-            copy_text_with_retry(content).await?;
+        copy_image_bytes_to_clipboard(bytes, None)?;
+    } else {
+        #[cfg(target_os = "macos")]
+        crate::infrastructure::macos_api::clipboard::set_clipboard_text_and_html(
+            content, "",
+        )
+        .map_err(AppError::Internal)?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut clipboard = arboard::Clipboard::new().map_err(AppError::from)?;
+            clipboard
+                .set_text(content.to_string())
+                .map_err(AppError::from)?;
         }
     }
-
     Ok(())
+}
+
+fn write_rich_text_payload(content: &str, html: &str) -> AppResult<()> {
+    let (html_without_formats, named_formats) =
+        split_rich_html_and_named_formats(html);
+    let (clean_html, fallback_image_data_url) =
+        split_rich_html_and_image_fallback(&html_without_formats);
+    let base_html = if clean_html.trim().is_empty() {
+        repair_html_fragment(html)
+    } else {
+        repair_html_fragment(&clean_html)
+    };
+    let (final_html, image_bytes) = materialize_rich_html_for_paste(
+        &base_html,
+        fallback_image_data_url.as_deref(),
+    );
+    let (paste_plain, paste_html) = rich_paste_text(content, &final_html);
+
+    #[cfg(target_os = "macos")]
+    {
+        let paste_target = (
+            crate::global_state::get_last_active_app_name(),
+            None::<String>,
+        );
+        let paste_rtf = if app_likely_word_processor(
+            &paste_target.0,
+            paste_target.1.as_deref(),
+        ) {
+            rtf_bytes_from_named_formats(&named_formats)
+        } else {
+            None
+        };
+        crate::infrastructure::macos_api::clipboard::set_clipboard_text_html_rtf_and_image(
+            &paste_plain,
+            &paste_html,
+            paste_rtf,
+            image_bytes,
+        )
+        .map_err(AppError::Internal)?;
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = image_bytes;
+        let mut clipboard = arboard::Clipboard::new().map_err(AppError::from)?;
+        clipboard
+            .set_html(paste_html, Some(paste_plain))
+            .map_err(AppError::from)?;
+    }
+    Ok(())
+}
+
+fn rich_paste_text(content: &str, final_html: &str) -> (String, String) {
+    let mut paste_html = sanitize_tabular_html_for_paste(final_html);
+    let mut paste_plain = plain_text_from_tabular_html(&paste_html)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| normalize_plain_text_for_clipboard_paste(content));
+    if rich_paste_needs_exact_text(content, &paste_html) {
+        paste_plain = normalize_plain_text_for_clipboard_paste(content);
+        paste_html =
+            sanitize_tabular_html_for_paste(&build_exact_paste_html(content));
+    }
+    (paste_plain, paste_html)
 }
 
 /// Writes the picture of a rich entry as image formats only. Unlike a plain
@@ -1004,7 +1003,7 @@ pub(super) async fn ensure_paste_target_frontmost(target: PasteTarget) -> AppRes
 
 /// The keystroke goes only to a confirmed target, and `after` (delete after
 /// paste, use count, move to top) runs only once the keystroke went out.
-async fn paste_and_then<T>(
+pub(super) async fn paste_and_then<T>(
     confirm_target: impl std::future::Future<Output = AppResult<()>>,
     send_keystroke: impl FnOnce() -> AppResult<()>,
     after: impl std::future::Future<Output = AppResult<T>>,
@@ -1241,6 +1240,18 @@ mod tests {
     fn an_explicit_choice_wins() {
         assert!(!resolve_paste_with_format("点击跳转百度", "rich_text", HTML, Some(false)));
         assert!(resolve_paste_with_format("点击跳转百度", "rich_text", HTML, Some(true)));
+    }
+
+    #[test]
+    fn a_table_keeps_its_html_and_its_separate_pasteboard_image() {
+        use base64::Engine;
+        let html = "<table><tr><td>A</td><td>B</td></tr></table>";
+        let png = super::encode_png_from_rgba(&image::RgbaImage::new(2, 2)).unwrap();
+        let url = format!("data:image/png;base64,{}", super::general_purpose::STANDARD.encode(&png));
+        let (prepared, image) = super::materialize_rich_html_for_paste(html, Some(&url));
+        assert_eq!(prepared, html);
+        assert_eq!(image.as_ref(), Some(&png));
+        assert_eq!(super::plain_text_from_tabular_html(&prepared).as_deref(), Some("A\tB"));
     }
 
     #[test]

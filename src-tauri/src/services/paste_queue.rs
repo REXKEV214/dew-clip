@@ -590,82 +590,81 @@ async fn paste_next(app: &AppHandle, target: PasteTarget) -> AppResult<()> {
         return Err(error);
     }
 
-    let mut pasted_at = None;
-    if let Some(entry) = get_entry(app, source)? {
-        let kind = &entry.content_type;
-        let content = &entry.content;
-        if clipboard_ops::check_payload_files(content, kind).is_ok() {
-            if matches!(target, PasteTarget::PreviousApp(_)) {
-                clipboard_ops::handle_window_focus_for_paste(app).await?;
-            }
-            clipboard_ops::ensure_paste_target_frontmost(target).await?;
-            wait_for_modifiers().await?;
-            let before = native::change_count();
-            let html = entry.html_content.as_deref();
-            let prepared = clipboard_ops::prepare_clipboard_payload(
-                content,
-                kind,
-                html,
-                clipboard_ops::resolve_paste_with_format(content, kind, html, None),
-            )
-            .await;
-            let after = native::change_count();
-            if after != before && native::is_own_change(after) {
-                if let Some(clipboard) = state.0.lock().unwrap().one_shot_clipboard.as_mut() {
-                    clipboard.last_write = Some(after);
-                }
-            }
-            match prepared {
-                Ok(()) => {
-                    clipboard_ops::ensure_paste_target_frontmost(target).await?;
-                    if !permissions::are_paste_modifiers_released() {
-                        return Err(AppError::Validation("sequential_release_modifiers".into()));
-                    }
-                    if native::change_count() != after || !native::is_own_change(after) {
-                        return Err(AppError::Validation(
-                            "clipboard_changed_during_paste".into(),
-                        ));
-                    }
-                    clipboard_ops::send_paste_keystroke()?;
-                    pasted_at = Some(Instant::now());
-                }
-                Err(error) if clipboard_ops::check_payload_files(content, kind).is_ok() => {
-                    return Err(error)
-                }
-                Err(_) => {}
-            }
+    if let Some(after) = prepare_queued_paste(app, &state, source, target).await? {
+        return paste_prepared_queue_item(target, after, async {
+            finish_queue_step(app, &state, source, Some(Instant::now())).await
+        }).await;
+    }
+    finish_queue_step(app, &state, source, None).await
+}
+
+async fn prepare_queued_paste(
+    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, target: PasteTarget,
+) -> AppResult<Option<isize>> {
+    let Some(entry) = get_entry(app, source)? else { return Ok(None) };
+    let content = &entry.content;
+    let kind = &entry.content_type;
+    if clipboard_ops::check_payload_files(content, kind).is_err() {
+        return Ok(None);
+    }
+    if matches!(target, PasteTarget::PreviousApp(_)) {
+        clipboard_ops::handle_window_focus_for_paste(app).await?;
+    }
+    clipboard_ops::ensure_paste_target_frontmost(target).await?;
+    wait_for_modifiers().await?;
+    let before = native::change_count();
+    let html = entry.html_content.as_deref();
+    let prepared = clipboard_ops::prepare_clipboard_payload(
+        content,
+        kind,
+        html,
+        clipboard_ops::resolve_paste_with_format(content, kind, html, None),
+    )
+    .await;
+    let after = native::change_count();
+    if after != before && native::is_own_change(after) {
+        if let Some(clipboard) = state.0.lock().unwrap().one_shot_clipboard.as_mut() {
+            clipboard.last_write = Some(after);
         }
     }
+    match prepared {
+        Ok(()) => Ok(Some(after)),
+        Err(error) if clipboard_ops::check_payload_files(content, kind).is_ok() => Err(error),
+        Err(_) => Ok(None),
+    }
+}
 
+async fn paste_prepared_queue_item(
+    target: PasteTarget, after_write: isize,
+    on_pasted: impl std::future::Future<Output = AppResult<()>>,
+) -> AppResult<()> {
+    clipboard_ops::paste_and_then(
+        clipboard_ops::ensure_paste_target_frontmost(target),
+        || {
+            if !permissions::are_paste_modifiers_released() {
+                return Err(AppError::Validation("sequential_release_modifiers".into()));
+            }
+            if native::change_count() != after_write || !native::is_own_change(after_write) {
+                return Err(AppError::Validation(
+                    "clipboard_changed_during_paste".into(),
+                ));
+            }
+            clipboard_ops::send_paste_keystroke()
+        },
+        on_pasted,
+    ).await
+}
+
+async fn finish_queue_step(
+    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, pasted_at: Option<Instant>,
+) -> AppResult<()> {
     let pasted = pasted_at.is_some();
     let delete = pasted
         && app
             .state::<SettingsState>()
             .delete_after_paste
             .load(Ordering::Relaxed);
-    let resolve_duplicate_before_notice = delete
-        && state
-            .0
-            .lock()
-            .unwrap()
-            .items
-            .iter()
-            .skip(1)
-            .any(|item| item.identity == source);
-    // A database/session deletion can also remove the next queued occurrence.
-    // Keep the target's read delay before deleting, then report the resulting queue.
-    let history_before_notice = if resolve_duplicate_before_notice {
-        tokio::time::sleep(Duration::from_millis(clipboard_ops::BATCH_STEP_DELAY_MS)).await;
-        Some(clipboard_ops::record_paste_history(
-            app,
-            &app.state::<DbState>(),
-            source,
-            true,
-            Some(false),
-        ))
-    } else {
-        None
-    };
+    let history_before_notice = delete_queued_duplicate_before_notice(app, state, source, delete).await;
     let deleted = matches!(
         &history_before_notice,
         Some(Ok(Some(PasteHistoryChange::Deleted)))
@@ -713,6 +712,34 @@ async fn paste_next(app: &AppHandle, target: PasteTarget) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+async fn delete_queued_duplicate_before_notice(
+    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, delete: bool,
+) -> Option<AppResult<Option<PasteHistoryChange>>> {
+    let resolve_duplicate_before_notice = delete
+        && state
+            .0
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .skip(1)
+            .any(|item| item.identity == source);
+    // A database/session deletion can also remove the next queued occurrence.
+    // Keep the target's read delay before deleting, then report the resulting queue.
+    if resolve_duplicate_before_notice {
+        tokio::time::sleep(Duration::from_millis(clipboard_ops::BATCH_STEP_DELAY_MS)).await;
+        Some(clipboard_ops::record_paste_history(
+            app,
+            &app.state::<DbState>(),
+            source,
+            true,
+            Some(false),
+        ))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

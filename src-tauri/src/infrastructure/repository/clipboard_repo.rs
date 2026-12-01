@@ -13,6 +13,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use urlencoding::decode;
 
+struct StoredCapture {
+    content: String,
+    preview: String,
+    html_content: Option<String>,
+    content_hash: i64,
+    is_external: bool,
+    tags: Vec<String>,
+}
+
 const RICH_IMAGE_FALLBACK_PREFIX: &str = "<!--DEWCLIP_RICH_IMAGE:";
 const RICH_IMAGE_FALLBACK_SUFFIX: &str = "-->";
 const PASTED_ATTACHMENT_GRACE_MS: i64 = 120_000;
@@ -739,9 +748,43 @@ impl SqliteClipboardRepository {
         precomputed_content_hash: Option<i64>,
     ) -> Result<i64, String> {
         if entry.id > 0 { self.validate_entry_with_conn(conn, entry.id)?; }
+        let stored = self.prepare_capture(entry, data_dir, precomputed_content_hash)?;
+        let transaction = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let id = Self::write_capture_row(&transaction, entry, &stored)?;
+        self.sync_entry_tags_with_conn(&transaction, id, &stored.tags)?;
+        transaction.commit().map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    fn prepare_capture(
+        &self, entry: &ClipboardEntry, data_dir: Option<&std::path::Path>,
+        precomputed_content_hash: Option<i64>,
+    ) -> Result<StoredCapture, String> {
         // Encrypt only when explicitly marked as sensitive
         let should_encrypt = has_sensitive_tag(&entry.tags);
+        let (final_content, is_external) = Self::capture_storage_content(entry, data_dir);
+        let content_hash = precomputed_content_hash
+            .unwrap_or_else(|| Self::capture_hash(entry, &final_content));
+        let encode = |value: &str| {
+            if should_encrypt {
+                self.maybe_encrypt_text(value)
+            } else {
+                Ok(encryption::encode_plain_for_storage(value))
+            }
+        };
+        Ok(StoredCapture {
+            content: encode(&final_content)?,
+            preview: encode(&entry.preview)?,
+            html_content: entry.html_content.as_deref().map(encode).transpose()?,
+            content_hash,
+            is_external,
+            tags: Self::clean_capture_tags(&entry.tags),
+        })
+    }
 
+    fn capture_storage_content(
+        entry: &ClipboardEntry, data_dir: Option<&std::path::Path>,
+    ) -> (String, bool) {
         let mut final_content = entry.content.clone();
         let mut final_is_external = entry.is_external;
 
@@ -777,49 +820,27 @@ impl SqliteClipboardRepository {
                 }
             }
         }
+        (final_content, final_is_external)
+    }
 
-        let calculated_hash = precomputed_content_hash.unwrap_or_else(|| {
-            if entry.content_type == "image" {
-                if entry.content.starts_with("data:") {
-                    calc_image_hash(&entry.content).unwrap_or(0)
-                } else if let Ok(bytes) = std::fs::read(&entry.content) {
-                    calc_image_hash_from_bytes(&bytes).unwrap_or(0)
-                } else {
-                    0
-                }
+    fn capture_hash(entry: &ClipboardEntry, final_content: &str) -> i64 {
+        if entry.content_type == "image" {
+            if entry.content.starts_with("data:") {
+                calc_image_hash(&entry.content).unwrap_or(0)
+            } else if let Ok(bytes) = std::fs::read(&entry.content) {
+                calc_image_hash_from_bytes(&bytes).unwrap_or(0)
             } else {
-                calc_text_hash(&final_content) as i64
+                0
             }
-        });
-
-        let (content, preview, content_hash, html_content) = if should_encrypt {
-            let encrypted_content = self.maybe_encrypt_text(&final_content)?;
-            let encrypted_preview = self.maybe_encrypt_text(&entry.preview)?;
-            let encrypted_html = entry
-                .html_content
-                .as_ref()
-                .map(|html| self.maybe_encrypt_text(html)).transpose()?;
-            (
-                encrypted_content,
-                encrypted_preview,
-                calculated_hash,
-                encrypted_html,
-            )
         } else {
-            (
-                encryption::encode_plain_for_storage(&final_content),
-                encryption::encode_plain_for_storage(&entry.preview),
-                calculated_hash,
-                entry
-                    .html_content
-                    .as_deref()
-                    .map(encryption::encode_plain_for_storage),
-            )
-        };
+            calc_text_hash(final_content) as i64
+        }
+    }
 
+    fn clean_capture_tags(tags: &[String]) -> Vec<String> {
         let mut seen: HashSet<String> = HashSet::new();
         let mut cleaned_tags: Vec<String> = Vec::new();
-        for tag in &entry.tags {
+        for tag in tags {
             let t = tag.trim();
             if t.is_empty() {
                 continue;
@@ -829,6 +850,12 @@ impl SqliteClipboardRepository {
                 cleaned_tags.push(t_owned);
             }
         }
+        cleaned_tags
+    }
+
+    fn write_capture_row(
+        transaction: &rusqlite::Transaction<'_>, entry: &ClipboardEntry, stored: &StoredCapture,
+    ) -> Result<i64, String> {
         let created_at = if entry.created_at > 0 {
             entry.created_at
         } else {
@@ -840,7 +867,6 @@ impl SqliteClipboardRepository {
             entry.timestamp
         };
 
-        let transaction = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let id = if entry.id > 0 {
             // Update existing entry (Move to top logic)
             let updated = transaction.execute(
@@ -862,14 +888,14 @@ impl SqliteClipboardRepository {
                  WHERE id = ?11 AND created_at = ?12",
                 params![
                     entry.content_type,
-                    content,
-                    html_content,
+                    stored.content,
+                    stored.html_content,
                     entry.source_app,
                     sort_at,
-                    preview,
-                    content_hash,
-                    serde_json::to_string(&cleaned_tags).unwrap_or_else(|_| "[]".to_string()),
-                    if final_is_external { 1 } else { 0 },
+                    stored.preview,
+                    stored.content_hash,
+                    serde_json::to_string(&stored.tags).unwrap_or_else(|_| "[]".to_string()),
+                    if stored.is_external { 1 } else { 0 },
                     entry.source_app_path.as_deref(),
                     entry.id,
                     entry.created_at,
@@ -888,18 +914,18 @@ impl SqliteClipboardRepository {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     entry.content_type,
-                    content,
-                    html_content,
+                    stored.content,
+                    stored.html_content,
                     entry.source_app,
                     sort_at,
                     created_at,
                     entry.last_used_at,
                     sort_at,
-                    preview,
+                    stored.preview,
                     if entry.is_pinned { 1 } else { 0 },
-                    content_hash,
-                    serde_json::to_string(&cleaned_tags).unwrap_or_else(|_| "[]".to_string()),
-                    if final_is_external { 1 } else { 0 },
+                    stored.content_hash,
+                    serde_json::to_string(&stored.tags).unwrap_or_else(|_| "[]".to_string()),
+                    if stored.is_external { 1 } else { 0 },
                     entry.pinned_order,
                     entry.source_app_path.as_deref(),
                     entry.note,
@@ -909,8 +935,6 @@ impl SqliteClipboardRepository {
 
             transaction.last_insert_rowid()
         };
-        self.sync_entry_tags_with_conn(&transaction, id, &cleaned_tags)?;
-        transaction.commit().map_err(|e| e.to_string())?;
         Ok(id)
     }
 
