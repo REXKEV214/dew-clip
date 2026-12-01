@@ -40,10 +40,10 @@ fn main() -> AppResult<()> {
         .menu(setup::application_menu)
         .on_menu_event(setup::handle_application_menu);
 
-    let app = builder
-        // Launching the app again brings the running instance forward: the way
-        // back when the tray icon is hidden and the hotkey is forgotten.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    // Launching the app again brings the running instance forward: the way
+    // back when the tray icon is hidden and the hotkey is forgotten.
+    let register_single_instance = |builder: tauri::Builder<tauri::Wry>| {
+        builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A repeated login launch leaves the running window alone.
             if args.iter().any(|arg| arg == "--minimized" || arg == "--autostart") {
                 return;
@@ -53,6 +53,16 @@ fn main() -> AppResult<()> {
                 let _ = app::window_manager::focus_clipboard_window(app);
             });
         }))
+    };
+    #[cfg(debug_assertions)]
+    let builder = match app::history_diagnostics::Diagnostics::from_env(&context.config().identifier) {
+        Some(diagnostics) => builder.manage(diagnostics),
+        None => register_single_instance(builder),
+    };
+    #[cfg(not(debug_assertions))]
+    let builder = register_single_instance(builder);
+
+    let app = builder
         .setup(|app| {
             if let Err(error) = setup::init(app) {
                 use tauri::Manager;
@@ -68,7 +78,8 @@ fn main() -> AppResult<()> {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
             app::window_manager::toggle_window_cmd,
             app::window_manager::hide_window_cmd,
             app::window_manager::escape_window_cmd,
@@ -176,7 +187,21 @@ fn main() -> AppResult<()> {
             app::commands::reorder_favorites,
             app::commands::paste_favorite,
             services::paste_queue::paste_next_step,
-        ])
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_status,
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_sample,
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_seed,
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_copy,
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_cycle,
+            ];
+            #[cfg(debug_assertions)]
+            let handler = app::history_diagnostics::guard(handler);
+            handler
+        })
         .on_window_event(|window, event| {
             setup::handle_window_event(window, event);
         })

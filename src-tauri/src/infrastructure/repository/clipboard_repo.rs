@@ -2491,6 +2491,52 @@ mod tests {
     }
 
     #[test]
+    fn next_history_offset_tracks_the_loaded_rows_after_insert_and_delete() {
+        let repo = search_repository(
+            "WITH RECURSIVE entries(id) AS (VALUES(1) UNION ALL SELECT id + 1 FROM entries WHERE id < 165)
+             INSERT INTO clipboard_history
+                 (id, content_type, content, source_app, timestamp, created_at, sort_at, preview)
+             SELECT id, 'text', 'body', 'App', id, id, id, 'preview' FROM entries;
+             UPDATE clipboard_history SET content_type = 'image' WHERE id = 158;
+             UPDATE clipboard_history SET content_type = 'rich_text' WHERE id = 155;
+             UPDATE clipboard_history SET content = 'dpapi:unreadable' WHERE id = 154;",
+        );
+        let mut session = repo.get_entry_by_id(95).unwrap().unwrap();
+        session.id = -1;
+        session.content_type = "rich_text".into();
+        let fetch = |offset| {
+            repo.history_with_session(
+                vec![&session], 81, offset, Some("text"), ClipboardSortMode::Manual,
+            ).unwrap().into_iter().map(|entry| entry.id).collect::<Vec<_>>()
+        };
+
+        let mut expected: Vec<i64> = (1..=165).rev().filter(|id| ![158, 154].contains(id)).collect();
+        expected.insert(expected.iter().position(|&id| id == 95).unwrap() + 1, -1);
+        let mut loaded = fetch(0);
+        assert_eq!(loaded, expected[..81]);
+        // The extra result reports whether a page follows. It is not displayed.
+        loaded.truncate(80);
+        assert_eq!(fetch(loaded.len() as i32), expected[80..161]);
+        {
+            let conn = repo.conn.lock().unwrap();
+            conn.execute_batch(
+                "DELETE FROM clipboard_history WHERE id IN (161, 157);
+                 INSERT INTO clipboard_history
+                     (id, content_type, content, source_app, timestamp, created_at, sort_at, preview)
+                 VALUES (166, 'text', 'new copy', 'App', 166, 166, 166, 'new copy');",
+            ).unwrap();
+        }
+        loaded.insert(0, 166);
+        loaded.retain(|id| ![161, 157].contains(id));
+        expected.insert(0, 166);
+        expected.retain(|id| ![161, 157].contains(id));
+        assert_eq!(loaded.len(), 79);
+        assert_eq!(loaded, expected[..79]);
+        assert_eq!(fetch(loaded.len() as i32), expected[79..160]);
+        assert_eq!(fetch(159), expected[159..]);
+    }
+
+    #[test]
     fn default_history_queries_use_the_display_order_index() {
         let repo = search_repository("");
         let conn = repo.history_connection().unwrap();

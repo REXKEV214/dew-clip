@@ -559,7 +559,10 @@ mod tests {
         }
 
         let queries = [
-            "SELECT * FROM clipboard_history ORDER BY id",
+            "SELECT id, content_type, content, html_content, source_app, source_app_path, timestamp,
+                    created_at, last_used_at, sort_at, preview, is_pinned, pinned_order, tags,
+                    use_count, content_hash, is_external, note, ocr_text, tags_updated_at
+             FROM clipboard_history ORDER BY id",
             "SELECT id, content_type, content, html_content, preview, source_app, sort_order,
                     created_at, updated_at FROM favorites ORDER BY id",
             "SELECT * FROM entry_tags ORDER BY entry_id, tag",
@@ -620,11 +623,14 @@ mod tests {
         let versions = |conn: &Connection| -> i64 {
             conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0)).unwrap()
         };
-        let version = versions(&conn);
         for _ in 0..2 {
             run_migrations(&conn).unwrap();
             assert_eq!(rows(&conn), before);
-            assert_eq!(versions(&conn), version, "application tables do not change the schema version");
+            assert_eq!(versions(&conn), 21, "application columns do not change the schema version");
+            let flags = conn.prepare("SELECT is_encrypted FROM favorites ORDER BY id").unwrap()
+                .query_map([], |row| row.get::<_, i64>(0)).unwrap()
+                .collect::<Result<Vec<_>>>().unwrap();
+            assert_eq!(flags, vec![0; 10], "preexisting favorites default to plaintext");
         }
         let listed = favorites_repo::list(&conn).unwrap();
         assert_eq!(listed.len(), 10);
@@ -635,6 +641,11 @@ mod tests {
         assert_eq!(listed[6].content, "enc1:looks-encrypted");
         assert_eq!(listed[2].html_content.as_deref(), Some("<b>bold</b><img src=\"/x/attachments/a.png\">"));
         assert_eq!(rows(&conn), before, "listing writes nothing to favorites");
+        conn.execute("UPDATE favorites SET is_encrypted = 1 WHERE id = 7", []).unwrap();
+        run_migrations(&conn).unwrap();
+        let flag: i64 = conn.query_row("SELECT is_encrypted FROM favorites WHERE id = 7", [], |row| row.get(0)).unwrap();
+        assert_eq!(flag, 1);
+        assert_eq!(versions(&conn), 21);
     }
 
     #[test]

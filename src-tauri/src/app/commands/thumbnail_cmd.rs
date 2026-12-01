@@ -34,6 +34,12 @@ pub(crate) fn thumbnail_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     if let Some(dir) = THUMBNAIL_DIR.get() {
         return Ok(dir.clone());
     }
+    #[cfg(debug_assertions)]
+    if let Some(diagnostics) = app.try_state::<crate::app::history_diagnostics::Diagnostics>() {
+        return Ok(THUMBNAIL_DIR
+            .get_or_init(|| diagnostics.root.join("cache/thumbnails"))
+            .clone());
+    }
     let dir = app
         .path()
         .app_cache_dir()

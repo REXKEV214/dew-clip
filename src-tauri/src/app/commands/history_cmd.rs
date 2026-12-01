@@ -12,6 +12,9 @@ use crate::services::clipboard::entry_matches_search;
 use std::collections::{HashSet, VecDeque};
 use tauri::{AppHandle, Emitter, State};
 
+#[cfg(test)]
+mod perf_bench;
+
 fn validate_and_repair_external_media(item: &mut ClipboardEntry, data_dir: &std::path::Path) {
     if item.content_type == "image"
         || item.content_type == "video"

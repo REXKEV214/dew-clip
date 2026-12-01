@@ -2,6 +2,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{App, AppHandle, Manager};
 
 use crate::app::appearance::{self, AppearancePreference};
+#[cfg(debug_assertions)]
+use crate::app::history_diagnostics::Diagnostics;
 use crate::app::window_manager::{maybe_open_devtools, toggle_window};
 use crate::app_state::{AppDataDir, EncryptionQueueState, PasteQueue, SessionHistory, SettingsState};
 use crate::database::{self, DbState};
@@ -94,6 +96,8 @@ fn register_macos_pinned_escape_monitor(app_handle: AppHandle) {
 
 pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
+    #[cfg(debug_assertions)]
+    let diagnostics = app_handle.try_state::<Diagnostics>();
 
     #[cfg(target_os = "macos")]
     register_macos_pinned_escape_monitor(app_handle.clone());
@@ -104,11 +108,23 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let _ = GLOBAL_APP_HANDLE.set(app_handle.clone());
 
     // 1. Data Directory
-    let mut app_dir = resolve_data_dir(app)?;
-    let mut update_cache = updater::UpdateCache::new(update_cache_path(
-        app.path().app_cache_dir()?,
-        cfg!(all(target_os = "macos", debug_assertions)),
-    ));
+    let regular_storage_paths = || -> Result<_, Box<dyn std::error::Error>> {
+        Ok((
+            resolve_data_dir(app)?,
+            update_cache_path(
+                app.path().app_cache_dir()?,
+                cfg!(all(target_os = "macos", debug_assertions)),
+            ),
+        ))
+    };
+    #[cfg(debug_assertions)]
+    let (mut app_dir, cache_dir) = match &diagnostics {
+        Some(diagnostics) => (diagnostics.root.clone(), diagnostics.root.join("cache/updates")),
+        None => regular_storage_paths()?,
+    };
+    #[cfg(not(debug_assertions))]
+    let (mut app_dir, cache_dir) = regular_storage_paths()?;
+    let mut update_cache = updater::UpdateCache::new(cache_dir);
     update_cache.exclude_data_dir(&app_dir);
 
     // 2. Logger Initialization
@@ -118,8 +134,17 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // 2b. Local-at-rest encryption (AES-GCM + OS key store)
     crate::infrastructure::encryption::init(&app_dir);
 
-    if portable_data_dir().is_none() {
-        let default = default_app_data_dir(app.path())?;
+    let requested_move_root = || {
+        #[cfg(debug_assertions)]
+        if diagnostics.is_some() {
+            return Ok(None);
+        }
+        if portable_data_dir().is_some() {
+            return Ok(None);
+        }
+        default_app_data_dir(app.path()).map(Some)
+    };
+    if let Some(default) = requested_move_root()? {
         match crate::app::data_directory::apply_requested_move(&default, &app_dir) {
             Ok(Some(path)) => {
                 app_dir = path;
@@ -144,6 +169,14 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("DewClip Startup Error: {}", err_msg);
         e
     })?;
+    #[cfg(debug_assertions)]
+    let conn = {
+        let mut conn = conn;
+        if let Some(diagnostics) = &diagnostics {
+            diagnostics.prepare_db(&mut conn)?;
+        }
+        conn
+    };
 
     #[cfg(not(feature = "portable"))]
     {
@@ -176,6 +209,11 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         &conn_arc.lock().unwrap(),
         update_cache,
     )?);
+    #[cfg(debug_assertions)]
+    if diagnostics.is_none() {
+        updater::cleanup_update_mounts();
+    }
+    #[cfg(not(debug_assertions))]
     updater::cleanup_update_mounts();
     app.manage(crate::services::recording_pause::RecordingPause::default());
     crate::services::clipboard::start_session_file_sweeper(app.handle().clone());
@@ -188,16 +226,35 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // 7. Window Initialization (Pinned/Focus)
     appearance::init(&app_handle, settings.appearance);
     setup_main_window(app, &settings)?;
+    #[cfg(debug_assertions)]
+    if diagnostics.is_none() {
+        crate::app::capsule::create_window(&app_handle);
+    }
+    #[cfg(not(debug_assertions))]
     crate::app::capsule::create_window(&app_handle);
 
     // 8. Background Services & Monitors
+    #[cfg(debug_assertions)]
+    if diagnostics.is_none() {
+        start_services(app, &settings, app_handle.clone());
+    }
+    #[cfg(not(debug_assertions))]
     start_services(app, &settings, app_handle.clone());
 
     // 9. Tray Setup
     crate::app::tray::setup_tray(app, settings.hide_tray_icon)?;
-    #[cfg(target_os = "macos")]
-    register_macos_wake_handler(app_handle.clone());
-    updater::start_scheduler(app_handle, settings.first_open);
+    #[cfg(debug_assertions)]
+    if diagnostics.is_none() {
+        #[cfg(target_os = "macos")]
+        register_macos_wake_handler(app_handle.clone());
+        updater::start_scheduler(app_handle, settings.first_open);
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        #[cfg(target_os = "macos")]
+        register_macos_wake_handler(app_handle.clone());
+        updater::start_scheduler(app_handle, settings.first_open);
+    }
 
     Ok(())
 }
@@ -464,7 +521,17 @@ fn setup_main_window(app: &App, s: &StartupSettings) -> Result<(), Box<dyn std::
 
     let config = app.config().app.windows.iter().find(|window| window.label == "main")
         .expect("Missing main window configuration");
-    let window = tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+    let builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
+    #[cfg(debug_assertions)]
+    let builder = if app.try_state::<Diagnostics>().is_some() {
+        builder
+            .incognito(true)
+            .devtools(true)
+            .initialization_script("window.__DEWCLIP_HISTORY_DIAGNOSTICS__ = true;")
+    } else {
+        builder
+    };
+    let window = builder.build()?;
     if let (Some(w), Some(h)) = (s.window_width, s.window_height) {
         if w >= 300.0 && h >= 300.0 {
             let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {

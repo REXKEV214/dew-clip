@@ -797,7 +797,13 @@ const App = () => {
               />
               <TypeTabs t={t} value={typeFilter} onChange={setTypeFilter} />
             </div>
-            <div className="list-area">
+            <div
+              className="list-area"
+              {...(import.meta.env.DEV && "__DEWCLIP_HISTORY_DIAGNOSTICS__" in window ? {
+                "data-history-items": items.length,
+                "data-history-ready": loaded && !searchPending,
+              } : {})}
+            >
               <ClipboardList
                 ref={listRef}
                 t={t}

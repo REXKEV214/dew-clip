@@ -14,6 +14,12 @@ installBrowserAcceleratorBlocker();
 applyAccent(mirroredAccent());
 applyEffectiveTheme(resolveInitialTheme(mirroredAppearance()));
 
+if (import.meta.env.DEV && "__DEWCLIP_HISTORY_DIAGNOSTICS__" in window) {
+  void import("./features/clipboard/historyDiagnostics")
+    .then(({ startHistoryDiagnostics }) => startHistoryDiagnostics())
+    .catch(console.error);
+}
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
