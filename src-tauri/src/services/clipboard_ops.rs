@@ -1120,6 +1120,9 @@ pub(super) fn record_paste_history(
     };
     match change {
         Some(PasteHistoryChange::Deleted) => {
+            if source.id < 0 {
+                crate::app::commands::thumbnail_cmd::sweep_session_previews(app_handle, false);
+            }
             let _ = app_handle.emit("clipboard-removed", source);
         }
         Some(PasteHistoryChange::Used | PasteHistoryChange::MovedToTop) => {

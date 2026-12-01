@@ -97,6 +97,10 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
     #[cfg(debug_assertions)]
     let diagnostics = app_handle.try_state::<Diagnostics>();
+    #[cfg(debug_assertions)]
+    if diagnostics.is_some() {
+        Diagnostics::observe_shows(&app_handle);
+    }
 
     #[cfg(target_os = "macos")]
     register_macos_pinned_escape_monitor(app_handle.clone());
@@ -135,11 +139,18 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         &app.config().identifier,
         db_path,
     ));
-    let (update_state, startup_verification) = updater::UpdateState::read_settings(
-        app.package_info().version.clone(),
-        &conn_arc.lock().unwrap(),
-        update_cache,
-    )?;
+    #[cfg(debug_assertions)]
+    let lock_start = std::time::Instant::now();
+    let conn = conn_arc.lock().unwrap();
+    #[cfg(debug_assertions)]
+    let lock_wait = lock_start.elapsed();
+    let result = updater::UpdateState::read_settings(app.package_info().version.clone(), &conn, update_cache);
+    drop(conn);
+    #[cfg(debug_assertions)]
+    if let Some(probe) = &diagnostics {
+        probe.record_startup_lock(lock_wait);
+    }
+    let (update_state, startup_verification) = result?;
     app.manage(update_state);
 
     app.manage(crate::services::recording_pause::RecordingPause::default());

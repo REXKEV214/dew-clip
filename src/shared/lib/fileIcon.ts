@@ -2,7 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { setBounded } from "./boundedCache";
 
 const FILE_ICON_CACHE_LIMIT = 300;
-const fileIconCache = new Map<string, string | null>();
+const fileIconCache = new Map<string, { icon: string | null; checkedAt: number }>();
 const fileIconRequests = new Map<string, Promise<string | null>>();
 
 const normalizeFileIconKey = (filePath?: string | null) => {
@@ -14,7 +14,7 @@ const normalizeFileIconKey = (filePath?: string | null) => {
 export const peekFileIcon = (filePath?: string | null) => {
   const cacheKey = normalizeFileIconKey(filePath);
   if (!cacheKey) return undefined;
-  return fileIconCache.get(cacheKey);
+  return fileIconCache.get(cacheKey)?.icon;
 };
 
 export const getFileIcon = async (filePath?: string | null): Promise<string | null> => {
@@ -23,8 +23,8 @@ export const getFileIcon = async (filePath?: string | null): Promise<string | nu
   if (!rawPath || !cacheKey) return null;
 
   const cached = fileIconCache.get(cacheKey);
-  if (cached !== undefined) {
-    return cached;
+  if (cached && performance.now() - cached.checkedAt < 60_000) {
+    return cached.icon;
   }
 
   const pending = fileIconRequests.get(cacheKey);
@@ -35,7 +35,7 @@ export const getFileIcon = async (filePath?: string | null): Promise<string | nu
   const request = invoke<string | null>("get_file_icon", { filePath: rawPath })
     .then((icon) => {
       const normalizedIcon = icon ? convertFileSrc(icon) : null;
-      setBounded(fileIconCache, cacheKey, normalizedIcon, FILE_ICON_CACHE_LIMIT);
+      setBounded(fileIconCache, cacheKey, { icon: normalizedIcon, checkedAt: performance.now() }, FILE_ICON_CACHE_LIMIT);
       return normalizedIcon;
     })
     .catch((error) => {

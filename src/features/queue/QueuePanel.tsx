@@ -18,7 +18,8 @@ interface QueuePanelProps {
 }
 
 function QueuePreview({ item, t }: { item: SequentialItem; t: Translate }) {
-  const image = useImageThumbnail(item.contentType === "image" ? item.mediaPath : null, true, item.timestamp);
+  const image = useImageThumbnail(item.contentType === "image" ? item.mediaPath : null, true, item.timestamp,
+    item.identity.id < 0 ? item.identity : undefined);
   const video = useVideoThumbnail(item.contentType === "video" ? item.mediaPath : null, item.timestamp);
   const thumb = image || video;
   return (

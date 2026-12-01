@@ -503,6 +503,9 @@ pub struct DistributionStage;
 impl PipelineStage for DistributionStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let entry = ctx.entry.as_ref().unwrap();
+        if ctx.pending_removals.iter().any(|entry| entry.id < 0) {
+            crate::app::commands::thumbnail_cmd::sweep_session_previews(&ctx.app_handle, false);
+        }
         for identity in &ctx.pending_removals {
             let _ = ctx.app_handle.emit("clipboard-removed", *identity);
         }
@@ -655,6 +658,7 @@ use crate::app::data_directory::session_storage_root;
 /// 500-item cap, paste-and-delete); sweeping by reference catches all of them.
 /// Run right after user deletes, and every 30 s by start_session_file_sweeper.
 pub fn sweep_session_files(app: &tauri::AppHandle) {
+    crate::app::commands::thumbnail_cmd::sweep_session_previews(app, false);
     let Ok(_attachments) = crate::database::ATTACHMENT_WRITERS.try_write() else {
         return;
     };

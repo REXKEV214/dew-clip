@@ -111,7 +111,7 @@ const ImagePreview = ({ item, t }: { item: ClipboardEntry; t: Translate }) => {
     missing ? null : item.content,
     item.is_external,
     isCapturedAttachment ? undefined : item.timestamp,
-    !storedSize || !isCapturedAttachment ? entryKey(item) : undefined,
+    item.id < 0 || !storedSize || !isCapturedAttachment ? entryKey(item) : undefined,
     Boolean(item.is_external && !isCapturedAttachment),
   );
   const [failedSrc, setFailedSrc] = useState<string | null>(null);

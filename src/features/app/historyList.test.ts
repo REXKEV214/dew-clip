@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { ClipboardEntry } from "../../shared/types";
 import { entryKey } from "../../shared/lib/clipboardTypes";
-import { appendPage, compareEntries, insertEntry, promoteEntry, refreshCount, removeEntries,
+import { DatabaseSync } from "node:sqlite";
+import { appendPage, compareEntries, insertEntry, promoteEntry, readNextHistoryPage, removedEntries, refreshCount, removeEntries,
   removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 
 const entry = (id: number, extra: Partial<ClipboardEntry> = {}): ClipboardEntry => ({
@@ -51,6 +52,46 @@ const loadAll = (store: Store, shown: ClipboardEntry[]) => {
 };
 
 describe("pagination offset", () => {
+  test("a committed deletion before the page response and a late event keep both SQLite pages exact", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(`CREATE TABLE history(id INTEGER PRIMARY KEY, created_at INTEGER, sort_at INTEGER, content TEXT, preview TEXT);
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200)
+        INSERT INTO history SELECT i, 1000+i, i/2, 'body ' || i, 'preview ' || i FROM n`);
+      const select = (offset: number, limit: number) => db.prepare(
+        "SELECT * FROM history ORDER BY sort_at DESC, id DESC LIMIT ? OFFSET ?"
+      ).all(limit, offset).map(row => entry(Number(row.id), {
+        created_at: Number(row.created_at), sort_at: Number(row.sort_at),
+        content: String(row.content), preview: String(row.preview),
+      }));
+      const first = select(0, 80);
+      const deleted = first.find(row => row.id === 190)!;
+      const pending = readNextHistoryPage(first, 80, async (offset, limit) => {
+        await Promise.resolve();
+        return select(offset, limit);
+      });
+      db.exec("DELETE FROM history WHERE id = 190");
+      const response = await pending;
+      const afterEvent = removeIdentities(response.rows, [entryKey(deleted)]);
+      expect(afterEvent.slice(0, 80)).toEqual(select(0, 80));
+      expect(afterEvent.slice(80)).toEqual(select(80, 80));
+      expect(response.more).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an older session promotion can reuse a more recently deleted positive id", () => {
+    const removed = removedEntries();
+    const old = entry(7, { created_at: 30 });
+    removed.remember(entryKey(old));
+    const session = entry(-1, { created_at: 12 });
+    const saved = { ...session, id: 7, is_pinned: true };
+    expect(removed.has(entryKey(saved))).toBe(false);
+    const promoted = promoteEntry([old, session, entry(1)], entryKey(session), saved, null, true);
+    expect(removeIdentities(promoted, [entryKey(old)])).toEqual([saved, entry(1)]);
+    expect(removed.has(entryKey(old))).toBe(true);
+  });
   test("session pinning replaces the old identity in one update with the saved pinned row", () => {
     const session = entry(-1, { created_at: 10, sort_at: 40 });
     const pinned = entry(4, { created_at: 10, is_pinned: true, pinned_order: 2, sort_at: 41 });

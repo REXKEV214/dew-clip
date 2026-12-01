@@ -15,6 +15,28 @@ function receivePage(history: ReturnType<typeof createHistoryPublication>, page:
   history.endQuery(revision);
 }
 
+test("a failed deferred query stays pending through the next show until a successful response", () => {
+  let visible = true;
+  const renders: HistoryPage[] = [];
+  const history = createHistoryPublication(() => visible, (page) => renders.push(page));
+  receivePage(history, { rows: [row(1)], hasMore: false, settledQuery: "" });
+  visible = false;
+  history.deferRefresh();
+  visible = true;
+  const failed = history.startQuery();
+  history.queryFailed(failed);
+  history.endQuery(failed);
+  visible = false;
+  history.flush();
+  visible = true;
+  history.flush();
+  expect(history.refreshPending).toBe(true);
+  expect(renders).toHaveLength(1);
+  receivePage(history, { rows: [row(2)], hasMore: false, settledQuery: "" });
+  expect(history.refreshPending).toBe(false);
+  expect(renders.map(p => p.rows[0].id)).toEqual([1, 2]);
+});
+
 test("hidden inserts and removals maintain the page offset and publish once on resuming", () => {
   let visible = true;
   const renders: HistoryPage[] = [];

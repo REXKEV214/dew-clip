@@ -236,14 +236,21 @@ fn cached_icon(cache: &Path, key: &str, by_path: bool) -> Result<Option<String>,
 
     let namespace = if by_path { "path" } else { "extension" };
     let hash = Sha256::digest(format!("{namespace}:{key}").as_bytes());
-    let path = cache.join(format!("{hash:x}.png"));
+    let versioned_path = || cache.join(format!("{hash:x}"))
+        .join(format!("{}.png", icon_source_version(Path::new(key))));
+    let mut path = if by_path {
+        versioned_path()
+    } else {
+        cache.join(format!("{hash:x}.png"))
+    };
     if !path.is_file() {
         // Concurrent requests (including from the capsule) share one renderer.
         let _guard = ICON_WRITER.lock().unwrap();
+        if by_path {
+            if !Path::new(key).exists() { return Ok(None); }
+            path = versioned_path();
+        }
         if !path.is_file() {
-            if by_path && !Path::new(key).exists() {
-                return Ok(None);
-            }
             let bytes = autoreleasepool(|_| {
                 let workspace = NSWorkspace::sharedWorkspace();
                 let name = NSString::from_str(key);
@@ -255,12 +262,51 @@ fn cached_icon(cache: &Path, key: &str, by_path: bool) -> Result<Option<String>,
                 };
                 draw_icon(&image)
             })?;
-            std::fs::create_dir_all(cache).map_err(|error| error.to_string())?;
+            let dir = path.parent().expect("icon cache file has a parent");
+            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
             crate::app::commands::thumbnail_cmd::write_atomically(&path, &bytes)
                 .map_err(|error| error.to_string())?;
+            if by_path {
+                for previous in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+                    let previous = previous.path();
+                    if previous != path && previous.extension().is_some_and(|ext| ext == "png") {
+                        let _ = std::fs::remove_file(previous);
+                    }
+                }
+            }
         }
     }
     path.into_os_string().into_string().map(Some).map_err(|_| "Icon cache path is not UTF-8".into())
+}
+
+fn icon_source_version(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut mark = |source: &Path| {
+        if let Ok(meta) = source.metadata() {
+            hash.update(source.as_os_str().as_encoded_bytes());
+            for value in [meta.ino(), meta.len(), meta.ctime() as u64, meta.ctime_nsec() as u64] {
+                hash.update(value.to_le_bytes());
+            }
+        }
+    };
+    mark(path);
+    mark(&path.join("Icon\r"));
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app")) {
+        let info = path.join("Contents/Info.plist");
+        let resources = path.join("Contents/Resources");
+        mark(&info);
+        mark(&resources.join("Assets.car"));
+        if let Ok(plist::Value::Dictionary(dict)) = plist::Value::from_file(info) {
+            if let Some(name) = dict.get("CFBundleIconFile").and_then(plist::Value::as_string) {
+                let mut icon = resources.join(name);
+                if icon.extension().is_none() { icon.set_extension("icns"); }
+                mark(&icon);
+            }
+        }
+    }
+    format!("{:x}", hash.finalize())
 }
 
 pub fn get_executable_icon(executable_path: &str, cache: &Path) -> Result<Option<String>, String> {
@@ -423,6 +469,20 @@ mod icon_tests {
         assert_ne!(icon(&folder), icon(&app));
         assert_eq!(icon(&app), get_executable_icon(app.to_str().unwrap(), &cache).unwrap().unwrap());
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 3);
+        let folder_icon = icon(&folder);
+        std::fs::write(folder.join("Icon\r"), []).unwrap();
+        assert_ne!(icon(&folder), folder_icon);
+        let resources = app.join("Contents/Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIconFile".into(), "Example".into());
+        plist::Value::Dictionary(info).to_file_binary(app.join("Contents/Info.plist")).unwrap();
+        let resource = resources.join("Example.icns");
+        std::fs::write(&resource, []).unwrap();
+        let previous = icon(&app);
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/app.icns"), &resource).unwrap();
+        assert_ne!(icon(&app), previous);
+        assert_eq!(icon(&first), icon(&second));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

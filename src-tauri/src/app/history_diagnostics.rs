@@ -86,19 +86,46 @@ impl AutomaticSoak {
 
 pub(crate) struct Diagnostics {
     pub(crate) root: PathBuf,
+    process_started_ms: i64,
+    last_shown_ms: std::sync::atomic::AtomicI64,
     automatic: Option<AutomaticSoak>,
     cycle: Mutex<()>,
     samples: std::sync::Mutex<File>,
 }
 
 impl Diagnostics {
-    pub(crate) fn from_env(identifier: &str) -> Option<Self> {
+    pub(crate) fn from_env(identifier: &str, process_started_ms: i64) -> Option<Self> {
         Self::start(
             identifier,
             std::env::var("DEWCLIP_HISTORY_DIAGNOSTICS").as_deref() == Ok("1"),
             std::env::var_os("DEWCLIP_SHOW_HIDE_SOAK").as_deref(),
             std::env::var_os("DEWCLIP_SHOW_HIDE_SOAK_CYCLES").as_deref(),
-        )
+        ).map(|mut diagnostics| {
+            diagnostics.process_started_ms = process_started_ms;
+            diagnostics
+        })
+    }
+
+    pub(crate) fn observe_shows(app: &AppHandle) {
+        use std::sync::atomic::Ordering;
+        let shown = app.clone();
+        app.listen("clipboard-shown", move |_| {
+            let at = chrono::Utc::now().timestamp_millis();
+            shown.state::<Diagnostics>().last_shown_ms.store(at, Ordering::Relaxed);
+            let _ = shown.emit("debug-history-shown", at);
+        });
+        let hidden = app.clone();
+        app.listen("clipboard-hidden", move |_| {
+            hidden.state::<Diagnostics>().last_shown_ms.store(0, Ordering::Relaxed);
+        });
+    }
+
+    pub(crate) fn record_startup_lock(&self, wait: Duration) {
+        if let Err(error) = write_sample(self, serde_json::json!({
+            "phase": "sqlite-lock-wait", "command": "startup-update-settings", "waitMs": wait.as_secs_f64() * 1000.0,
+        })) {
+            crate::error!("[history diagnostics] {error}");
+        }
     }
 
     fn start(
@@ -151,6 +178,8 @@ impl Diagnostics {
         eprintln!("[history diagnostics] {}", root.display());
         Ok(Self {
             root,
+            process_started_ms: chrono::Utc::now().timestamp_millis(),
+            last_shown_ms: 0.into(),
             automatic,
             cycle: Mutex::new(()),
             samples: std::sync::Mutex::new(samples),
@@ -235,9 +264,13 @@ pub(crate) fn guard(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Status {
     log: PathBuf,
     automatic: Option<AutomaticSoak>,
+    process_started_ms: i64,
+    last_shown_ms: i64,
+    start_kind: Option<String>,
 }
 
 #[tauri::command]
@@ -245,6 +278,9 @@ pub(crate) fn debug_history_status(app: AppHandle) -> Option<Status> {
     app.try_state::<Diagnostics>().map(|diagnostics| Status {
         log: diagnostics.root.join(PROBE_LOG),
         automatic: diagnostics.automatic,
+        process_started_ms: diagnostics.process_started_ms,
+        last_shown_ms: diagnostics.last_shown_ms.load(std::sync::atomic::Ordering::Relaxed),
+        start_kind: std::env::var("DEWCLIP_HISTORY_START_KIND").ok().filter(|kind| matches!(kind.as_str(), "cold" | "warm")),
     })
 }
 
@@ -472,6 +508,12 @@ mod tests {
         assert!(check_database(&db, &diagnostics.root).is_ok());
         assert!(check_database(&unrelated, &diagnostics.root).is_err());
         assert!(diagnostics.root.join(PROBE_LOG).is_file());
+        diagnostics.record_startup_lock(Duration::from_millis(7));
+        let sample: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(diagnostics.root.join(PROBE_LOG)).unwrap(),
+        ).unwrap();
+        assert_eq!(sample["command"], "startup-update-settings");
+        assert_eq!(sample["waitMs"], 7.0);
 
         let root = diagnostics.root.clone();
         drop(db);

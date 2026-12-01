@@ -18,6 +18,8 @@ use crate::error::AppResult;
 use crate::global_state::*;
 
 fn main() -> AppResult<()> {
+    #[cfg(debug_assertions)]
+    let process_started_ms = chrono::Utc::now().timestamp_millis();
     // reqwest is built without a crypto provider and panics if none is installed.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -55,7 +57,7 @@ fn main() -> AppResult<()> {
         }))
     };
     #[cfg(debug_assertions)]
-    let builder = match app::history_diagnostics::Diagnostics::from_env(&context.config().identifier) {
+    let builder = match app::history_diagnostics::Diagnostics::from_env(&context.config().identifier, process_started_ms) {
         Some(diagnostics) => builder.manage(diagnostics),
         None => register_single_instance(builder),
     };
@@ -214,6 +216,7 @@ fn main() -> AppResult<()> {
             app.run(|app_handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
                     use tauri::Manager;
+                    app::commands::thumbnail_cmd::sweep_session_previews(app_handle, true);
                     if let Err(error) = app_handle.state::<app::window_positions::WindowPositions>().flush() {
                         error!("Flushing window settings: {error}");
                     }

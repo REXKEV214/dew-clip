@@ -42,14 +42,13 @@ export function createHistoryPublication(canPublish: () => boolean, publish: (pa
     endQuery(revision: number) {
       if (firstPageRequest === revision) firstPageRequest = null;
     },
+    queryFailed(revision: number) {
+      if (revision === queryRevision) refreshPending = true;
+    },
     deferRefresh() {
       refreshPending = true;
       // A reply from before the hidden change cannot replace the staged rows.
       queryRevision++;
-    },
-    finishFailedRefresh() {
-      refreshPending = false;
-      flush();
     },
     update(changes: Partial<HistoryPage>) {
       current = { ...current, ...changes };

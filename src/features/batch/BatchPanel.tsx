@@ -45,7 +45,8 @@ const connectorGlyph = (connector: ConnectorId) => {
 };
 
 const BatchMedia = ({ item }: { item: ClipboardEntry }) => {
-  const image = useImageThumbnail(item.content_type === "image" ? item.content : null, item.is_external, item.timestamp);
+  const image = useImageThumbnail(item.content_type === "image" ? item.content : null, item.is_external, item.timestamp,
+    item.id < 0 ? entryKey(item) : undefined);
   const video = useVideoThumbnail(item.content_type === "video" ? item.content : null, item.timestamp);
   if (item.content_type === "image") {
     return image ? <img className="batch-image" src={image} alt="" draggable={false} /> : null;

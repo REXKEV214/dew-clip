@@ -1,5 +1,6 @@
 use crate::error::AppError;
 use crate::database::DbState;
+use crate::app_state::SessionHistory;
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -33,6 +34,52 @@ static THUMBNAIL_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 pub(crate) static THUMBNAIL_WRITERS: std::sync::RwLock<()> = std::sync::RwLock::new(());
 static IMAGE_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 static VIDEO_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+#[derive(Default)]
+pub(crate) struct SessionPreviews {
+    ended: std::sync::RwLock<bool>,
+}
+
+impl SessionPreviews {
+    fn build(&self, root: &Path, history: &SessionHistory, owner: EntryIdentity, path: &str) -> Result<String, AppError> {
+        let ended = self.ended.read().unwrap();
+        if *ended || !crate::app::data_directory::owns_session(root)
+            || !history.0.lock().unwrap().iter().any(|entry| owner.matches(entry)) {
+            return Err(AppError::Validation("content_unavailable".into()));
+        }
+        let cache = root.join("thumbnails").join(format!("entry-{}-{}", owner.id, owner.created_at));
+        build_thumbnail(path, &cache)
+    }
+
+    fn sweep(&self, root: &Path, history: &SessionHistory, end: bool) -> std::io::Result<()> {
+        let mut ended = self.ended.write().unwrap();
+        *ended |= end;
+        let dir = root.join("thumbnails");
+        let _writers = THUMBNAIL_WRITERS.write().unwrap();
+        if !crate::app::data_directory::owns_session(root) || !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        let live: std::collections::HashSet<_> = history.0.lock().unwrap().iter()
+            .map(|entry| format!("entry-{}-{}", entry.id, entry.created_at)).collect();
+        for file in fs::read_dir(dir)? {
+            let file = file?;
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("entry-") && (*ended || !live.contains(name.as_ref())) && file.file_type()?.is_dir() {
+                fs::remove_dir_all(file.path())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn sweep_session_previews(app: &AppHandle, end: bool) {
+    let Some(data) = crate::services::content_handler::app_data_dir(app) else { return };
+    let root = crate::app::data_directory::session_storage_root(&data);
+    if let Err(error) = app.state::<SessionPreviews>().sweep(&root, &app.state::<SessionHistory>(), end) {
+        crate::error!("Cleaning session thumbnails: {error}");
+    }
+}
 
 pub(crate) fn thumbnail_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     if let Some(dir) = THUMBNAIL_DIR.get() {
@@ -76,6 +123,7 @@ pub(crate) fn thumbnail_dir_for_path(app: &AppHandle, path: &str) -> Result<Path
 /// prune the cache in the background. Edited images get a new key and deleted
 /// ones used to leave their thumbnails behind forever.
 pub fn init_thumbnail_cache(app: &AppHandle) {
+    app.manage(SessionPreviews::default());
     if let Ok(dir) = thumbnail_dir(app) {
         std::thread::spawn(move || prune_thumbnail_cache(&dir));
     }
@@ -178,7 +226,6 @@ pub async fn get_image_thumbnail(
     path: String,
     entry: Option<EntryIdentity>,
 ) -> Result<ImageThumbnail, AppError> {
-    let cache_dir = thumbnail_dir_for_path(&app, &path)?;
     let permit = IMAGE_REQUESTS.acquire().await.map_err(|error| AppError::Internal(error.to_string()))?;
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
@@ -186,7 +233,13 @@ pub async fn get_image_thumbnail(
             let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
             let source = Path::new(&path).canonicalize()?;
             let version = source_version(&source)?;
-            let thumbnail = build_thumbnail(&path, &cache_dir)?;
+            let thumbnail = if let Some(owner) = entry.filter(|entry| entry.id < 0) {
+                let data = app.state::<crate::app_state::AppDataDir>().0.lock().unwrap().clone();
+                app.state::<SessionPreviews>().build(&crate::app::data_directory::session_storage_root(&data),
+                    &app.state::<SessionHistory>(), owner, &path)?
+            } else {
+                build_thumbnail(&path, &thumbnail_dir_for_path(&app, &path)?)?
+            };
             (source, version, thumbnail)
         };
         if let Some(identity) = entry.filter(|entry| entry.id > 0) {
@@ -257,9 +310,10 @@ pub(crate) fn pre_generate_image_thumbnail(app: &AppHandle, entry: &ClipboardEnt
         return;
     }
     let path = entry.content.clone();
+    let owner = (entry.id < 0).then(|| EntryIdentity::from_entry(entry));
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = get_image_thumbnail(app, path, None).await;
+        let _ = get_image_thumbnail(app, path, owner).await;
     });
 }
 
@@ -716,6 +770,38 @@ mod tests {
         remove_cached_thumbnails(&attachment);
         assert!(!Path::new(&thumbnail).exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn external_session_previews_expire_with_their_exact_owner_and_on_exit() {
+        let root = std::env::temp_dir().join(format!("dewclip-session-external-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let data = root.join("data");
+        fs::create_dir(&data).unwrap();
+        crate::app::data_directory::prepare_session(&data).unwrap();
+        let session = crate::app::data_directory::session_storage_root(&data);
+        let source = root.join("original.png");
+        image::RgbImage::new(1024, 512).save(&source).unwrap();
+        let entry: ClipboardEntry = serde_json::from_value(serde_json::json!({
+            "id": -1, "content": source, "content_type": "image", "source_app": "Finder",
+            "timestamp": 12, "created_at": 12, "preview": "", "is_pinned": false
+        })).unwrap();
+        let first = EntryIdentity::from_entry(&entry);
+        let second = ClipboardEntry { id: -2, ..entry.clone() };
+        let other = EntryIdentity::from_entry(&second);
+        let history = SessionHistory(Mutex::new([entry, second].into()));
+        let previews = SessionPreviews::default();
+        let build = |owner| previews.build(&session, &history, owner, source.to_str().unwrap()).map(PathBuf::from);
+        let a = build(first).unwrap();
+        let b = build(other).unwrap();
+        assert!(a.starts_with(session.join("thumbnails")) && b.starts_with(session.join("thumbnails")));
+        assert_eq!(image::image_dimensions(&a).unwrap(), (800, 400));
+        history.0.lock().unwrap().pop_front();
+        previews.sweep(&session, &history, false).unwrap();
+        assert!(!a.exists() && b.is_file() && build(first).is_err());
+        previews.sweep(&session, &history, true).unwrap();
+        assert!(!b.exists() && source.is_file() && build(other).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

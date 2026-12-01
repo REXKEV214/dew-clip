@@ -21,8 +21,6 @@ export function createPanelShows(
     frame = null;
     show?.abort();
     show = null;
-    resetPending = false;
-    resetDone = false;
     pause();
   };
 
@@ -46,7 +44,10 @@ export function createPanelShows(
       if (pageVisible) whenVisible();
       // While awaiting the first visible frame, a hidden notification can still
       // describe the state that preceded this show. A native hide always cancels it.
-      else if (!resetPending || frame !== null) cancel();
+      else {
+        resetDone = false;
+        cancel();
+      }
     },
     shown() {
       if (disposed || resetPending || resetDone) return;
@@ -58,6 +59,8 @@ export function createPanelShows(
     hidden() {
       if (disposed) return;
       panelHidden = true;
+      resetPending = false;
+      resetDone = false;
       cancel();
     },
     dispose() {

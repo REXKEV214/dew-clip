@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TYPE_FILTERS } from "../../shared/lib/clipboardTypes";
-import { countCardsInHistoryViewport, historyListPadding, historyViewport } from "./historyViewport";
+import { cardInHistoryViewport, countCardsInHistoryViewport, historyListPadding, historyViewport } from "./historyViewport";
 
 type Scenario = "top" | "middle" | "empty" | "idle" | "long" | "rapid" | "silent";
-type Status = { log: string; automatic: { scenario: Scenario; cycles: number } | null };
+type Status = { log: string; automatic: { scenario: Scenario; cycles: number } | null;
+  processStartedMs: number; lastShownMs: number; startKind: "cold" | "warm" | null };
 const delayedSamples = [50, 250];
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
@@ -48,6 +49,44 @@ function measure() {
 
 const record = (sample: object) => invoke<void>("debug_history_sample", { sample });
 
+export function soakSkipReason(result: Pick<ReturnType<typeof measure>, "visibilityState" | "queryReady" | "items"> | null) {
+  if (!result) return "no-sample";
+  if (result.visibilityState !== "visible") return "page-hidden";
+  if (!result.queryReady) return "query-pending";
+  if (result.items === null) return "list-unavailable";
+  return result.items === 0 ? "empty-list" : null;
+}
+
+function firstScreen() {
+  const scroll = scroller();
+  const viewport = scroll && historyViewport(scroll);
+  if (!viewport || listArea()?.dataset.historyReady !== "true") return null;
+  const cards = Array.from(scroll.querySelectorAll<HTMLElement>(".card"))
+    .filter(card => cardInHistoryViewport(card.getBoundingClientRect(), viewport));
+  if (!cards.length) return null;
+  const geometry = [];
+  for (const card of cards) {
+    const frame = card.querySelector(".card-image-frame");
+    if (!frame) continue;
+    const image = frame.querySelector("img");
+    if (!image?.complete || !image.naturalWidth) return { sizes: null, images: null };
+    const { width, height } = image.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return { sizes: null, images: null };
+    geometry.push([card.id, width, height]);
+  }
+  return { sizes: JSON.stringify(geometry), images: geometry.length };
+}
+
+export function stableImageSizes() {
+  let sizes: string | null = null;
+  let frames = 0;
+  return (next: string | null) => {
+    frames = next === null ? 0 : next === sizes ? frames + 1 : 1;
+    sizes = next;
+    return frames === 3;
+  };
+}
+
 async function waitFor(condition: () => boolean, message: string) {
   const deadline = performance.now() + 5000;
   while (!condition()) {
@@ -88,11 +127,26 @@ async function prepare(scenario: Scenario) {
 }
 
 export async function startHistoryDiagnostics() {
-  const status = await invoke<Status | null>("debug_history_status");
-  if (!status) return;
+  // 首屏可能早于 IPC 就绪。先记录可见帧，再按原生显示时间归属。
+  const earlyFrames: { at: number; screen: ReturnType<typeof firstScreen> }[] = [];
+  let bootFrame = 0;
+  const captureBootFrame = () => {
+    earlyFrames.push({ at: performance.timeOrigin + performance.now(), screen: document.hidden ? null : firstScreen() });
+    if (earlyFrames.length < 600) bootFrame = requestAnimationFrame(captureBootFrame);
+  };
+  bootFrame = requestAnimationFrame(captureBootFrame);
+  const status = await invoke<Status | null>("debug_history_status").catch(error => {
+    cancelAnimationFrame(bootFrame);
+    throw error;
+  });
+  if (!status) { cancelAnimationFrame(bootFrame); return; }
 
   let showNumber = 0;
   let shownAt: number | null = null;
+  let frame = 0;
+  let lastNativeShow = 0;
+  let nativeEvents = 0;
+  let firstCardSeen = false;
   let timers: number[] = [];
   let run: { scenario: Scenario; iteration: number } | null = null;
   let lastSample: { show: number; measurement: ReturnType<typeof measure> } | null = null;
@@ -112,6 +166,46 @@ export async function startHistoryDiagnostics() {
     timers.forEach((timer) => window.clearTimeout(timer));
     timers = [];
   };
+  const shown = (at: number) => {
+    if (at <= lastNativeShow) return;
+    lastNativeShow = at;
+    clear();
+    cancelAnimationFrame(frame);
+    showNumber++;
+    shownAt = at - performance.timeOrigin;
+    sample("0ms");
+    timers = delayedSamples.map((ms) => window.setTimeout(() => sample(`${ms}ms`), ms));
+    let sawCard = false;
+    const stable = stableImageSizes();
+    const timing = (phase: string, now: number, images?: number | null) => {
+      void record({ kind: "timing", phase, show: showNumber, startKind: status.startKind,
+        processMs: now - status.processStartedMs, showMs: now - at, images }).catch(console.error);
+    };
+    const observeScreen = (now: number, screen: ReturnType<typeof firstScreen>) => {
+      if (screen && !sawCard) {
+        if (!firstCardSeen) timing("process-to-first-visible-card", now);
+        firstCardSeen = true;
+        sawCard = true;
+        timing("show-to-first-visible-card", now);
+      }
+      if (stable(screen?.sizes ?? null)) {
+        timing("first-screen-image-sizes-stable", now, screen?.images);
+        return true;
+      }
+      return false;
+    };
+    cancelAnimationFrame(bootFrame);
+    for (const sample of earlyFrames.splice(0)) {
+      if (sample.at >= at && observeScreen(sample.at, sample.screen)) return;
+    }
+    const observe = () => {
+      const now = performance.timeOrigin + performance.now();
+      if (observeScreen(now, document.hidden ? null : firstScreen())) return;
+      if (now - at < 10_000) frame = requestAnimationFrame(observe);
+      else timing("visible-frame-timeout", now);
+    };
+    frame = requestAnimationFrame(observe);
+  };
   const onVisibilityChange = () => {
     if (!document.hidden) sample("visible");
     else clear();
@@ -119,15 +213,15 @@ export async function startHistoryDiagnostics() {
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("history-list-remount", () => sample("remount"));
   await Promise.all([
-    listen("clipboard-hidden", () => { clear(); shownAt = null; }),
-    listen("clipboard-shown", () => {
-      clear();
-      showNumber++;
-      shownAt = performance.now();
-      sample("0ms");
-      timers = delayedSamples.map((ms) => window.setTimeout(() => sample(`${ms}ms`), ms));
-    }),
+    listen("clipboard-hidden", () => { nativeEvents++; clear(); cancelAnimationFrame(frame); shownAt = null; }),
+    listen<number>("debug-history-shown", ({ payload }) => { nativeEvents++; shown(payload); }),
   ]);
+  // The native panel may already have been shown while the WebView was starting.
+  const beforeStatus = nativeEvents;
+  const initial = await invoke<Status>("debug_history_status");
+  if (nativeEvents === beforeStatus && initial.lastShownMs) shown(initial.lastShownMs);
+  cancelAnimationFrame(bootFrame);
+  earlyFrames.length = 0;
   sample("probe-ready");
 
   let running = false;
@@ -139,27 +233,37 @@ export async function startHistoryDiagnostics() {
     }
     running = true;
     stopRequested = false;
-    const summary = { scenario, attempted: 0, evaluated: 0,
+    const summary = { scenario, attempted: 0, evaluated: 0, skipped: 0, skipReasons: {} as Record<string, number>,
       noDomCards: 0, cardsOutsideViewport: 0, zeroViewport: 0 };
+    const skip = (reason: string) => {
+      summary.skipped++;
+      summary.skipReasons[reason] = (summary.skipReasons[reason] ?? 0) + 1;
+    };
+    let stage = "prepare";
     try {
       await record({ kind: "soak-start", scenario, cycles });
       for (let iteration = 1; iteration <= cycles && !stopRequested; iteration++) {
-        await prepare(scenario);
         run = { scenario, iteration };
+        summary.attempted++;
+        stage = "prepare";
+        await prepare(scenario);
         const previousShow = showNumber;
         sample("before-cycle");
-        summary.attempted++;
+        stage = "native-cycle";
         await invoke("debug_history_cycle", { scenario });
+        stage = "show-timeout";
         await waitFor(() => showNumber > previousShow, "The probe did not receive clipboard-shown");
         await sleep(scenario === "rapid" ? 65 : 350);
         const result = lastSample?.show === showNumber ? lastSample.measurement : null;
-        if (result?.visibilityState !== "visible" || !result.queryReady || !result.items) continue;
+        const reason = soakSkipReason(result);
+        if (reason || !result) { skip(reason ?? "no-sample"); continue; }
         summary.evaluated++;
         if (!result.scroller?.clientHeight) summary.zeroViewport++;
         if (result.cards === 0) summary.noDomCards++;
         else if (result.inViewport === 0) summary.cardsOutsideViewport++;
       }
     } catch (error) {
+      if (summary.attempted > summary.evaluated + summary.skipped) skip(stage);
       await record({ kind: "soak-error", scenario, error: String(error) });
       throw error;
     } finally {

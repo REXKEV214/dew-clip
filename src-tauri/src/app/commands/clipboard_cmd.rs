@@ -61,6 +61,7 @@ pub async fn toggle_clipboard_pin(
         }
     };
     if persisted.is_some() {
+        super::thumbnail_cmd::sweep_session_previews(&app_handle, false);
         super::history_cmd::prepare_list_item(&mut entry, &data_dir);
         let _ = app_handle.emit("clipboard-promoted", super::history_cmd::HistoryPromotion {
             previous: identity, entry,
@@ -155,7 +156,7 @@ mod tests {
         let path = crate::app::data_directory::session_storage_root(&root).join("attachments/shot.png");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         image::RgbImage::new(32, 16).save(&path).unwrap();
-        let entry: database::ClipboardEntry = serde_json::from_value(serde_json::json!({
+        let mut entry: database::ClipboardEntry = serde_json::from_value(serde_json::json!({
             "id": -1, "content": path, "content_type": "image", "source_app": "Preview",
             "timestamp": 40, "created_at": 35, "sort_at": 40, "preview": "Image",
             "is_pinned": false, "is_external": true, "image_width": 32, "image_height": 16,
@@ -170,6 +171,12 @@ mod tests {
         assert_eq!(std::fs::read(&stored.content).unwrap(), std::fs::read(&entry.content).unwrap());
         let listed = repo.get_history(10, 0, Some("image")).unwrap();
         assert_eq!(EntryIdentity::from_entry(&listed[0]), EntryIdentity::from_entry(&stored));
+        let crop = path.with_file_name("cropped.png");
+        image::RgbImage::new(8, 16).save(&crop).unwrap();
+        crate::services::content_handler::update_session_content(&mut entry, crop.to_str().unwrap().into(), "crop");
+        let cropped = pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap();
+        assert_eq!((cropped.image_width, cropped.image_height), (Some(8), Some(16)));
+        assert_eq!(image::image_dimensions(cropped.content).unwrap(), (8, 16));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

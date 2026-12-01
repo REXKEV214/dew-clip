@@ -14,16 +14,18 @@ installBrowserAcceleratorBlocker();
 applyAccent(mirroredAccent());
 applyEffectiveTheme(resolveInitialTheme(mirroredAppearance()));
 
-if (import.meta.env.DEV && "__DEWCLIP_HISTORY_DIAGNOSTICS__" in window) {
-  void import("./features/clipboard/historyDiagnostics")
-    .then(({ startHistoryDiagnostics }) => startHistoryDiagnostics())
-    .catch(console.error);
-}
-
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+const renderApp = () => ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
       <App />
     </ErrorBoundary>
   </React.StrictMode>
 );
+
+if (import.meta.env.DEV && "__DEWCLIP_HISTORY_DIAGNOSTICS__" in window) {
+  void import("./features/clipboard/historyDiagnostics").then(({ startHistoryDiagnostics }) => {
+    void startHistoryDiagnostics().catch(console.error);
+  }).catch(console.error).finally(renderApp);
+} else {
+  renderApp();
+}

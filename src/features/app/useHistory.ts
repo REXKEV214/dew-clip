@@ -3,9 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ClipboardEntry } from "../../shared/types";
 import { entryKey, entryMatchesType, isEntry, type EntryKey, type TypeFilter } from "../../shared/lib/clipboardTypes";
-import { setBounded } from "../../shared/lib/boundedCache";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
-import { appendPage, compareEntries, insertEntry, promoteEntry, refreshCount, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
+import { compareEntries, insertEntry, promoteEntry, readNextHistoryPage, refreshCount, removedEntries, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 import { createHistoryPublication, EMPTY_HISTORY } from "./historyPublication";
 
 const PAGE_SIZE = 80;
@@ -23,7 +22,7 @@ export const useHistory = (
 ) => {
   const [page, setPage] = useState(EMPTY_HISTORY);
   const [publication] = useState(() => createHistoryPublication(canPublish, setPage));
-  const removed = useRef(new Map<number, number>());
+  const [removed] = useState(removedEntries);
   const optimisticDeletes = useRef(0);
   const seenVisibility = useRef(0);
   const term = search.trim();
@@ -69,15 +68,13 @@ export const useHistory = (
           }
         }
       } catch (error) {
-        if (revision === publication.queryRevision && query === queryRef.current && canPublish()) {
-          publication.finishFailedRefresh();
-        }
+        publication.queryFailed(revision);
         console.error("History failed to load", error);
       } finally {
         publication.endQuery(revision);
       }
     },
-    [canPublish, publication, query, term, typeFilter]
+    [publication, query, term, typeFilter]
   );
 
   const refetch = useCallback(
@@ -123,11 +120,10 @@ export const useHistory = (
       for (let attempt = 0; attempt < MAX_PAGE_ATTEMPTS; attempt++) {
         const revision = publication.queryRevision;
         const rowsRevision = publication.rowsRevision;
-        const rows = await invoke<ClipboardEntry[]>("get_clipboard_history", {
-          limit: PAGE_SIZE + 1,
-          offset: publication.current.rows.length,
-          contentType: typeFilter ?? undefined,
-        });
+        const { rows, more } = await readNextHistoryPage(publication.current.rows, PAGE_SIZE,
+          (offset, limit) => invoke<ClipboardEntry[]>("get_clipboard_history", {
+            offset, limit, contentType: typeFilter ?? undefined,
+          }));
         if (revision !== publication.queryRevision || query !== queryRef.current || optimisticDeletes.current) return;
         // A copy or deletion landed while the page loaded: the backend may
         // have counted it or not, so the offset is asked for again.
@@ -135,8 +131,7 @@ export const useHistory = (
           if (!canPublish()) return;
           continue;
         }
-        const more = rows.length > PAGE_SIZE;
-        publication.updateRows(appendPage(publication.current.rows, rows.slice(0, PAGE_SIZE)), more);
+        publication.updateRows(rows, more);
         return;
       }
     } catch (error) {
@@ -172,7 +167,7 @@ export const useHistory = (
             const entry = await invoke<ClipboardEntry | null>("get_clipboard_list_entry", { ...identity });
             const current = publication.current;
             if (entry && queryRef.current === settledQuery && current.settledQuery === settledQuery &&
-                (removed.current.get(identity.id) ?? -1) < identity.createdAt) {
+                !removed.has(identity)) {
               updateRows(restoreDeletedEntry(current.rows, identity, entry, typeFilter, current.hasMore, boundary));
             }
           } catch (restoreError) {
@@ -185,7 +180,7 @@ export const useHistory = (
       optimisticDeletes.current -= 1;
       if (publication.current.rows.length === 0) void loadMore();
     }
-  }, [loadMore, publication, refetch, removeItems, term, typeFilter, updateRows]);
+  }, [loadMore, publication, refetch, removed, removeItems, term, typeFilter, updateRows]);
 
   useEffect(() => {
     if (page.hasMore && page.rows.length === 0) void loadMore();
@@ -200,18 +195,18 @@ export const useHistory = (
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    const rememberRemoval = ({ id, createdAt }: EntryKey) => {
-      setBounded(removed.current, id, Math.max(removed.current.get(id) ?? -1, createdAt), 5000);
-    };
     const applyEntry = (entry: ClipboardEntry, previous?: EntryKey) => {
-      if (previous) rememberRemoval(previous);
+      if (previous) removed.remember(previous);
       if (termRef.current) {
         void fetchRef.current(true);
         return;
       }
       const { rows, hasMore } = publication.current;
       const identity = entryKey(entry);
-      if ((removed.current.get(identity.id) ?? -1) >= identity.createdAt) return;
+      if (removed.has(identity)) {
+        if (previous) updateRows(removeIdentities(rows, [previous]));
+        return;
+      }
       updateRows(previous ? promoteEntry(rows, previous, entry, filterRef.current, hasMore)
         : insertEntry(rows, entry, filterRef.current, hasMore));
     };
@@ -220,7 +215,7 @@ export const useHistory = (
       listen<{ previous: EntryKey; entry: ClipboardEntry }>("clipboard-promoted", ({ payload }) =>
         applyEntry(payload.entry, payload.previous)),
       listen<EntryKey>("clipboard-removed", ({ payload }) => {
-        rememberRemoval(payload);
+        removed.remember(payload);
         if (termRef.current) {
           void fetchRef.current(true);
           return;
@@ -236,7 +231,7 @@ export const useHistory = (
     return () => {
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [publication, updateRows]);
+  }, [publication, removed, updateRows]);
 
   // Already in display order; this only hides the previous tab's rows until
   // the new tab's first page arrives.

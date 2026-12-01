@@ -5,6 +5,26 @@ import { hasOpenDialog } from "./useKeyboard";
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
+test("a late WebKit hidden notification postpones the native show's reset exactly once", async () => {
+  const resets: boolean[] = [];
+  const shows = createPanelShows((_, reset) => resets.push(reset), () => {});
+  try {
+    shows.visibilityChanged(true);
+    shows.hidden();
+    shows.shown();
+    shows.visibilityChanged(false);
+    await nextFrame();
+    expect(resets).toEqual([]);
+    shows.visibilityChanged(true);
+    await nextFrame();
+    shows.shown();
+    await nextFrame();
+    expect(resets).toEqual([true]);
+  } finally {
+    shows.dispose();
+  }
+});
+
 test("a native show waits for page visibility and one frame before resetting", async () => {
   const resets: AbortSignal[] = [];
   const shows = createPanelShows((show, reset) => { if (reset) resets.push(show); }, () => {});

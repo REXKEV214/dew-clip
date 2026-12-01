@@ -276,7 +276,8 @@ fn payload_for(app: &AppHandle, entry: &ClipboardEntry) -> CapsulePayload {
             let path = entry.content.trim();
             if !path.starts_with("data:") && std::path::Path::new(path).is_file() {
                 payload.image_path = tauri::async_runtime::block_on(
-                    crate::app::commands::thumbnail_cmd::get_image_thumbnail(app.clone(), path.to_owned(), None),
+                    crate::app::commands::thumbnail_cmd::get_image_thumbnail(app.clone(), path.to_owned(),
+                        (entry.id < 0).then(|| crate::domain::models::EntryIdentity::from_entry(entry))),
                 ).ok().map(|thumbnail| thumbnail.path).or_else(|| Some(path.to_owned()));
             }
         }
