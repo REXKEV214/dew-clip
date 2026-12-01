@@ -22,6 +22,7 @@ import { useShortcutBadges } from "./features/app/useShortcutBadges";
 import ClipboardCard from "./features/clipboard/ClipboardCard";
 import ClipboardList, { type ClipboardListHandle } from "./features/clipboard/ClipboardList";
 import FavoritesPanel, { type FavoritesPanelHandle } from "./features/favorites/FavoritesPanel";
+import AddFavoriteDialog from "./features/favorites/AddFavoriteDialog";
 import EditPanel from "./features/edit/EditPanel";
 import TranslatePanel from "./features/translate/TranslatePanel";
 import type { TranslationConfig } from "./features/translate/config";
@@ -51,7 +52,7 @@ import { useContextMenuBlock } from "./shared/hooks/useContextMenuBlock";
 import { useFocusCoordinator } from "./shared/hooks/useFocusCoordinator";
 import { useLiveSearch } from "./shared/hooks/useLiveSearch";
 import { isTextEntry, type TypeFilter } from "./shared/lib/clipboardTypes";
-import { showNativeMenu, type NativeMenuItem } from "./shared/lib/nativeMenu";
+import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "./shared/lib/nativeMenu";
 import { isTauriRuntime } from "./shared/lib/tauriRuntime";
 import { getHotkeyDisplayTokens } from "./shared/lib/hotkeyDisplay";
 import { formatError } from "./shared/lib/errorMessage";
@@ -173,19 +174,20 @@ const App = () => {
     );
   }, []);
 
-  const addFavorite = useCallback(
-    (item: ClipboardEntry) => {
-      invoke("add_favorite_from_entry", { id: item.id })
-        .then(() => pushToast(t("add_favorite_ok")))
-        .catch((error) => {
-          const text = String(error);
-          if (text.includes("favorite_too_large")) pushToast(t("favorite_too_large"), 3000);
-          else if (text.includes("file_missing")) pushToast(t("file_missing"), 3000);
-          else pushToast(t("save_failed") + text, 3000);
-        });
-    },
-    [pushToast, t]
-  );
+  const [favoriteDialog, setFavoriteDialog] = useState<{
+    item: ClipboardEntry; headingKey: string; handoff?: ModalHandoff;
+  } | null>(null);
+  const favoriteDialogOpen = useRef(false);
+  const addFavorite = useCallback((item: ClipboardEntry, headingKey: string, handoff?: ModalHandoff) => {
+    if (favoriteDialogOpen.current) return false;
+    favoriteDialogOpen.current = true;
+    setFavoriteDialog({ item, headingKey, handoff });
+    return true;
+  }, []);
+  const closeFavoriteDialog = useCallback(() => {
+    favoriteDialogOpen.current = false;
+    setFavoriteDialog(null);
+  }, []);
 
   // Batch mode has no keyboard pick: a highlighted card would look ticked.
   const startBatch = useCallback(
@@ -247,7 +249,9 @@ const App = () => {
           ),
       };
       const batch: NativeMenuItem = { text: t("batch_paste"), action: () => startBatch(item) };
-      const favorite = (key: string): NativeMenuItem => ({ text: t(key), action: () => addFavorite(item) });
+      const favorite = (key: string): NativeMenuItem => ({
+        text: t(key), modalAction: (handoff) => addFavorite(item, key, handoff),
+      });
       let menu: NativeMenuItem[];
       if (isTextEntry(item.content_type)) {
         menu = [
@@ -503,7 +507,7 @@ const App = () => {
 
   // 编辑, 翻译 and 常用's editor take typing: the list's keys stay off while they are open.
   const listKeys = !showSettings && !batchMode && !typingInPanel;
-  const showShortcutBadges = useShortcutBadges(listKeys && !settingFixedPosition && !confirmDialog.show);
+  const showShortcutBadges = useShortcutBadges(listKeys && !settingFixedPosition && !confirmDialog.show && !favoriteDialog);
 
   useKeyboard({
     items,
@@ -898,6 +902,17 @@ const App = () => {
       )}
 
       <ToastContainer toasts={toasts} />
+      {favoriteDialog && (
+        <AddFavoriteDialog
+          key={favoriteDialog.handoff?.owner ?? `${favoriteDialog.item.id}:${favoriteDialog.item.created_at}`}
+          entry={favoriteDialog.item}
+          heading={t(favoriteDialog.headingKey)}
+          handoff={favoriteDialog.handoff}
+          t={t}
+          pushToast={pushToast}
+          onClose={closeFavoriteDialog}
+        />
+      )}
       {dialogRelease && updateStatus && (
         <UpdateDialog
           key={dialogRelease.version}

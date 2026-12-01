@@ -2,16 +2,25 @@
 //! `<data>/favorites`, outside the attachments the history cleans up, so a
 //! favorite outlives its history entry and its original file.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
-use serde::Serialize;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::app_state::{AppDataDir, SessionHistory};
 use crate::database::DbState;
+use crate::domain::models::ClipboardEntry;
 use crate::error::{AppError, AppResult};
-use crate::infrastructure::repository::favorites_repo::{self as repo, Favorite, NewFavorite};
+use crate::infrastructure::{
+    encryption,
+    repository::{
+        clipboard_repo::SqliteClipboardRepository,
+        favorites_repo::{self as repo, Favorite, NewFavorite},
+    },
+};
 use crate::services::clipboard::{build_entry_preview, detect_content_type};
 
 /// A larger file would silently fill the disk with a copy.
@@ -197,6 +206,436 @@ pub fn list_favorites(app_handle: AppHandle, state: State<'_, DbState>) -> AppRe
         .collect())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FavoriteVersion {
+    id: i64,
+    created_at: i64,
+    title: String,
+    tags: Vec<String>,
+}
+
+impl From<&Favorite> for FavoriteVersion {
+    fn from(favorite: &Favorite) -> Self {
+        Self {
+            id: favorite.id,
+            created_at: favorite.created_at,
+            title: favorite.title.clone(),
+            tags: favorite.tags.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FavoriteEntryVersion {
+    source_fingerprint: String,
+    existing: Option<FavoriteVersion>,
+}
+
+#[derive(Debug, Serialize)]
+struct FavoriteSourceSummary {
+    content_type: String,
+    text: String,
+    paths: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreparedFavoriteEntry {
+    version: FavoriteEntryVersion,
+    tags: Vec<String>,
+    source: FavoriteSourceSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AddedFavoriteEntry {
+    #[serde(flatten)]
+    view: FavoriteView,
+    updated_existing: bool,
+    tags_truncated: bool,
+}
+
+fn source_missing() -> AppError {
+    AppError::Validation("favorite_entry_missing".into())
+}
+
+fn find_source(
+    repo: &SqliteClipboardRepository,
+    conn: &Connection,
+    items: &VecDeque<ClipboardEntry>,
+    id: i64,
+    created_at: Option<i64>,
+    decryption: Option<&encryption::ReadOnlyDecryption>,
+) -> AppResult<(ClipboardEntry, bool)> {
+    let matches_time =
+        |entry: &ClipboardEntry| created_at.is_none_or(|time| entry.created_at == time);
+    if id > 0 {
+        if let Some(expected) = created_at {
+            let current = conn
+                .query_row(
+                    "SELECT created_at FROM clipboard_history WHERE id = ?",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?;
+            if current.is_some_and(|time| time != expected) {
+                return Err(source_missing());
+            }
+        }
+        let entry = match decryption {
+            Some(decryption) => repo.get_entry_read_only(conn, id, decryption),
+            None => repo.get_entry_by_id_with_conn(conn, id),
+        };
+        if let Some(entry) = entry.map_err(AppError::from)? {
+            if !matches_time(&entry) {
+                return Err(source_missing());
+            }
+            let protected = repo::is_sensitive_source(conn, id)?
+                || crate::database::has_sensitive_tag(&entry.tags);
+            return Ok((entry, protected));
+        }
+    }
+    let entry = items
+        .iter()
+        .find(|entry| entry.id == id && matches_time(entry))
+        .ok_or_else(source_missing)?;
+    Ok((
+        entry.clone(),
+        crate::database::has_sensitive_tag(&entry.tags),
+    ))
+}
+
+fn source_fingerprint(entry: &ClipboardEntry) -> String {
+    let mut digest = Sha256::new();
+    digest.update([u8::from(entry.html_content.is_some())]);
+    for value in [&entry.content_type, &entry.content]
+        .into_iter()
+        .chain(entry.html_content.as_ref())
+    {
+        digest.update((value.len() as u64).to_be_bytes());
+        digest.update(value.as_bytes());
+    }
+    format!("{:x}", digest.finalize())
+}
+
+fn source_summary(entry: &ClipboardEntry) -> FavoriteSourceSummary {
+    let media = is_media(&entry.content_type);
+    let paths = if media {
+        entry
+            .content
+            .lines()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let text = if media {
+        String::new()
+    } else {
+        let content = if entry.content.trim().is_empty() {
+            &entry.preview
+        } else {
+            &entry.content
+        };
+        content.chars().take(600).collect()
+    };
+    FavoriteSourceSummary {
+        content_type: entry.content_type.clone(),
+        text,
+        paths,
+    }
+}
+
+fn prepare(
+    conn: &Connection,
+    entry: &ClipboardEntry,
+    decryption: &encryption::ReadOnlyDecryption,
+) -> AppResult<PreparedFavoriteEntry> {
+    let existing = if is_media(&entry.content_type) {
+        None
+    } else {
+        repo::find_text_read_only(conn, &entry.content_type, &entry.content, decryption)?
+    };
+    Ok(PreparedFavoriteEntry {
+        version: FavoriteEntryVersion {
+            source_fingerprint: source_fingerprint(entry),
+            existing: existing.as_ref().map(FavoriteVersion::from),
+        },
+        tags: repo::tags_in_use(conn, decryption)?,
+        source: source_summary(entry),
+    })
+}
+
+#[tauri::command(async)]
+pub fn prepare_favorite_from_entry(
+    state: State<'_, DbState>,
+    session: State<'_, SessionHistory>,
+    id: i64,
+    created_at: i64,
+) -> AppResult<PreparedFavoriteEntry> {
+    let items = session.0.lock().unwrap();
+    let conn = state.conn.lock().unwrap();
+    let decryption = encryption::ReadOnlyDecryption::default();
+    let (entry, _) = find_source(
+        &state.repo,
+        &conn,
+        &items,
+        id,
+        Some(created_at),
+        Some(&decryption),
+    )?;
+    prepare(&conn, &entry, &decryption)
+}
+
+struct FavoriteEntryDraft<'a> {
+    title: Option<&'a str>,
+    tags: Option<&'a [String]>,
+    update_existing: bool,
+    version: Option<&'a FavoriteEntryVersion>,
+}
+
+fn favorite_changed() -> AppError {
+    AppError::Validation("favorite_changed".into())
+}
+
+fn check_source_version(entry: &ClipboardEntry, draft: &FavoriteEntryDraft<'_>) -> AppResult<()> {
+    if let Some(version) = draft.version {
+        if version.source_fingerprint != source_fingerprint(entry) {
+            return Err(favorite_changed());
+        }
+    } else if draft.update_existing {
+        return Err(favorite_changed());
+    }
+    Ok(())
+}
+
+fn insert_from_entry(
+    conn: &Connection,
+    entry: &ClipboardEntry,
+    stored: Option<&str>,
+    protected: bool,
+    draft: &FavoriteEntryDraft<'_>,
+    now: i64,
+) -> AppResult<Favorite> {
+    let favorite = repo::insert_with_protection(
+        conn,
+        &NewFavorite {
+            content_type: &entry.content_type,
+            content: stored.unwrap_or(&entry.content),
+            html_content: if stored.is_none() {
+                entry.html_content.as_deref()
+            } else {
+                None
+            },
+            preview: &entry.preview,
+            source_app: &entry.source_app,
+        },
+        now,
+        protected,
+    )?;
+    if draft.title.is_some() || draft.tags.is_some() {
+        repo::set_meta(
+            conn,
+            &favorite,
+            draft.title.unwrap_or_default(),
+            draft.tags.unwrap_or_default(),
+            now,
+        )?;
+    }
+    read_saved(conn, favorite.id)
+}
+
+fn read_saved(conn: &Connection, id: i64) -> AppResult<Favorite> {
+    repo::get(conn, id)?.ok_or_else(|| AppError::Internal("saved favorite is missing".into()))
+}
+
+struct SavedFavorite {
+    favorite: Favorite,
+    updated_existing: bool,
+    tags_truncated: bool,
+    wrote: bool,
+}
+
+impl SavedFavorite {
+    fn added(favorite: Favorite) -> Self {
+        Self {
+            favorite,
+            updated_existing: false,
+            tags_truncated: false,
+            wrote: true,
+        }
+    }
+}
+
+fn write_text_favorite(
+    tx: &Transaction<'_>,
+    entry: &ClipboardEntry,
+    protected: bool,
+    draft: &FavoriteEntryDraft<'_>,
+    now: i64,
+) -> AppResult<SavedFavorite> {
+    let decryption = encryption::ReadOnlyDecryption::default();
+    let existing = if draft.version.is_some() {
+        repo::find_text_read_only(tx, &entry.content_type, &entry.content, &decryption)?
+    } else {
+        repo::find_text(tx, &entry.content_type, &entry.content)?
+    };
+    if let Some(expected) = draft.version.and_then(|version| version.existing.as_ref()) {
+        if existing.as_ref().map(FavoriteVersion::from).as_ref() != Some(expected) {
+            return Err(favorite_changed());
+        }
+    }
+    let saved = if let Some(mut favorite) = existing {
+        let needs_protection = protected && !favorite.is_encrypted;
+        if needs_protection {
+            repo::protect(tx, &mut favorite)?;
+        }
+        let mut wrote = needs_protection;
+        let mut tags_truncated = false;
+        if draft.title.is_some() || draft.tags.is_some() {
+            let mut title = repo::normalize_title(draft.title.unwrap_or_default());
+            let mut tags = repo::normalize_tags(draft.tags.unwrap_or_default());
+            if !(draft.update_existing
+                && draft
+                    .version
+                    .is_some_and(|version| version.existing.is_some()))
+            {
+                if !favorite.title.is_empty() {
+                    title.clone_from(&favorite.title);
+                }
+                let mut merged = favorite.tags.clone();
+                for tag in tags {
+                    if !merged
+                        .iter()
+                        .any(|existing| existing.to_lowercase() == tag.to_lowercase())
+                    {
+                        if merged.len() >= repo::MAX_TAGS {
+                            tags_truncated = true;
+                            break;
+                        }
+                        merged.push(tag);
+                    }
+                }
+                tags = merged;
+            }
+            if title != favorite.title || tags != favorite.tags {
+                repo::set_meta(tx, &favorite, &title, &tags, now)?;
+                wrote = true;
+            }
+        }
+        SavedFavorite {
+            favorite: read_saved(tx, favorite.id)?,
+            updated_existing: true,
+            tags_truncated,
+            wrote,
+        }
+    } else {
+        SavedFavorite::added(insert_from_entry(tx, entry, None, protected, draft, now)?)
+    };
+    Ok(saved)
+}
+
+enum EntrySave {
+    Saved(SavedFavorite),
+    CopyMedia {
+        entry: ClipboardEntry,
+        protected: bool,
+    },
+}
+
+fn save_text_or_prepare_media(
+    state: &DbState,
+    session: &SessionHistory,
+    id: i64,
+    created_at: Option<i64>,
+    draft: &FavoriteEntryDraft<'_>,
+    now: i64,
+) -> AppResult<EntrySave> {
+    let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
+    let items = session.0.lock().unwrap();
+    let mut conn = state.conn.lock().unwrap();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (entry, protected) = find_source(&state.repo, &tx, &items, id, created_at, None)?;
+    check_source_version(&entry, draft)?;
+    let result = if is_media(&entry.content_type) {
+        EntrySave::CopyMedia { entry, protected }
+    } else {
+        EntrySave::Saved(write_text_favorite(&tx, &entry, protected, draft, now)?)
+    };
+    tx.commit()?;
+    Ok(result)
+}
+
+fn copy_media(entry: &ClipboardEntry, data_dir: &Path, target: &Path) -> AppResult<String> {
+    let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
+    let sources: Vec<PathBuf> = entry
+        .content
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let path = Path::new(line.trim());
+            if path.exists() {
+                Some(path.to_path_buf())
+            } else if entry.is_external
+                && path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| name == "attachments")
+            {
+                crate::database::resolve_entry_file_path(line, data_dir)
+            } else {
+                None
+            }
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| AppError::Validation("file_missing".into()))?;
+    if sources.is_empty() {
+        return Err(AppError::Validation("file_missing".into()));
+    }
+    store_files(target, &sources)
+}
+
+fn save_copied_media(
+    state: &DbState,
+    session: &SessionHistory,
+    original: &ClipboardEntry,
+    was_protected: bool,
+    draft: &FavoriteEntryDraft<'_>,
+    target: &Path,
+    stored: &str,
+) -> AppResult<SavedFavorite> {
+    let saved = (|| {
+        let items = session.0.lock().unwrap();
+        let conn = state.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        let (entry, protected) = find_source(
+            &state.repo,
+            &tx,
+            &items,
+            original.id,
+            Some(original.created_at),
+            None,
+        )?;
+        if source_fingerprint(&entry) != source_fingerprint(original) {
+            return Err(source_missing());
+        }
+        let favorite = insert_from_entry(
+            &tx,
+            &entry,
+            Some(stored),
+            protected || was_protected,
+            draft,
+            now_ms(),
+        )?;
+        tx.commit()?;
+        Ok(SavedFavorite::added(favorite))
+    })();
+    if saved.is_err() {
+        remove_stored_files(target, stored);
+    }
+    saved
+}
+
 /// 右键 › 添加为常用语 / 常用图 / 常用视频 / 常用文件.
 #[tauri::command]
 pub async fn add_favorite_from_entry(
@@ -204,133 +643,48 @@ pub async fn add_favorite_from_entry(
     state: State<'_, DbState>,
     session: State<'_, SessionHistory>,
     id: i64,
-) -> AppResult<FavoriteView> {
-    let (content, content_type, source_app, preview, is_external, protected) = {
-        // Keep a rich-text attachment alive until its favorite row is visible.
-        let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
-        let (entry, protected) = if id > 0 {
-            let conn = state.conn.lock().unwrap();
-            let entry = state
-                .repo
-                .get_entry_by_id_with_conn(&conn, id)
-                .map_err(AppError::from)?
-                .ok_or_else(|| AppError::Validation("Item not found".to_string()))?;
-            let protected = repo::is_sensitive_source(&conn, id)?
-                || crate::database::has_sensitive_tag(&entry.tags);
-            (entry, protected)
-        } else {
-            let items = session.0.lock().unwrap();
-            let item = items
-                .iter()
-                .find(|item| item.id == id)
-                .ok_or_else(|| AppError::Validation("Item not found".to_string()))?;
-            (item.clone(), crate::database::has_sensitive_tag(&item.tags))
-        };
-        let crate::database::ClipboardEntry {
-            content,
-            content_type,
-            html_content: html,
-            source_app,
-            preview,
-            is_external,
-            ..
-        } = entry;
-
-        if !is_media(&content_type) {
-            let conn = state.conn.lock().unwrap();
-            if let Some(mut existing) =
-                repo::find_text(&conn, &content_type, &content).map_err(AppError::from)?
-            {
-                if protected {
-                    repo::protect(&conn, &mut existing)?;
-                }
-                drop(conn);
-                return Ok(view(&app_handle, existing));
-            }
-            let favorite = repo::insert_with_protection(
-                &conn,
-                &NewFavorite {
-                    content_type: &content_type,
-                    content: &content,
-                    html_content: html.as_deref(),
-                    preview: &preview,
-                    source_app: &source_app,
-                },
-                now_ms(),
-                protected,
-            )
-            .map_err(AppError::from)?;
-            drop(conn);
-            notify(&app_handle);
-            return Ok(view(&app_handle, favorite));
-        }
-        (
-            content,
-            content_type,
-            source_app,
-            preview,
-            is_external,
-            protected,
-        )
+    created_at: Option<i64>,
+    title: Option<String>,
+    tags: Option<Vec<String>>,
+    update_existing: Option<bool>,
+    version: Option<FavoriteEntryVersion>,
+) -> AppResult<AddedFavoriteEntry> {
+    let draft = FavoriteEntryDraft {
+        title: title.as_deref(),
+        tags: tags.as_deref(),
+        update_existing: update_existing.unwrap_or(false),
+        version: version.as_ref(),
     };
+    let (entry, protected) =
+        match save_text_or_prepare_media(&state, &session, id, created_at, &draft, now_ms())? {
+            EntrySave::Saved(saved) => return Ok(added_entry(&app_handle, saved)),
+            EntrySave::CopyMedia { entry, protected } => (entry, protected),
+        };
 
     let data_dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
     let target = data_dir.join(FAVORITES_DIR);
     let copy_target = target.clone();
+    let copy_entry = entry.clone();
     let stored = tauri::async_runtime::spawn_blocking(move || {
-        let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
-        let sources: Vec<PathBuf> = content
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                let path = Path::new(line.trim());
-                if path.exists() {
-                    Some(path.to_path_buf())
-                } else if is_external
-                    && path
-                        .parent()
-                        .and_then(Path::file_name)
-                        .is_some_and(|name| name == "attachments")
-                {
-                    crate::database::resolve_entry_file_path(line, &data_dir)
-                } else {
-                    None
-                }
-            })
-            .collect::<Option<_>>()
-            .ok_or_else(|| AppError::Validation("file_missing".into()))?;
-        if sources.is_empty() {
-            return Err(AppError::Validation("file_missing".to_string()));
-        }
-        store_files(&copy_target, &sources)
+        copy_media(&copy_entry, &data_dir, &copy_target)
     })
     .await
     .map_err(|error| AppError::Internal(error.to_string()))??;
+    let saved = save_copied_media(
+        &state, &session, &entry, protected, &draft, &target, &stored,
+    )?;
+    Ok(added_entry(&app_handle, saved))
+}
 
-    let favorite = {
-        let conn = state.conn.lock().unwrap();
-        repo::insert_with_protection(
-            &conn,
-            &NewFavorite {
-                content_type: &content_type,
-                content: &stored,
-                html_content: None,
-                preview: &preview,
-                source_app: &source_app,
-            },
-            now_ms(),
-            protected,
-        )
-    };
-    let favorite = match favorite {
-        Ok(favorite) => favorite,
-        Err(error) => {
-            remove_stored_files(&target, &stored);
-            return Err(AppError::from(error));
-        }
-    };
-    notify(&app_handle);
-    Ok(view(&app_handle, favorite))
+fn added_entry(app: &AppHandle, saved: SavedFavorite) -> AddedFavoriteEntry {
+    if saved.wrote {
+        notify(app);
+    }
+    AddedFavoriteEntry {
+        view: view(app, saved.favorite),
+        updated_existing: saved.updated_existing,
+        tags_truncated: saved.tags_truncated,
+    }
 }
 
 fn text_preview(content_type: &str, text: &str) -> String {
@@ -521,6 +875,9 @@ pub async fn paste_favorite(
     )
     .await
 }
+
+#[cfg(test)]
+mod history_favorite_tests;
 
 #[cfg(test)]
 mod meta_tests {

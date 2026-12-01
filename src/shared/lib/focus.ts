@@ -11,8 +11,19 @@ export async function acquireBlurGuard(owner: string): Promise<void> {
   await invoke("acquire_blur_guard", { owner });
 }
 
-export async function releaseBlurGuard(owner: string): Promise<void> {
-  await invoke("release_blur_guard", { owner });
+export async function releaseBlurGuard(owner: string, recheckBlur?: boolean): Promise<void> {
+  await invoke("release_blur_guard", { owner, recheckBlur });
+}
+
+export async function releaseBlurGuardWithRetry(owner: string, recheckBlur?: boolean): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await releaseBlurGuard(owner, recheckBlur);
+      return;
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
+  }
 }
 
 export async function activateForInput(): Promise<void> {

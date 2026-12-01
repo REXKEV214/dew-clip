@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, KeyboardEvent, Ref, WheelEvent } from "react";
+import type { Ref, WheelEvent } from "react";
 import { Reorder, useDragControls } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -14,15 +14,9 @@ import { HighlightedParts } from "../clipboard/HighlightedParts";
 import type { UnsavedChangesHandle } from "../app/useWindowClose";
 import { fileName, findMatchedFilePath, hasMatch, matchedExcerpt, splitMatches } from "../clipboard/searchHighlight";
 import { FAVORITE_TABS, inTab, matchesVisible, mergeOrder, type FavoriteTab } from "./favoriteList";
-import {
-  appendTag,
-  collectSortedTags,
-  MAX_CARD_VISIBLE_TAGS,
-  MAX_TAGS_PER_ITEM,
-  MAX_TITLE_LENGTH,
-  normalizeTitle,
-  splitTagDraft,
-} from "./favoriteTags";
+import { collectSortedTags, MAX_CARD_VISIBLE_TAGS, normalizeTitle } from "./favoriteTags";
+import { composing, FavoriteFields, useFavoriteFields } from "./FavoriteFields";
+import { FavoriteEditorPreview, moreFiles } from "./FavoriteEditorPreview";
 
 interface FavoritesPanelProps {
   t: Translate;
@@ -47,14 +41,6 @@ interface EditorValue {
   tags: string[];
   text: string;
 }
-
-/** Pinyin being picked: Return and commas belong to the input method. */
-const composing = (event: KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229;
-
-const moreFiles = (t: Translate, item: FavoriteItem) =>
-  item.content_type === "file" && item.paths.length > 1
-    ? t("more_files").replace("{count}", String(item.paths.length - 1))
-    : null;
 
 const FavoriteMedia = ({ item, t, hasTitle, query }: {
   item: FavoriteItem; t: Translate; hasTitle: boolean; query: string;
@@ -90,46 +76,6 @@ const FavoriteMedia = ({ item, t, hasTitle, query }: {
   );
 };
 
-/** The media being edited, small, above the title. */
-const FavoriteEditorPreview = ({ item, t }: { item: FavoriteItem; t: Translate }) => {
-  const path = item.paths[0] ?? "";
-  const image = useImageThumbnail(item.content_type === "image" ? path : null, true, item.created_at);
-  const video = useVideoThumbnail(item.content_type === "video" ? path : null, item.created_at);
-  const hint = <span className="favorite-editor-media-hint">{t("favorites_edit_media_hint")}</span>;
-  if (item.content_type === "image") {
-    return (
-      <div className="favorite-editor-media">
-        {image ? (
-          <img className="favorite-editor-thumb" src={image} alt="" draggable={false} />
-        ) : (
-          <span className="favorite-editor-thumb" />
-        )}
-        {hint}
-      </div>
-    );
-  }
-  const more = moreFiles(t, item);
-  return (
-    <div className="favorite-editor-media">
-      {item.content_type === "video" ? (
-        <span className="favorite-thumb is-video">
-          {video && <img src={video} alt="" draggable={false} />}
-          <Play size={12} />
-        </span>
-      ) : (
-        <FileText size={18} className="favorite-file-icon" />
-      )}
-      <span className="favorite-editor-media-meta">
-        <span className="favorite-editor-media-name" title={fileName(path)}>
-          {fileName(path)}
-          {more && ` ${more}`}
-        </span>
-        {hint}
-      </span>
-    </div>
-  );
-};
-
 /** Add or edit a favorite in place: title, tags and, for text, the text. */
 const FavoriteEditor = ({
   ref,
@@ -160,9 +106,8 @@ const FavoriteEditor = ({
   onSave: (value: EditorValue) => void;
   onCancel: () => void;
 }) => {
-  const [title, setTitle] = useState(initialTitle);
-  const [tags, setTags] = useState(initialTags);
-  const [tagDraft, setTagDraft] = useState("");
+  const fields = useFavoriteFields(initialTitle, initialTags, existingTags, t, pushToast);
+  const { title, tags, tagDraft, tagInputRef, atLimit, commitDraft } = fields;
   const [text, setText] = useState(initialText);
   const initial = useRef({ title: normalizeTitle(initialTitle), tags: initialTags, text: initialText }).current;
   useImperativeHandle(ref, () => ({
@@ -173,38 +118,7 @@ const FavoriteEditor = ({
       tags.length !== initial.tags.length ||
       tags.some((tag, index) => tag !== initial.tags[index]),
   }));
-  const tagInputRef = useRef<HTMLInputElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
-  const atLimit = tags.length >= MAX_TAGS_PER_ITEM;
-
-  const suggestions = useMemo(() => {
-    const chosen = new Set(tags.map((tag) => tag.toLowerCase()));
-    return existingTags.filter((tag) => !chosen.has(tag.toLowerCase()));
-  }, [existingTags, tags]);
-
-  /** Adds each tag in turn; null when the limit stopped one. */
-  const addTags = (current: string[], values: string[]): string[] | null => {
-    let next = current;
-    for (const value of values) {
-      const result = appendTag(next, value, existingTags);
-      if (result.status === "limit") {
-        pushToast(t("favorites_tag_limit"), 2000);
-        setTags(next);
-        return null;
-      }
-      next = result.next;
-    }
-    setTags(next);
-    return next;
-  };
-
-  /** The tag still in the input counts too: saving never drops it. */
-  const commitDraft = (): string[] | null => {
-    if (!tagDraft.trim()) return tags;
-    const next = addTags(tags, [tagDraft]);
-    if (next) setTagDraft("");
-    return next;
-  };
 
   const canSave = !saving && (mode === "media" || text.trim().length > 0);
 
@@ -217,42 +131,6 @@ const FavoriteEditor = ({
 
   const focusAfterTags = () => {
     if (mode === "text") textAreaRef.current?.focus();
-  };
-
-  const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (composing(event) || event.key !== "Enter" || event.metaKey || event.ctrlKey) return;
-    event.preventDefault();
-    if (atLimit) focusAfterTags();
-    else tagInputRef.current?.focus();
-  };
-
-  const handleTagKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (composing(event) || event.metaKey || event.ctrlKey) return;
-    if (event.key === "Enter" || event.key === "," || event.key === "，") {
-      event.preventDefault();
-      if (tagDraft.trim()) commitDraft();
-      else if (event.key === "Enter") focusAfterTags();
-      return;
-    }
-    if (event.key === "Backspace" && tagDraft === "" && tags.length > 0) {
-      event.preventDefault();
-      setTags(tags.slice(0, -1));
-    }
-  };
-
-  // A comma typed through an input method, or pasted, also ends a tag.
-  const handleTagChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const value = event.target.value;
-    if ((event.nativeEvent as InputEvent).isComposing) {
-      setTagDraft(value);
-      return;
-    }
-    const { complete, rest } = splitTagDraft(value);
-    if (complete.length === 0) {
-      setTagDraft(value);
-      return;
-    }
-    if (addTags(tags, complete)) setTagDraft(rest);
   };
 
   return (
@@ -269,67 +147,17 @@ const FavoriteEditor = ({
     >
       {mode === "media" && item && <FavoriteEditorPreview item={item} t={t} />}
 
-      <input
-        type="text"
-        autoFocus={initialFocus === "title"}
-        className="glass-field favorite-title-input"
-        placeholder={t("favorites_title_placeholder")}
-        aria-label={t("favorites_title_label")}
-        maxLength={MAX_TITLE_LENGTH}
-        value={title}
+      <FavoriteFields
+        fields={fields}
+        t={t}
         disabled={saving}
-        onChange={(event) => setTitle(event.target.value)}
-        onKeyDown={handleTitleKeyDown}
+        autoFocus={initialFocus === "title"}
+        onTitleEnter={() => {
+          if (atLimit) focusAfterTags();
+          else tagInputRef.current?.focus();
+        }}
+        onEmptyTagEnter={focusAfterTags}
       />
-
-      <div className="favorite-tag-box" onClick={() => tagInputRef.current?.focus()}>
-        {tags.map((tag) => (
-          <span key={tag} className="favorite-tag-chip" title={tag}>
-            <span className="favorite-tag-chip-text">{tag}</span>
-            <button
-              type="button"
-              className="favorite-tag-chip-remove"
-              aria-label={t("favorites_tag_remove").replace("{tag}", tag)}
-              disabled={saving}
-              onClick={(event) => {
-                event.stopPropagation();
-                setTags((current) => current.filter((value) => value !== tag));
-              }}
-            >
-              <X size={10} />
-            </button>
-          </span>
-        ))}
-        <input
-          ref={tagInputRef}
-          type="text"
-          className="favorite-tag-input"
-          placeholder={tags.length === 0 ? t("favorites_tags_placeholder") : t("favorites_tags_placeholder_more")}
-          aria-label={t("favorites_tags_label")}
-          value={tagDraft}
-          disabled={saving || atLimit}
-          onChange={handleTagChange}
-          onKeyDown={handleTagKeyDown}
-        />
-      </div>
-
-      {suggestions.length > 0 && (
-        <div className="favorite-tag-suggestions" role="group" aria-label={t("favorites_tags_existing")}>
-          {suggestions.map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              className="favorite-tag-suggestion"
-              title={tag}
-              aria-label={t("favorites_tag_add").replace("{tag}", tag)}
-              disabled={saving || atLimit}
-              onClick={() => addTags(tags, [tag])}
-            >
-              + {tag}
-            </button>
-          ))}
-        </div>
-      )}
 
       {mode === "text" && (
         <textarea

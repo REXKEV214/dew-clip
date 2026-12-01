@@ -252,26 +252,8 @@ pub fn setup_clipboard_panel(window: &tauri::WebviewWindow) -> Result<(), String
     let app_handle = window.app_handle().clone();
     handler.window_did_resign_key(move |_| {
         remember_frontmost_external_app();
-        if should_keep_clipboard_panel_visible() || !is_clipboard_panel_visible() {
-            return;
-        }
-
-        // AppKit can deliver a stale resign event during show_and_make_key. Check
-        // one run-loop later: a newer show changes the generation, while a real
-        // outside click leaves this panel visible but no longer key.
         let generation = overlay_show_generation().load(AtomicOrdering::SeqCst);
-        let handle = app_handle.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(16)).await;
-            if !is_current_presentation(generation)
-                || !is_clipboard_panel_visible()
-                || should_keep_clipboard_panel_visible()
-            {
-                return;
-            }
-
-            let _ = crate::app::window_manager::hide_window_on_resign(handle, generation);
-        });
+        schedule_clipboard_panel_blur_check(&app_handle, generation);
     });
     panel.set_event_handler(Some(handler.as_ref()));
 
@@ -303,6 +285,34 @@ pub fn is_clipboard_panel_available(app: &AppHandle) -> bool {
 fn should_keep_clipboard_panel_visible() -> bool {
     crate::global_state::is_blur_ignored()
         || crate::global_state::WINDOW_PINNED.load(AtomicOrdering::Relaxed)
+}
+
+fn schedule_clipboard_panel_blur_check(app: &AppHandle, generation: u64) {
+    if should_keep_clipboard_panel_visible() || !is_clipboard_panel_visible() {
+        return;
+    }
+
+    // AppKit can deliver a stale resign event during show_and_make_key. Wait
+    // one run-loop before checking the presentation and actual key status.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        if is_current_presentation(generation)
+            && is_clipboard_panel_visible()
+            && !should_keep_clipboard_panel_visible()
+        {
+            let _ = crate::app::window_manager::hide_window_on_resign(handle, generation);
+        }
+    });
+}
+
+pub fn release_blur_guard_and_recheck(app: &AppHandle, owner: &str) -> usize {
+    let generation = overlay_show_generation().load(AtomicOrdering::SeqCst);
+    let remaining = crate::global_state::release_blur_guard(owner);
+    if remaining == 0 {
+        schedule_clipboard_panel_blur_check(app, generation);
+    }
+    remaining
 }
 
 /// Bumps on every show/hide so deferred reinforce work can cancel itself.

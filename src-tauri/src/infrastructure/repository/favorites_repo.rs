@@ -66,6 +66,14 @@ fn crypto_error(error: String) -> rusqlite::Error {
 }
 
 fn from_row(row: &Row<'_>) -> Result<Favorite> {
+    decode_row(row, encryption::decrypt_stored_value, false)
+}
+
+fn decode_row(
+    row: &Row<'_>,
+    decrypt: impl Fn(&str) -> std::result::Result<String, String>,
+    strict_tags: bool,
+) -> Result<Favorite> {
     let mut favorite = Favorite {
         id: row.get(0)?,
         content_type: row.get(1)?,
@@ -81,15 +89,20 @@ fn from_row(row: &Row<'_>) -> Result<Favorite> {
     };
     let mut tags: String = row.get(10)?;
     if favorite.is_encrypted {
-        let decode = |value: &str| encryption::decrypt_stored_value(value).map_err(crypto_error);
+        let decode = |value: &str| decrypt(value).map_err(crypto_error);
         favorite.content = decode(&favorite.content)?;
         favorite.preview = decode(&favorite.preview)?;
         favorite.html_content = favorite.html_content.as_deref().map(decode).transpose()?;
         favorite.title = decode(&favorite.title)?;
         tags = decode(&tags)?;
     }
-    // Unreadable tags are dropped rather than hiding the favorite.
-    favorite.tags = serde_json::from_str(&tags).unwrap_or_default();
+    let tags = serde_json::from_str(&tags);
+    favorite.tags = if strict_tags {
+        tags.map_err(|error| crypto_error(error.to_string()))?
+    } else {
+        // Unreadable tags are dropped rather than hiding the favorite.
+        tags.unwrap_or_default()
+    };
     Ok(favorite)
 }
 
@@ -137,12 +150,32 @@ pub fn set_meta(conn: &Connection, favorite: &Favorite, title: &str, tags: &[Str
 
 /// Text already kept: adding it again keeps the one entry.
 pub fn find_text(conn: &Connection, content_type: &str, content: &str) -> Result<Option<Favorite>> {
+    find_text_with_decoder(conn, content_type, content, from_row)
+}
+
+pub(crate) fn find_text_read_only(
+    conn: &Connection,
+    content_type: &str,
+    content: &str,
+    decryption: &encryption::ReadOnlyDecryption,
+) -> Result<Option<Favorite>> {
+    find_text_with_decoder(conn, content_type, content, |row| {
+        decode_row(row, |value| decryption.decrypt(value), true)
+    })
+}
+
+fn find_text_with_decoder(
+    conn: &Connection,
+    content_type: &str,
+    content: &str,
+    decode: impl FnMut(&Row<'_>) -> Result<Favorite>,
+) -> Result<Option<Favorite>> {
     let sql = format!(
         "SELECT {COLUMNS} FROM {FROM} WHERE f.content_type = ?1
         AND (f.content = ?2 OR f.is_encrypted = 1) ORDER BY f.is_encrypted DESC, f.id"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![content_type, content], from_row)?;
+    let rows = stmt.query_map(params![content_type, content], decode)?;
     for favorite in rows {
         let favorite = favorite?;
         if favorite.content == content {
@@ -150,6 +183,56 @@ pub fn find_text(conn: &Connection, content_type: &str, content: &str) -> Result
         }
     }
     Ok(None)
+}
+
+pub(crate) fn tags_in_use(
+    conn: &Connection,
+    decryption: &encryption::ReadOnlyDecryption,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT m.tags, f.is_encrypted FROM {FROM} WHERE m.favorite_id IS NOT NULL
+         ORDER BY f.sort_order, f.id"
+    ))?;
+    let mut counts = std::collections::HashMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let mut tags: String = row.get(0)?;
+        if row.get::<_, bool>(1)? {
+            tags = decryption.decrypt(&tags).map_err(crypto_error)?;
+        }
+        for tag in serde_json::from_str::<Vec<String>>(&tags)
+            .map_err(|error| crypto_error(error.to_string()))?
+        {
+            let tag = clip(&tag, MAX_TAG_CHARS);
+            if !tag.is_empty() {
+                let first_seen = counts.len();
+                counts.entry(tag).or_insert((0usize, first_seen)).0 += 1;
+            }
+        }
+    }
+    let mut tags: Vec<_> = counts.into_iter().collect();
+    tags.sort_by(|(a, (a_count, a_first)), (b, (b_count, b_first))| {
+        b_count
+            .cmp(a_count)
+            .then_with(|| compare_tags(a, b))
+            .then_with(|| a_first.cmp(b_first))
+    });
+    Ok(tags.into_iter().map(|(tag, _)| tag).collect())
+}
+
+#[cfg(target_os = "macos")]
+fn compare_tags(a: &str, b: &str) -> std::cmp::Ordering {
+    use objc2_foundation::{NSComparisonResult, NSString};
+    match NSString::from_str(a).localizedCompare(&NSString::from_str(b)) {
+        NSComparisonResult::Ascending => std::cmp::Ordering::Less,
+        NSComparisonResult::Descending => std::cmp::Ordering::Greater,
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn compare_tags(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase().cmp(&b.to_lowercase())
 }
 
 /// New favorites go to the end of the list.
@@ -349,6 +432,26 @@ mod tests {
             html_content: None,
             preview: content,
             source_app: "",
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tag_sort_keeps_first_appearance_when_count_and_collation_are_equal() {
+        let precomposed = "é";
+        let decomposed = "e\u{0301}";
+        assert_eq!(
+            compare_tags(precomposed, decomposed),
+            std::cmp::Ordering::Equal
+        );
+        for ordered in [[precomposed, decomposed], [decomposed, precomposed]] {
+            let conn = db();
+            let first = insert(&conn, &text("first"), 1).unwrap();
+            let second = insert(&conn, &text("second"), 2).unwrap();
+            set_meta(&conn, &first, "", &[ordered[0].into()], 1).unwrap();
+            set_meta(&conn, &second, "", &[ordered[1].into()], 2).unwrap();
+            let decryption = encryption::ReadOnlyDecryption::default();
+            assert_eq!(tags_in_use(&conn, &decryption).unwrap(), ordered);
         }
     }
 
