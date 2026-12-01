@@ -243,7 +243,7 @@ fn hash_image_file(path: &std::path::Path) -> Option<i64> {
 }
 
 pub fn init_db(path: &str) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
 
     // Performance and space pragmas
     conn.execute_batch(
@@ -262,7 +262,13 @@ pub fn init_db(path: &str) -> Result<Connection> {
     crate::infrastructure::repository::migrations::run_migrations(&conn)?;
 
     // Initialize default settings
-    seed_defaults(&conn)?;
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        [LEGACY_AUTOSTART_PENDING_KEY],
+    )?;
+    seed_defaults(&tx)?;
+    tx.commit()?;
 
     Ok(conn)
 }
@@ -344,9 +350,18 @@ pub fn resolve_entry_file_path(
 
 // delete_entry_db, delete_entry, enforce_storage_limit, clear_history removed (migrated to repository)
 
-/// Set on a fresh database; startup turns on launch at login once, then
-/// removes it (app/setup.rs). Existing installs keep their login item as is.
-pub const AUTOSTART_PENDING_KEY: &str = "app.autostart_pending";
+/// Queues the one-time launch-at-login default for a fresh database.
+pub const AUTOSTART_FIRST_RUN_KEY: &str = "app.autostart_first_run_pending";
+pub(crate) const LEGACY_AUTOSTART_PENDING_KEY: &str = "app.autostart_pending";
+/// Retains the user's choice while login item cleanup is pending.
+pub const AUTOSTART_OFF_PENDING_KEY: &str = "app.autostart_off_pending";
+
+pub fn is_internal_autostart_setting(key: &str) -> bool {
+    matches!(
+        key,
+        AUTOSTART_FIRST_RUN_KEY | AUTOSTART_OFF_PENDING_KEY | LEGACY_AUTOSTART_PENDING_KEY
+    )
+}
 
 /// Defaults for every DewClip setting. `INSERT OR IGNORE`: saved values win.
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -378,18 +393,6 @@ pub(crate) fn remote_image_max_bytes(value: &str) -> u64 {
 }
 
 pub fn seed_defaults(conn: &Connection) -> Result<()> {
-    // Only a new (or reset) database lacks the hotkey.
-    let fresh: bool = conn.query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM settings WHERE key = 'app.hotkey')",
-        [],
-        |r| r.get(0),
-    )?;
-    if fresh {
-        conn.execute(
-            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, 'true')",
-            [AUTOSTART_PENDING_KEY],
-        )?;
-    }
     for (key, value) in DEFAULT_SETTINGS {
         conn.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",

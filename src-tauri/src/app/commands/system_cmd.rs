@@ -1,5 +1,7 @@
 use crate::app_state::AppDataDir;
+use crate::database::DbState;
 use crate::error::{AppError, AppResult};
+use crate::infrastructure::macos_api::login_item::{self, LoginIdentity};
 use serde_json;
 use tauri::{AppHandle, Manager, State};
 
@@ -132,25 +134,29 @@ pub fn open_folder(path: String) -> AppResult<()> {
 
 
 #[tauri::command]
-pub fn toggle_autostart(enabled: bool) -> AppResult<()> {
-    use crate::infrastructure::macos_api::login_item;
-    let result = apply_autostart(enabled);
-    if enabled && result.is_err() && login_item::available() && login_item::requires_approval() {
-        // Switched off in System Settings, where only the user can switch
-        // it back on: take them there instead of failing silently.
+pub(crate) fn toggle_autostart(
+    app: AppHandle,
+    state: State<'_, DbState>,
+    identity: State<'_, LoginIdentity>,
+    enabled: bool,
+) -> AppResult<()> {
+    let home = app.path().home_dir()?;
+    let result =
+        login_item::set_launch_at_login(&mut state.conn.lock().unwrap(), &home, *identity, enabled);
+    if matches!(&result, Err(AppError::Internal(error)) if error == login_item::APPROVAL_REQUIRED) {
         login_item::open_settings();
     }
     result
 }
 
-/// `toggle_autostart` without sending the user anywhere; for the app's own use.
-pub(crate) fn apply_autostart(enabled: bool) -> AppResult<()> {
-    crate::infrastructure::macos_api::login_item::set_launch_at_login(enabled).map_err(AppError::Internal)
-}
-
 #[tauri::command]
-pub fn is_autostart_enabled() -> AppResult<bool> {
-    Ok(crate::infrastructure::macos_api::login_item::launch_at_login())
+pub(crate) fn is_autostart_enabled(
+    app: AppHandle,
+    state: State<'_, DbState>,
+    identity: State<'_, LoginIdentity>,
+) -> AppResult<bool> {
+    let home = app.path().home_dir()?;
+    login_item::launch_at_login(&state.conn.lock().unwrap(), &home, *identity)
 }
 
 #[tauri::command]

@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Launch at login, registered with SMAppService (see
-     src/infrastructure/macos_api/login_item.rs). Shipped inside the bundle so
-     macOS lists it under DewClip in Login Items.
-     Paths are relative to the .app bundle. -->
+<!-- Bundled solely to unregister SMAppService login items from DewClip 1.2.0
+     and earlier. Without a Team ID, macOS binds this agent to the binary's
+     cdhash. DewClip uses a user LaunchAgent so login launches survive updates. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>

@@ -23,6 +23,9 @@ pub fn save_setting(
     if updater::is_internal_setting(&key) {
         return Err(AppError::Validation("update_failed".into()));
     }
+    if crate::database::is_internal_autostart_setting(&key) {
+        return Err(AppError::Validation("This setting is managed by DewClip".into()));
+    }
     if key == updater::ENABLED_KEY {
         return updater::set_enabled(&app_handle, value == "true");
     }
@@ -173,7 +176,9 @@ pub fn get_settings(
     state: State<'_, DbState>,
 ) -> AppResult<std::collections::HashMap<String, String>> {
     let mut settings = state.settings_repo.get_all()?;
-    settings.retain(|key, _| !updater::is_internal_setting(key));
+    settings.retain(|key, _| {
+        !updater::is_internal_setting(key) && !crate::database::is_internal_autostart_setting(key)
+    });
     Ok(settings)
 }
 
