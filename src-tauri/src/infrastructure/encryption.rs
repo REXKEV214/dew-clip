@@ -20,18 +20,20 @@ pub const LEGACY_PLAIN_PREFIX: &str = "plain:";
 /// Legacy per-value Windows DPAPI format used before the shared AES key format.
 pub const LEGACY_DPAPI_PREFIX: &str = "dpapi:";
 
-#[cfg(all(target_os = "macos", not(debug_assertions)))]
+#[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
 const KEYCHAIN_SERVICE: &str = "io.github.rexkev214.dewclip.clipboard";
-#[cfg(all(target_os = "macos", not(debug_assertions)))]
+#[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
 const KEYCHAIN_ACCOUNT: &str = "master-key-v1";
 /// Dev / non-OS-keystore fallback (0600 file under app data dir).
 #[cfg(any(
+    test,
     not(any(target_os = "macos", target_os = "windows")),
     all(target_os = "macos", debug_assertions)
 ))]
 const FALLBACK_KEY_FILE: &str = "master.key";
 const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
+const INVALID_STORED_VALUE: &str = "stored value cannot be decrypted; original data preserved";
 
 // Option so a failed load (e.g. user denied Keychain access) is cached and we
 // never re-prompt within the same session.
@@ -108,17 +110,21 @@ fn data_dir() -> Option<PathBuf> {
 }
 
 fn load_or_create_master_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], String> {
-    // Debug macOS: never touch Keychain. Dev binaries re-sign every rebuild, so
-    // Keychain prompts loop / deadlock the main thread during Tauri setup.
-    #[cfg(all(target_os = "macos", debug_assertions))]
+    // 测试始终使用独立文件。macOS 调试构建也使用文件，避免重签名后反复请求钥匙串。
+    #[cfg(any(
+        test,
+        not(any(target_os = "macos", target_os = "windows")),
+        all(target_os = "macos", debug_assertions)
+    ))]
     {
+        #[cfg(all(target_os = "macos", debug_assertions, not(test)))]
         eprintln!(
             ">>> [ENCRYPTION] debug build: using local master.key (Keychain disabled)"
         );
-        return load_or_create_file_key(FALLBACK_KEY_FILE, create_in_portable);
+        load_or_create_file_key(create_in_portable)
     }
 
-    #[cfg(all(target_os = "macos", not(debug_assertions)))]
+    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
     {
         match load_key_from_keychain() {
             Ok(key) => return Ok(key),
@@ -145,12 +151,6 @@ fn load_or_create_master_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], 
             }
             Err(KeychainLoadError::Other(msg)) => return Err(msg),
         }
-    }
-
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        load_or_create_file_key(FALLBACK_KEY_FILE, create_in_portable)
     }
 }
 
@@ -181,19 +181,36 @@ fn ensure_no_orphaned_ciphertext() -> Result<(), String> {
 }
 
 #[cfg(any(
+    test,
     not(any(target_os = "macos", target_os = "windows")),
     all(target_os = "macos", debug_assertions)
 ))]
-fn load_or_create_file_key(filename: &str, create_in_portable: bool) -> Result<[u8; KEY_LEN], String> {
+fn key_path() -> Result<PathBuf, String> {
     let dir = data_dir().ok_or_else(|| "encryption data dir not set".to_string())?;
-    let path = dir.join(filename);
-    if path.exists() {
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        if bytes.len() != KEY_LEN {
-            return Err("invalid fallback key length".into());
-        }
-        let mut key = [0u8; KEY_LEN];
-        key.copy_from_slice(&bytes);
+    Ok(dir.join(FALLBACK_KEY_FILE))
+}
+
+#[cfg(any(
+    test,
+    not(any(target_os = "macos", target_os = "windows")),
+    all(target_os = "macos", debug_assertions)
+))]
+fn read_file_key(path: &Path) -> Result<Option<[u8; KEY_LEN]>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => bytes.try_into().map(Some).map_err(|_| "invalid fallback key length".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(any(
+    test,
+    not(any(target_os = "macos", target_os = "windows")),
+    all(target_os = "macos", debug_assertions)
+))]
+fn load_or_create_file_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], String> {
+    let path = key_path()?;
+    if let Some(key) = read_file_key(&path)? {
         return Ok(key);
     }
     if cfg!(feature = "portable") && !create_in_portable {
@@ -219,13 +236,13 @@ fn generate_key() -> [u8; KEY_LEN] {
     key
 }
 
-#[cfg(all(target_os = "macos", not(debug_assertions)))]
+#[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
 enum KeychainLoadError {
     NotFound,
     Other(String),
 }
 
-#[cfg(all(target_os = "macos", not(debug_assertions)))]
+#[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
 fn load_key_from_keychain() -> Result<[u8; KEY_LEN], KeychainLoadError> {
     use security_framework::passwords::get_generic_password;
 
@@ -249,7 +266,7 @@ fn load_key_from_keychain() -> Result<[u8; KEY_LEN], KeychainLoadError> {
     Ok(key)
 }
 
-#[cfg(all(target_os = "macos", not(debug_assertions)))]
+#[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
 fn store_key_in_keychain(key: &[u8; KEY_LEN]) -> Result<(), String> {
     use security_framework::passwords::set_generic_password;
     set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, key)
@@ -316,12 +333,45 @@ pub fn encrypt_translation_key(value: &str) -> Result<String, String> {
 }
 
 pub fn decrypt_value(cipher: &str) -> Option<String> {
-    decrypt_value_inner(cipher)
+    decrypt_value_inner(cipher, || {
+        get_master_key().copied().ok_or_else(|| INVALID_STORED_VALUE.into())
+    }).ok()
 }
 
 /// Decode one storage envelope. Modern plaintext is never recursively unwrapped.
 pub fn decrypt_stored_value(value: &str) -> Result<String, String> {
-    decrypt_value(value).ok_or_else(|| "stored value cannot be decrypted; original data preserved".into())
+    decrypt_value(value).ok_or_else(|| INVALID_STORED_VALUE.into())
+}
+
+/// 预检不创建密钥，也不把加载失败写入常规密钥缓存。
+#[derive(Default)]
+pub(crate) struct ReadOnlyDecryption(OnceLock<Result<[u8; KEY_LEN], String>>);
+
+impl ReadOnlyDecryption {
+    pub(crate) fn decrypt(&self, value: &str) -> Result<String, String> {
+        decrypt_value_inner(value, || match MASTER_KEY.get() {
+            Some(key) => (*key).ok_or_else(|| "master key unavailable this session".into()),
+            None => self.0.get_or_init(load_existing_master_key).clone(),
+        })
+    }
+}
+
+fn load_existing_master_key() -> Result<[u8; KEY_LEN], String> {
+    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
+    {
+        load_key_from_keychain().map_err(|error| match error {
+            KeychainLoadError::NotFound => "existing master key not found".into(),
+            KeychainLoadError::Other(message) => message,
+        })
+    }
+    #[cfg(any(
+        test,
+        not(any(target_os = "macos", target_os = "windows")),
+        all(target_os = "macos", debug_assertions)
+    ))]
+    {
+        read_file_key(&key_path()?)?.ok_or_else(|| "existing master key not found".into())
+    }
 }
 
 pub(crate) fn encode_plain_for_storage(value: &str) -> String {
@@ -343,44 +393,32 @@ pub fn encrypt_for_storage(value: &str) -> Result<String, String> {
     { encrypt_value(value).ok_or_else(|| "encryption unavailable; value was not saved".into()) }
 }
 
-fn decrypt_value_inner(cipher: &str) -> Option<String> {
+fn decrypt_value_inner(
+    cipher: &str,
+    key: impl Fn() -> Result<[u8; KEY_LEN], String>,
+) -> Result<String, String> {
     if let Some(payload) = cipher.strip_prefix(LEGACY_PLAIN_PREFIX) {
-        return Some(payload.to_string());
+        return Ok(payload.to_string());
     }
 
-    if let Some(payload) = cipher.strip_prefix(LEGACY_DPAPI_PREFIX) {
-        {
-            let _ = payload;
-            return None;
-        }
+    if cipher.starts_with(LEGACY_DPAPI_PREFIX) {
+        return Err(INVALID_STORED_VALUE.into());
     }
 
-    if !cipher.starts_with(ENCRYPT_PREFIX) {
+    let Some(payload) = cipher.strip_prefix(ENCRYPT_PREFIX) else {
         // Unprefixed plaintext (or unknown format)
-        return Some(cipher.to_string());
-    }
-
-    let plain = decrypt_modern_value_once(cipher)?;
-    // Recover old Windows builds that wrapped a DPAPI envelope in AES.
-    // Only unwrap an authenticated, locally decryptable DPAPI payload.
-    if plain.starts_with(LEGACY_DPAPI_PREFIX) {
-        if let Some(legacy) = decrypt_value_inner(&plain) { return Some(legacy); }
-    }
-    Some(plain)
-}
-
-fn decrypt_modern_value_once(cipher: &str) -> Option<String> {
-    let payload = cipher.strip_prefix(ENCRYPT_PREFIX)?;
+        return Ok(cipher.to_string());
+    };
     let packed = base64::engine::general_purpose::STANDARD
         .decode(payload.as_bytes())
-        .ok()?;
-    if packed.len() <= NONCE_LEN {
-        return None;
+        .map_err(|_| INVALID_STORED_VALUE.to_string())?;
+    if packed.len() < NONCE_LEN + AES_256_GCM.tag_len() {
+        return Err(INVALID_STORED_VALUE.into());
     }
-    let key = get_master_key()?;
     let (nonce_bytes, ciphertext) = packed.split_at(NONCE_LEN);
-    let plain = aes_gcm_open(key, nonce_bytes, &[], ciphertext)?;
-    String::from_utf8(plain).ok()
+    let plain = aes_gcm_open(&key()?, nonce_bytes, &[], ciphertext)
+        .ok_or_else(|| INVALID_STORED_VALUE.to_string())?;
+    String::from_utf8(plain).map_err(|_| INVALID_STORED_VALUE.into())
 }
 
 /// Upgrade legacy values atomically, keeping a backup only if rows change.
@@ -649,5 +687,113 @@ mod tests {
             .query_row("SELECT content FROM clipboard_history WHERE id = 1", [], |row| row.get(0))
             .unwrap();
         assert_eq!(content, "replacement");
+    }
+
+    #[cfg(not(feature = "portable"))]
+    fn isolated_key_test(name: &str) -> bool {
+        const CHILD: &str = "DEWCLIP_TEST_KEY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // 另起进程来隔离其他测试已经加载的全局密钥。
+            let module = module_path!().strip_prefix("dewclip::").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{module}::{name}")])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return false;
+        }
+        true
+    }
+
+    #[cfg(not(feature = "portable"))]
+    #[test]
+    fn corrupt_ciphertexts_are_rejected_before_loading_a_key() {
+        if !isolated_key_test("corrupt_ciphertexts_are_rejected_before_loading_a_key") {
+            return;
+        }
+
+        let path = key_path().unwrap();
+        let truncated = base64::engine::general_purpose::STANDARD
+            .encode(vec![0; NONCE_LEN + AES_256_GCM.tag_len() - 1]);
+        let readonly = ReadOnlyDecryption::default();
+        for value in ["enc1:!".to_string(), format!("enc1:{truncated}")] {
+            assert_eq!(decrypt_value(&value), None);
+            assert_eq!(readonly.decrypt(&value).unwrap_err(), INVALID_STORED_VALUE);
+        }
+        assert!(MASTER_KEY.get().is_none());
+        assert!(readonly.0.get().is_none());
+        assert!(!path.exists());
+    }
+
+    #[cfg(not(feature = "portable"))]
+    #[test]
+    fn read_only_decryption_respects_a_cached_master_key_failure() {
+        if !isolated_key_test("read_only_decryption_respects_a_cached_master_key_failure") {
+            return;
+        }
+        let path = key_path().unwrap();
+        let dir = path.parent().unwrap();
+        std::fs::create_dir(dir).unwrap();
+        let key = generate_key();
+        let ciphertext = seal_value(&key, "").unwrap();
+        std::fs::write(&path, key).unwrap();
+        let readonly = ReadOnlyDecryption::default();
+        assert_eq!(readonly.decrypt(&ciphertext).unwrap(), "");
+
+        std::fs::write(&path, b"invalid key").unwrap();
+        assert!(get_master_key().is_none());
+        assert_eq!(MASTER_KEY.get(), Some(&None));
+        std::fs::write(&path, key).unwrap();
+        let fresh = ReadOnlyDecryption::default();
+        for reader in [&readonly, &fresh] {
+            assert_eq!(
+                reader.decrypt(&ciphertext).unwrap_err(),
+                "master key unavailable this session"
+            );
+        }
+        assert!(fresh.0.get().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(not(feature = "portable"))]
+    #[test]
+    fn read_only_decryption_neither_creates_a_key_nor_caches_a_missing_key() {
+        if !isolated_key_test("read_only_decryption_neither_creates_a_key_nor_caches_a_missing_key") {
+            return;
+        }
+        let path = key_path().unwrap();
+        let dir = path.parent().unwrap();
+        std::fs::create_dir(dir).unwrap();
+        let original_key = generate_key();
+        let ciphertext = seal_value(&original_key, "previously encrypted").unwrap();
+        let missing = ReadOnlyDecryption::default();
+        let error = missing.decrypt(&ciphertext).unwrap_err();
+        assert!(error.contains("existing master key not found"));
+        assert!(dir.read_dir().unwrap().next().is_none());
+        assert!(MASTER_KEY.get().is_none());
+
+        std::fs::write(&path, original_key).unwrap();
+        assert_eq!(missing.decrypt(&ciphertext).unwrap_err(), error);
+        assert_eq!(
+            ReadOnlyDecryption::default().decrypt(&ciphertext).unwrap(),
+            "previously encrypted"
+        );
+        assert!(MASTER_KEY.get().is_none());
+        std::fs::remove_file(&path).unwrap();
+
+        let saved = encrypt_value("new protected value").unwrap();
+        assert!(path.is_file());
+        assert_eq!(
+            ReadOnlyDecryption::default().decrypt(&saved).unwrap(),
+            "new protected value"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

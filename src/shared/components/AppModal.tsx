@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { acquireBlurGuard, releaseBlurGuard } from "../lib/focus";
+import { acquireBlurGuard, releaseBlurGuardWithRetry } from "../lib/focus";
 
 export interface AppModalProps {
   open: boolean;
@@ -12,6 +12,7 @@ export interface AppModalProps {
   closeOnOverlayClick?: boolean;
   closeOnEscape?: boolean;
   ariaLabel?: string;
+  onBlurGuardResult?: (acquired: boolean) => void | Promise<void>;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -23,6 +24,14 @@ const FOCUSABLE_SELECTOR = [
   "[tabindex]:not([tabindex='-1'])"
 ].join(",");
 
+interface BlurGuardLease {
+  owner: string;
+  acquired: Promise<boolean>;
+  releasing?: Promise<void>;
+}
+
+const acquisitionResult = (acquisition: Promise<void>) => acquisition.then(() => true, () => false);
+
 const AppModal = ({
   open,
   onClose,
@@ -32,19 +41,44 @@ const AppModal = ({
   overlayClassName = "",
   closeOnOverlayClick = true,
   closeOnEscape = closeOnOverlayClick,
-  ariaLabel = "Dialog"
+  ariaLabel = "Dialog",
+  onBlurGuardResult,
 }: AppModalProps) => {
   const modalId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const blurGuard = useRef<{ generation: number; lease?: BlurGuardLease }>({ generation: 0 });
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onBlurGuardResultRef = useRef(onBlurGuardResult);
+  onBlurGuardResultRef.current = onBlurGuardResult;
 
   useEffect(() => {
     if (!open) return;
-    const owner = `app-modal:${modalId}`;
-    const acquired = acquireBlurGuard(owner).catch(() => {});
+    const guard = blurGuard.current;
+    const generation = ++guard.generation;
+    const owner = `app-modal:${modalId}:${generation}`;
+    // Strict Mode can set up the same open modal twice.
+    const lease = guard.lease ??= { owner, acquired: acquisitionResult(acquireBlurGuard(owner)) };
+    if (lease.releasing) {
+      // A reopen waits for the old release before using this owner again.
+      lease.acquired = acquisitionResult(lease.releasing.catch(() => {}).then(() => acquireBlurGuard(lease.owner)));
+      lease.releasing = undefined;
+    }
+    const report = (result: boolean) => onBlurGuardResultRef.current?.(result);
+    const reported = lease.acquired.then((result) => {
+      if (guard.generation === generation) return report(result);
+    });
+    void reported.catch(() => {});
     return () => {
-      void acquired.finally(() => releaseBlurGuard(owner).catch(() => {}));
+      void reported.catch(async () => {
+        if (guard.generation === generation) await report(await lease.acquired);
+      }).finally(async () => {
+        if (guard.generation === generation) {
+          lease.releasing = releaseBlurGuardWithRetry(lease.owner);
+          await lease.releasing;
+          if (guard.generation === generation) guard.lease = undefined;
+        }
+      }).catch(() => {});
     };
   }, [modalId, open]);
 
@@ -67,6 +101,7 @@ const AppModal = ({
       if (!panel) return;
 
       if (event.key === "Escape" && closeOnEscape) {
+        if (event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();

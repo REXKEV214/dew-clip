@@ -1563,6 +1563,25 @@ impl SqliteClipboardRepository {
         conn: &Connection,
         id: i64,
     ) -> Result<Option<ClipboardEntry>, String> {
+        self.get_entry_with_decoder(conn, id, encryption::decrypt_stored_value, false)
+    }
+
+    pub(crate) fn get_entry_read_only(
+        &self,
+        conn: &Connection,
+        id: i64,
+        decryption: &encryption::ReadOnlyDecryption,
+    ) -> Result<Option<ClipboardEntry>, String> {
+        self.get_entry_with_decoder(conn, id, |value| decryption.decrypt(value), true)
+    }
+
+    fn get_entry_with_decoder(
+        &self,
+        conn: &Connection,
+        id: i64,
+        decrypt: impl Fn(&str) -> Result<String, String>,
+        strict_tags: bool,
+    ) -> Result<Option<ClipboardEntry>, String> {
         let mut stmt = conn.prepare(
             "SELECT id, content_type, content, html_content, source_app, sort_at, preview, is_pinned, tags, use_count, is_external, pinned_order, source_app_path, note, created_at, last_used_at, sort_at
              FROM clipboard_history 
@@ -1571,15 +1590,24 @@ impl SqliteClipboardRepository {
         ).map_err(|e| e.to_string())?;
         let mut rows = stmt.query(params![id]).map_err(|e| e.to_string())?;
         if let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let tags_str: String = row.get(8).unwrap_or_else(|_| "[]".to_string());
-            let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
+            let tags = if strict_tags {
+                let raw: Option<String> = row.get(8).map_err(|error| error.to_string())?;
+                raw.as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(|error| error.to_string())?
+                    .unwrap_or_default()
+            } else {
+                let raw: String = row.get(8).unwrap_or_else(|_| "[]".to_string());
+                serde_json::from_str(&raw).unwrap_or_default()
+            };
 
             let content_raw: String = row.get(2).map_err(|e| e.to_string())?;
             let html_raw: Option<String> = row.get(3).map_err(|e| e.to_string())?;
             let preview_raw: String = row.get(6).map_err(|e| e.to_string())?;
-            let content = self.maybe_decrypt_text(&content_raw)?;
-            let preview = self.maybe_decrypt_text(&preview_raw)?;
-            let html_content = html_raw.map(|v| self.maybe_decrypt_text(&v)).transpose()?;
+            let content = decrypt(&content_raw)?;
+            let preview = decrypt(&preview_raw)?;
+            let html_content = html_raw.as_deref().map(decrypt).transpose()?;
 
             Ok(Some(ClipboardEntry {
                 id: row.get(0).map_err(|e| e.to_string())?,

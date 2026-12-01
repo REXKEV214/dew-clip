@@ -121,10 +121,17 @@ pub fn acquire_blur_guard(owner: String) -> Result<usize, String> {
 }
 
 #[tauri::command]
-pub fn release_blur_guard(owner: String) -> Result<usize, String> {
+pub fn release_blur_guard(
+    app_handle: AppHandle,
+    owner: String,
+    recheck_blur: Option<bool>,
+) -> Result<usize, String> {
     let owner = owner.trim();
     if owner.is_empty() {
         return Err("Blur guard owner cannot be empty".to_string());
+    }
+    if recheck_blur == Some(true) {
+        return Ok(panel::release_blur_guard_and_recheck(&app_handle, owner));
     }
     Ok(crate::global_state::release_blur_guard(owner))
 }

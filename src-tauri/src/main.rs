@@ -169,6 +169,7 @@ fn main() -> AppResult<()> {
             app::commands::get_image_thumbnail,
             app::commands::get_video_thumbnail,
             app::commands::list_favorites,
+            app::commands::prepare_favorite_from_entry,
             app::commands::add_favorite_from_entry,
             app::commands::add_favorite_text,
             app::commands::update_favorite_text,

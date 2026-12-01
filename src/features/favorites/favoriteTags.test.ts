@@ -43,4 +43,13 @@ describe("favorite tags", () => {
     expect(collectSortedTags([item(["x"]), item(["y", "x"])])).toEqual(["x", "y"]);
     expect(collectSortedTags([{ ...item([]), tags: undefined as unknown as string[] }])).toEqual([]);
   });
+
+  it("keeps first appearance for equal counts and canonically equivalent tags", () => {
+    const precomposed = "é";
+    const decomposed = "e\u0301";
+    expect(precomposed.localeCompare(decomposed)).toBe(0);
+    for (const ordered of [[precomposed, decomposed], [decomposed, precomposed]]) {
+      expect(collectSortedTags(ordered.map((tag) => item([tag])))).toEqual(ordered);
+    }
+  });
 });

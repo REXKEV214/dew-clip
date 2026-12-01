@@ -2240,6 +2240,48 @@ p {
   gap: 7px;
 }
 
+.add-favorite-dialog {
+  max-height: 100%;
+  overflow: auto;
+}
+
+.add-favorite-summary {
+  margin-top: 9px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.add-favorite-summary p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin: 0;
+}
+
+.add-favorite-summary .is-code {
+  font-family: var(--font-mono);
+}
+
+.add-favorite-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.add-favorite-fields .modal-message {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.add-favorite-fields .favorite-tag-input {
+  order: 1;
+}
+
 /* First start: what the app needs from the system. */
 .permission-panel {
   width: min(344px, 100%);
