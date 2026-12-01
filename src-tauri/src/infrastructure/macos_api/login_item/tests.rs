@@ -68,6 +68,39 @@ fn write_old_plist(path: &Path, executable: &Path) {
     fs::write(path, plist).unwrap();
 }
 
+#[test]
+fn settings_read_and_late_startup_observe_the_completed_turn_off() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("login.db");
+    let shared_db = crate::database::init_db(path.to_str().unwrap()).unwrap();
+    let access = LoginItemAccess::new(DEV_BUNDLE_ID, path);
+    let plist = plain_agent_path(&dir.0, DEV_BUNDLE_ID);
+    write_plist_fixture(&plist, DEV_BUNDLE_ID, &dir.executable());
+    let (entered, started) = std::sync::mpsc::channel();
+    let (resume, proceed) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let access = &access;
+        let home = &dir.0;
+        let toggle = scope.spawn(move || access.with_items(home, DEV_BUNDLE_ID, |conn, home, identity| {
+            entered.send(()).unwrap();
+            proceed.recv().unwrap();
+            LoginItems::new(home, identity, &BundledAgent::NotApplicable).turn_off(conn)
+        }));
+        started.recv().unwrap();
+        let read = scope.spawn(|| access.with_items(home, DEV_BUNDLE_ID, |conn, home, identity| {
+            assert!(!has_setting(conn, AUTOSTART_FIRST_RUN_KEY)?);
+            launch_at_login(conn, home, identity)
+        }));
+        assert!(has_setting(&shared_db, AUTOSTART_FIRST_RUN_KEY).unwrap());
+        resume.send(()).unwrap();
+        toggle.join().unwrap().unwrap();
+        assert!(!read.join().unwrap().unwrap());
+    });
+    access.with_items(&dir.0, DEV_BUNDLE_ID, |_, _, _| Ok(())).unwrap();
+    assert!(!plist.exists());
+    assert!(!has_setting(&shared_db, AUTOSTART_OFF_PENDING_KEY).unwrap());
+}
+
 fn write_plist_fixture(path: &Path, bundle_id: &str, executable: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(

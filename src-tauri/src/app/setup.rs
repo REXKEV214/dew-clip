@@ -10,7 +10,7 @@ use crate::database::{self, DbState};
 use crate::global_state::*;
 use crate::info;
 #[cfg(target_os = "macos")]
-use crate::infrastructure::macos_api::login_item::LoginIdentity;
+use crate::infrastructure::macos_api::login_item::LoginItemAccess;
 use crate::infrastructure::macos_api::window::{self as panel, WindowPinMode, PIN_MODE_KEY};
 use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
 use crate::infrastructure::repository::settings_repo::{
@@ -200,9 +200,9 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     crate::app::data_directory::prepare_session(&app_dir)?;
     setup_state(app, conn_arc.clone(), &settings, app_dir.clone());
     #[cfg(target_os = "macos")]
-    app.manage(LoginIdentity::from_config(
+    app.manage(LoginItemAccess::new(
         &app.config().identifier,
-        cfg!(debug_assertions),
+        db_path,
     ));
     let (update_state, startup_verification) = updater::UpdateState::read_settings(
         app.package_info().version.clone(),
@@ -571,28 +571,20 @@ fn setup_main_window(app: &App, s: &StartupSettings) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn reconcile_login_items(app: &App) -> crate::error::AppResult<()> {
-    use crate::infrastructure::macos_api::login_item;
-    let home = app.path().home_dir()?;
-    let db = app.state::<DbState>();
-    let mut conn = db.conn.lock().unwrap();
-    login_item::reconcile_on_start(
-        &mut conn,
-        &home,
-        &app.config().identifier,
-        *app.state::<LoginIdentity>(),
-    )
-}
-
-
-
 fn start_services(app: &App, s: &StartupSettings, app_handle: AppHandle) {
     crate::services::clipboard::start_clipboard_monitor(app_handle.clone());
 
     #[cfg(target_os = "macos")]
-    if let Err(error) = reconcile_login_items(app) {
-        crate::error!("[autostart] Could not reconcile login items: {error}");
+    {
+        let app = app.handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let start = || app.state::<LoginItemAccess>().with_items(
+                &app.path().home_dir()?, &app.config().identifier, |_, _, _| Ok(()),
+            );
+            if let Err(error) = start() {
+                crate::error!("[autostart] Could not start login item reconciliation: {error}");
+            }
+        });
     }
     // Register initial hotkey
     let hotkey_str = s.main_hotkey.clone();
