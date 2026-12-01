@@ -5,7 +5,7 @@ import { cardInHistoryViewport, countCardsInHistoryViewport, historyListPadding,
 
 type Scenario = "top" | "middle" | "empty" | "idle" | "long" | "rapid" | "silent";
 type Status = { log: string; automatic: { scenario: Scenario; cycles: number } | null;
-  processStartedMs: number; lastShownMs: number; startKind: "cold" | "warm" | null };
+  processStartedMs: number | null; lastShownMs: number; startKind: "cold" | "warm" | null };
 const delayedSamples = [50, 250];
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
@@ -179,11 +179,12 @@ export async function startHistoryDiagnostics() {
     const stable = stableImageSizes();
     const timing = (phase: string, now: number, images?: number | null) => {
       void record({ kind: "timing", phase, show: showNumber, startKind: status.startKind,
-        processMs: now - status.processStartedMs, showMs: now - at, images }).catch(console.error);
+        processMs: status.processStartedMs === null ? null : now - status.processStartedMs,
+        showMs: now - at, images }).catch(console.error);
     };
     const observeScreen = (now: number, screen: ReturnType<typeof firstScreen>) => {
       if (screen && !sawCard) {
-        if (!firstCardSeen) timing("process-to-first-visible-card", now);
+        if (!firstCardSeen && status.processStartedMs !== null) timing("process-to-first-visible-card", now);
         firstCardSeen = true;
         sawCard = true;
         timing("show-to-first-visible-card", now);

@@ -41,21 +41,26 @@ pub(crate) struct SessionPreviews {
 }
 
 impl SessionPreviews {
-    fn build(&self, root: &Path, history: &SessionHistory, owner: EntryIdentity, path: &str) -> Result<String, AppError> {
+    fn build_for_entry(&self, data: &Path, history: &SessionHistory, entry: Option<EntryIdentity>,
+        regular_cache: impl FnOnce() -> Result<PathBuf, AppError>,
+        build: impl FnOnce(&Path) -> Result<String, AppError>) -> Result<String, AppError> {
+        let Some(owner) = entry.filter(|entry| entry.id < 0) else {
+            return build(&regular_cache()?);
+        };
         let ended = self.ended.read().unwrap();
-        if *ended || !crate::app::data_directory::owns_session(root)
+        let root = crate::app::data_directory::session_storage_root(data);
+        if *ended || !crate::app::data_directory::owns_session(&root)
             || !history.0.lock().unwrap().iter().any(|entry| owner.matches(entry)) {
             return Err(AppError::Validation("content_unavailable".into()));
         }
         let cache = root.join("thumbnails").join(format!("entry-{}-{}", owner.id, owner.created_at));
-        build_thumbnail(path, &cache)
+        build(&cache)
     }
 
     fn sweep(&self, root: &Path, history: &SessionHistory, end: bool) -> std::io::Result<()> {
         let mut ended = self.ended.write().unwrap();
         *ended |= end;
         let dir = root.join("thumbnails");
-        let _writers = THUMBNAIL_WRITERS.write().unwrap();
         if !crate::app::data_directory::owns_session(root) || !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
             return Ok(());
         }
@@ -71,6 +76,11 @@ impl SessionPreviews {
         }
         Ok(())
     }
+
+    pub(crate) fn while_clearing<T>(&self, clear: impl FnOnce() -> T) -> T {
+        let _session = self.ended.write().unwrap();
+        clear()
+    }
 }
 
 pub(crate) fn sweep_session_previews(app: &AppHandle, end: bool) {
@@ -79,6 +89,14 @@ pub(crate) fn sweep_session_previews(app: &AppHandle, end: bool) {
     if let Err(error) = app.state::<SessionPreviews>().sweep(&root, &app.state::<SessionHistory>(), end) {
         crate::error!("Cleaning session thumbnails: {error}");
     }
+}
+
+fn build_entry_preview(app: &AppHandle, path: &str, entry: Option<EntryIdentity>,
+    build: fn(&str, &Path) -> Result<String, AppError>) -> Result<String, AppError> {
+    let data = app.state::<crate::app_state::AppDataDir>().0.lock().unwrap().clone();
+    app.state::<SessionPreviews>().build_for_entry(&data, &app.state::<SessionHistory>(), entry,
+        || session_thumbnail_dir(&data, Path::new(path)).map_or_else(|| thumbnail_dir(app), Ok),
+        |cache| build(path, cache))
 }
 
 pub(crate) fn thumbnail_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
@@ -108,15 +126,6 @@ fn session_thumbnail_dir(data_dir: &Path, path: &Path) -> Option<PathBuf> {
             .zip(fs::canonicalize(&attachments).ok())
             .is_some_and(|(path, root)| path.starts_with(root));
     in_session.then(|| session.join("thumbnails"))
-}
-
-pub(crate) fn thumbnail_dir_for_path(app: &AppHandle, path: &str) -> Result<PathBuf, AppError> {
-    if let Some(dir) = crate::services::content_handler::app_data_dir(app)
-        .and_then(|dir| session_thumbnail_dir(&dir, Path::new(path)))
-    {
-        return Ok(dir);
-    }
-    thumbnail_dir(app)
 }
 
 /// At startup: remember where thumbnails live (so deletes can remove them) and
@@ -233,13 +242,7 @@ pub async fn get_image_thumbnail(
             let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
             let source = Path::new(&path).canonicalize()?;
             let version = source_version(&source)?;
-            let thumbnail = if let Some(owner) = entry.filter(|entry| entry.id < 0) {
-                let data = app.state::<crate::app_state::AppDataDir>().0.lock().unwrap().clone();
-                app.state::<SessionPreviews>().build(&crate::app::data_directory::session_storage_root(&data),
-                    &app.state::<SessionHistory>(), owner, &path)?
-            } else {
-                build_thumbnail(&path, &thumbnail_dir_for_path(&app, &path)?)?
-            };
+            let thumbnail = build_entry_preview(&app, &path, entry, build_thumbnail)?;
             (source, version, thumbnail)
         };
         if let Some(identity) = entry.filter(|entry| entry.id > 0) {
@@ -322,12 +325,11 @@ pub(crate) fn pre_generate_image_thumbnail(app: &AppHandle, entry: &ClipboardEnt
 /// thumbnail providers on Windows. Those cover what Finder and Explorer can
 /// preview; the WebView decodes only a few codecs (no MKV, AVI, often HEVC).
 #[tauri::command]
-pub async fn get_video_thumbnail(app: AppHandle, path: String) -> Result<String, AppError> {
-    let cache_dir = thumbnail_dir_for_path(&app, &path)?;
+pub async fn get_video_thumbnail(app: AppHandle, path: String, entry: Option<EntryIdentity>) -> Result<String, AppError> {
     let permit = VIDEO_REQUESTS.acquire().await.map_err(|error| AppError::Internal(error.to_string()))?;
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
-        build_video_thumbnail(&path, &cache_dir)
+        build_entry_preview(&app, &path, entry, build_video_thumbnail)
     })
         .await
         .map_err(|e| AppError::Internal(format!("video thumbnail task failed: {}", e)))?
@@ -342,13 +344,7 @@ fn build_video_thumbnail(path: &str, cache_dir: &Path) -> Result<String, AppErro
     if !meta.is_file() {
         return Err(AppError::IO("video path is not a file".to_string()));
     }
-    let mtime_nanos = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let key = format!("video-{}", thumbnail_cache_key(&canonical, meta.len(), mtime_nanos));
+    let key = video_cache_key(&canonical, &meta);
     let generation = thumbnail_generation(cache_dir, &key);
     let _generation = generation.lock().unwrap();
     let final_path = cache_dir.join(format!("{}.jpg", key));
@@ -380,6 +376,12 @@ fn build_video_thumbnail(path: &str, cache_dir: &Path) -> Result<String, AppErro
         .map_err(|e| AppError::Internal(format!("video thumbnail encode failed: {}", e)))?;
     write_atomically(&final_path, &bytes)?;
     Ok(final_path.to_string_lossy().into_owned())
+}
+
+fn video_cache_key(path: &Path, meta: &fs::Metadata) -> String {
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    format!("video-{}", thumbnail_cache_key(path, meta.len(), modified))
 }
 
 /// QuickLook via `qlmanage`, which ships with every macOS. It writes
@@ -658,6 +660,9 @@ pub(crate) fn write_atomically(final_path: &Path, bytes: &[u8]) -> Result<(), Ap
 }
 
 #[cfg(test)]
+mod session_video_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -791,7 +796,8 @@ mod tests {
         let other = EntryIdentity::from_entry(&second);
         let history = SessionHistory(Mutex::new([entry, second].into()));
         let previews = SessionPreviews::default();
-        let build = |owner| previews.build(&session, &history, owner, source.to_str().unwrap()).map(PathBuf::from);
+        let build = |owner| previews.build_for_entry(&data, &history, Some(owner), || Ok(root.join("cache")),
+            |cache| build_thumbnail(source.to_str().unwrap(), cache)).map(PathBuf::from);
         let a = build(first).unwrap();
         let b = build(other).unwrap();
         assert!(a.starts_with(session.join("thumbnails")) && b.starts_with(session.join("thumbnails")));

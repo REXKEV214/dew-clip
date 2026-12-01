@@ -18,6 +18,7 @@ use crate::infrastructure::repository::clipboard_repo::ClipboardRepository;
 
 const DEV_ID: &str = "io.github.rexkev214.dewclip.dev";
 const PROBE_LOG: &str = "history-probe.jsonl";
+const FIXTURE_READY: &str = ".history-timing-ready";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,7 +87,7 @@ impl AutomaticSoak {
 
 pub(crate) struct Diagnostics {
     pub(crate) root: PathBuf,
-    process_started_ms: i64,
+    prepared_process_start_ms: Option<i64>,
     last_shown_ms: std::sync::atomic::AtomicI64,
     automatic: Option<AutomaticSoak>,
     cycle: Mutex<()>,
@@ -94,16 +95,16 @@ pub(crate) struct Diagnostics {
 }
 
 impl Diagnostics {
-    pub(crate) fn from_env(identifier: &str, process_started_ms: i64) -> Option<Self> {
+    pub(crate) fn from_env(identifier: &str, process_started_ms: i64) -> std::io::Result<Option<Self>> {
         Self::start(
             identifier,
             std::env::var("DEWCLIP_HISTORY_DIAGNOSTICS").as_deref() == Ok("1"),
             std::env::var_os("DEWCLIP_SHOW_HIDE_SOAK").as_deref(),
             std::env::var_os("DEWCLIP_SHOW_HIDE_SOAK_CYCLES").as_deref(),
-        ).map(|mut diagnostics| {
-            diagnostics.process_started_ms = process_started_ms;
-            diagnostics
-        })
+            std::env::var_os("DEWCLIP_HISTORY_FIXTURE").as_deref(),
+            matches!(std::env::var("DEWCLIP_HISTORY_START_KIND").as_deref(), Ok("cold" | "warm")),
+            process_started_ms,
+        )
     }
 
     pub(crate) fn observe_shows(app: &AppHandle) {
@@ -133,52 +134,52 @@ impl Diagnostics {
         enabled: bool,
         soak: Option<&OsStr>,
         cycles: Option<&OsStr>,
-    ) -> Option<Self> {
-        let result = (|| {
-            let automatic = match soak {
-                Some(value) if value != "0" => {
-                    Some(AutomaticSoak::parse(value, cycles).map_err(std::io::Error::other)?)
+        fixture: Option<&OsStr>,
+        timed: bool,
+        process_started_ms: i64,
+    ) -> std::io::Result<Option<Self>> {
+        let automatic = match soak {
+            Some(value) if value != "0" => match AutomaticSoak::parse(value, cycles) {
+                Ok(soak) => Some(soak),
+                Err(error) => {
+                    eprintln!("[history diagnostics] {error}");
+                    return Ok(None);
                 }
-                _ => None,
-            };
-            if enabled || automatic.is_some() {
-                Self::create(identifier, automatic).map(Some)
-            } else {
-                Ok(None)
-            }
-        })();
-
-        match result {
-            Ok(diagnostics) => diagnostics,
-            Err(error) => {
-                eprintln!("[history diagnostics] {error}");
-                None
-            }
+            },
+            _ => None,
+        };
+        if !enabled && automatic.is_none() && fixture.is_none() && !timed {
+            return Ok(None);
         }
+        if identifier != DEV_ID {
+            eprintln!("[history diagnostics] History diagnostics require {DEV_ID}");
+            return Ok(None);
+        }
+        if timed && fixture.is_none() {
+            return Err(std::io::Error::other("Timed launches require a prepared DEWCLIP_HISTORY_FIXTURE"));
+        }
+        let prepared = fixture.map(|value| value.to_str().and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .ok_or_else(|| std::io::Error::other("DEWCLIP_HISTORY_FIXTURE must be a prepared fixture UUID")))
+            .transpose()?;
+        Self::create(identifier, automatic, prepared, process_started_ms).map(Some)
     }
 
-    fn create(identifier: &str, automatic: Option<AutomaticSoak>) -> std::io::Result<Self> {
-        if identifier != DEV_ID {
-            return Err(std::io::Error::other(format!(
-                "History diagnostics require {DEV_ID}"
-            )));
-        }
-        // 每次启动独立建目录，不经过 datapath.txt、待迁移配置或便携目录。
-        let root = std::env::temp_dir()
-            .canonicalize()?
-            .join(format!("{DEV_ID}-history-{}", uuid::Uuid::new_v4()));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&root)?;
-        let samples = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(root.join(PROBE_LOG))?;
+    fn create(identifier: &str, automatic: Option<AutomaticSoak>, fixture: Option<uuid::Uuid>,
+        process_started_ms: i64) -> std::io::Result<Self> {
+        let root = diagnostic_root(identifier, fixture.unwrap_or_else(uuid::Uuid::new_v4))?;
+        let samples = if fixture.is_some() {
+            if !root.symlink_metadata()?.is_dir() || [FIXTURE_READY, "clipboard.db", PROBE_LOG].iter()
+                .any(|name| !root.join(name).symlink_metadata().is_ok_and(|meta| meta.is_file())) {
+                return Err(std::io::Error::other("Expected a prepared history diagnostics directory"));
+            }
+            OpenOptions::new().append(true).open(root.join(PROBE_LOG))?
+        } else {
+            create_diagnostic_directory(&root)?
+        };
         eprintln!("[history diagnostics] {}", root.display());
         Ok(Self {
             root,
-            process_started_ms: chrono::Utc::now().timestamp_millis(),
+            prepared_process_start_ms: fixture.is_some().then_some(process_started_ms),
             last_shown_ms: 0.into(),
             automatic,
             cycle: Mutex::new(()),
@@ -194,22 +195,48 @@ impl Diagnostics {
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('app.onboarding_done', 'true')",
             [],
         )?;
-        if let Some(soak) = self.automatic {
+        if self.automatic.is_some() && self.prepared_process_start_ms.is_none() {
             seed_history(
                 conn,
                 &self.root,
                 HISTORY_ROWS,
                 chrono::Utc::now().timestamp_millis(),
             )?;
-            if matches!(soak.scenario, Scenario::Silent) {
-                conn.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('app.silent_start', 'true')",
-                    [],
-                )?;
-            }
         }
+        let silent = self.automatic.is_some_and(|soak| matches!(soak.scenario, Scenario::Silent));
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('app.silent_start', ?1)",
+            [if silent { "true" } else { "false" }],
+        )?;
         Ok(())
     }
+}
+
+fn diagnostic_root(identifier: &str, id: uuid::Uuid) -> std::io::Result<PathBuf> {
+    if identifier != DEV_ID {
+        return Err(std::io::Error::other(format!("History diagnostics require {DEV_ID}")));
+    }
+    Ok(std::env::temp_dir().canonicalize()?.join(format!("{DEV_ID}-history-{id}")))
+}
+
+fn create_diagnostic_directory(root: &Path) -> std::io::Result<File> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(root)?;
+    OpenOptions::new().create_new(true).write(true).open(root.join(PROBE_LOG))
+}
+
+pub(crate) fn prepare_timing_fixture(identifier: &str, rows: usize) -> crate::error::AppResult<uuid::Uuid> {
+    let id = uuid::Uuid::new_v4();
+    let root = diagnostic_root(identifier, id)?;
+    create_diagnostic_directory(&root)?;
+    let mut conn = crate::database::init_db(&root.join("clipboard.db").to_string_lossy())?;
+    seed_history(&mut conn, &root, rows, chrono::Utc::now().timestamp_millis())
+        .map_err(|error| crate::error::AppError::Internal(error.to_string()))?;
+    drop(conn);
+    File::create_new(root.join(FIXTURE_READY))?;
+    Ok(id)
 }
 
 pub(crate) fn guard(
@@ -268,7 +295,7 @@ pub(crate) fn guard(
 pub(crate) struct Status {
     log: PathBuf,
     automatic: Option<AutomaticSoak>,
-    process_started_ms: i64,
+    process_started_ms: Option<i64>,
     last_shown_ms: i64,
     start_kind: Option<String>,
 }
@@ -278,7 +305,7 @@ pub(crate) fn debug_history_status(app: AppHandle) -> Option<Status> {
     app.try_state::<Diagnostics>().map(|diagnostics| Status {
         log: diagnostics.root.join(PROBE_LOG),
         automatic: diagnostics.automatic,
-        process_started_ms: diagnostics.process_started_ms,
+        process_started_ms: diagnostics.prepared_process_start_ms,
         last_shown_ms: diagnostics.last_shown_ms.load(std::sync::atomic::Ordering::Relaxed),
         start_kind: std::env::var("DEWCLIP_HISTORY_START_KIND").ok().filter(|kind| matches!(kind.as_str(), "cold" | "warm")),
     })
@@ -465,7 +492,7 @@ mod tests {
 
     #[test]
     fn invalid_soak_disables_diagnostics_even_when_the_probe_is_enabled() {
-        assert!(Diagnostics::start(DEV_ID, true, Some(OsStr::new("invalid")), None).is_none());
+        assert!(Diagnostics::start(DEV_ID, true, Some(OsStr::new("invalid")), None, None, false, 0).unwrap().is_none());
     }
 
     #[test]
@@ -475,8 +502,9 @@ mod tests {
             false,
             Some(OsStr::new("top")),
             None,
+            None, false, 0,
         )
-        .is_none());
+        .unwrap().is_none());
     }
 
     #[test]
@@ -501,8 +529,9 @@ mod tests {
 
     #[test]
     fn diagnostics_require_the_dev_identity_and_their_own_database() {
-        assert!(Diagnostics::create("io.github.rexkev214.dewclip", None).is_err());
-        let diagnostics = Diagnostics::create(DEV_ID, None).unwrap();
+        assert!(Diagnostics::create("io.github.rexkev214.dewclip", None, None, 0).is_err());
+        let diagnostics = Diagnostics::create(DEV_ID, None, None, 0).unwrap();
+        assert_eq!(diagnostics.prepared_process_start_ms, None);
         let db = Connection::open(diagnostics.root.join("clipboard.db")).unwrap();
         let unrelated = Connection::open_in_memory().unwrap();
         assert!(check_database(&db, &diagnostics.root).is_ok());
@@ -518,6 +547,39 @@ mod tests {
         let root = diagnostics.root.clone();
         drop(db);
         drop(diagnostics);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn timed_launches_reopen_the_same_prepared_rows_and_use_each_process_start() {
+        let id = prepare_timing_fixture(DEV_ID, 16).unwrap();
+        let root = diagnostic_root(DEV_ID, id).unwrap();
+        let token = id.to_string();
+        let first_image = crate::app::history_fixture::image_path(&root, 0);
+        let modified = first_image.metadata().unwrap().modified().unwrap();
+        let rows = |conn: &Connection| {
+            conn.prepare("SELECT id, created_at, content FROM clipboard_history ORDER BY id").unwrap()
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)))
+                .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        let db = root.join("clipboard.db");
+        let baseline = rows(&Connection::open(&db).unwrap());
+        assert_eq!(baseline.len(), 16);
+        for (scenario, process_start) in [("silent", 100), ("top", 200)] {
+            let diag = Diagnostics::start(DEV_ID, false, Some(OsStr::new(scenario)), None,
+                Some(OsStr::new(&token)), true, process_start).unwrap().unwrap();
+            assert_eq!(diag.root, root);
+            assert_eq!(diag.prepared_process_start_ms, Some(process_start));
+            let mut conn = crate::database::init_db(&db.to_string_lossy()).unwrap();
+            diag.prepare_db(&mut conn).unwrap();
+            assert_eq!(rows(&conn), baseline);
+            assert_eq!(first_image.metadata().unwrap().modified().unwrap(), modified);
+            let silent: String = conn.query_row("SELECT value FROM settings WHERE key='app.silent_start'", [], |r| r.get(0)).unwrap();
+            assert_eq!(silent, (scenario == "silent").to_string());
+        }
+        assert!(Diagnostics::start(DEV_ID, true, None, None, None, true, 0).is_err());
+        std::fs::remove_file(root.join(FIXTURE_READY)).unwrap();
+        assert!(Diagnostics::create(DEV_ID, None, Some(id), 0).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

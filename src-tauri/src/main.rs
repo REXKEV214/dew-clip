@@ -24,6 +24,13 @@ fn main() -> AppResult<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--prepare-history-timing")) {
+        let fixture = app::history_diagnostics::prepare_timing_fixture(
+            &context.config().identifier, app::history_fixture::HISTORY_ROWS)?;
+        println!("{fixture}");
+        return Ok(());
+    }
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -57,7 +64,7 @@ fn main() -> AppResult<()> {
         }))
     };
     #[cfg(debug_assertions)]
-    let builder = match app::history_diagnostics::Diagnostics::from_env(&context.config().identifier, process_started_ms) {
+    let builder = match app::history_diagnostics::Diagnostics::from_env(&context.config().identifier, process_started_ms)? {
         Some(diagnostics) => builder.manage(diagnostics),
         None => register_single_instance(builder),
     };

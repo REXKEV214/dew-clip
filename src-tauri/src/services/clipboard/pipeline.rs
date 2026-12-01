@@ -503,17 +503,9 @@ pub struct DistributionStage;
 impl PipelineStage for DistributionStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let entry = ctx.entry.as_ref().unwrap();
-        if ctx.pending_removals.iter().any(|entry| entry.id < 0) {
-            crate::app::commands::thumbnail_cmd::sweep_session_previews(&ctx.app_handle, false);
-        }
-        for identity in &ctx.pending_removals {
-            let _ = ctx.app_handle.emit("clipboard-removed", *identity);
-        }
-
-        // Notify
-        let mut listed = entry.clone();
-        crate::app::commands::history_cmd::prepare_list_item(&mut listed, &ctx.data_dir);
-        let _ = ctx.app_handle.emit("clipboard-updated", listed);
+        crate::app::commands::history_cmd::publish_capture(entry, &ctx.data_dir, &ctx.pending_removals,
+            |identity| { let _ = ctx.app_handle.emit("clipboard-removed", identity); },
+            |listed| { let _ = ctx.app_handle.emit("clipboard-updated", listed); });
         if !crate::services::paste_queue::on_captured(&ctx.app_handle, entry, ctx.captured_at, &ctx.pending_removals) {
             crate::app::capsule::notify_copied(&ctx.app_handle, entry);
         }

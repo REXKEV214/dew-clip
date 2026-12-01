@@ -159,8 +159,8 @@ const FileName = ({ path, parts }: FileMatch) => {
   return <span className="card-file-name" title={name}>{parts ? <HighlightedParts parts={parts} /> : name}</span>;
 };
 
-const VideoPreview = ({ file, timestamp }: { file: FileMatch; timestamp: number }) => {
-  const cover = useVideoThumbnail(file.path, timestamp);
+const VideoPreview = ({ file, item }: { file: FileMatch; item: ClipboardEntry }) => {
+  const cover = useVideoThumbnail(file.path, item.timestamp, item.id < 0 ? entryKey(item) : undefined);
   return (
     <div className="card-file">
       <div className="card-video-cover">
@@ -320,7 +320,7 @@ const ClipboardCard = ({
   const searchHit = Boolean(match || file?.parts) || (searchTerm.trim() !== "" && item.ocr_match === true);
   const body = file && paths
     ? item.content_type === "video"
-      ? <VideoPreview file={file} timestamp={item.timestamp} />
+      ? <VideoPreview file={file} item={item} />
       : <FilePreview key={file.path} file={file} count={paths.length} t={t} />
     : <CardBody item={item} t={t} match={match} />;
 

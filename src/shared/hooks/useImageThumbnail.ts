@@ -72,8 +72,8 @@ const images = thumbnailQueue(2, ({ path, entry }) =>
     .catch(() => convertFileSrc(path))
 );
 
-const videos = thumbnailQueue(1, ({ path }) =>
-  invoke<string>("get_video_thumbnail", { path }).then((thumbPath) => convertFileSrc(thumbPath)).catch(() => "")
+const videos = thumbnailQueue(1, ({ path, entry }) =>
+  invoke<string>("get_video_thumbnail", { path, entry }).then((thumbPath) => convertFileSrc(thumbPath)).catch(() => "")
 );
 
 export const invalidateThumbnailCache = () => {
@@ -119,7 +119,7 @@ export const useImageThumbnail = (
 };
 
 /** Empty string means the system has no video cover; null means still looking. */
-export const useVideoThumbnail = (content: string | null, version?: number): string | null => {
+export const useVideoThumbnail = (content: string | null, version?: number, entry?: EntryKey): string | null => {
   const path = content && isTauriRuntime() ? toLocalFilePath(content) : null;
-  return useThumbnail(videos, path, version, "");
+  return useThumbnail(videos, path, version, "", entry);
 };

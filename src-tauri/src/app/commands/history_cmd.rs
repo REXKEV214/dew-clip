@@ -147,6 +147,21 @@ pub(crate) struct HistoryPromotion {
     pub entry: ClipboardEntry,
 }
 
+pub(crate) fn publish_capture(
+    entry: &ClipboardEntry, data_dir: &std::path::Path, removals: &[EntryIdentity],
+    removed: impl Fn(EntryIdentity), updated: impl FnOnce(ClipboardEntry),
+) {
+    for identity in removals {
+        removed(*identity);
+    }
+    let mut listed = entry.clone();
+    prepare_list_item(&mut listed, data_dir);
+    updated(listed);
+    if removals.iter().any(|entry| entry.id < 0) {
+        crate::services::storage_manager::request_preview_sweep();
+    }
+}
+
 pub(crate) fn emit_history_entry(app: &AppHandle, mut entry: ClipboardEntry) {
     let directory = app.state::<AppDataDir>().0.lock().unwrap().clone();
     prepare_list_item(&mut entry, &directory);

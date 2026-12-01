@@ -149,6 +149,31 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
+    fn pin_after_an_in_place_crop_reads_back_the_watched_dimensions() {
+        let root = std::env::temp_dir().join(format!("dewclip-pin-in-place-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("original.png");
+        image::RgbImage::new(32, 16).save(&path).unwrap();
+        let mut entry: database::ClipboardEntry = serde_json::from_value(serde_json::json!({
+            "id": -1, "content": path, "content_type": "image", "source_app": "Finder",
+            "timestamp": 40, "created_at": 35, "preview": "Image", "is_pinned": false,
+            "is_external": true, "image_width": 32, "image_height": 16, "ocr_text": "old"
+        })).unwrap();
+        image::open(&path).unwrap().crop_imm(0, 0, 8, 16).save(&path).unwrap();
+        crate::services::content_handler::touch_session_file_preview(&mut entry, &path, true, 41);
+        let conn = Arc::new(Mutex::new(database::init_db(":memory:").unwrap()));
+        let repo = SqliteClipboardRepository::new(conn.clone());
+        let pinned = pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap();
+        let stored = repo.get_entry_by_id(pinned.id).unwrap().unwrap();
+        assert_eq!((stored.image_width, stored.image_height), (Some(8), Some(16)));
+        assert_eq!(stored.ocr_text, None);
+        std::fs::write(&path, []).unwrap();
+        crate::services::content_handler::touch_session_file_preview(&mut entry, &path, true, 42);
+        assert_eq!((entry.image_width, entry.image_height), (None, None));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn pinning_a_session_image_returns_its_stored_identity_and_attachment() {
         let root = std::env::temp_dir().join(format!("dewclip-pin-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();

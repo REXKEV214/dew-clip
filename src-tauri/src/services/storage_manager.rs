@@ -1,4 +1,4 @@
-use crate::app::commands::thumbnail_cmd::{thumbnail_dir, THUMBNAIL_WRITERS};
+use crate::app::commands::thumbnail_cmd::{thumbnail_dir, SessionPreviews, THUMBNAIL_WRITERS};
 use crate::app::data_directory::session_storage_root;
 use crate::app_state::{AppDataDir, SessionHistory, SettingsState};
 use crate::database::{DbState, ATTACHMENT_WRITERS, BYTES_PER_MB};
@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -24,7 +24,9 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const CAPTURE_DELAY: Duration = Duration::from_secs(2);
 const DAY_MS: u64 = 86_400_000;
 static CLEANUP_LOCK: Mutex<()> = Mutex::new(());
-static MAINTENANCE_SIGNAL: OnceLock<SyncSender<()>> = OnceLock::new();
+static SWEEPER_SIGNAL: OnceLock<SyncSender<()>> = OnceLock::new();
+static MAINTENANCE_REQUESTED: AtomicBool = AtomicBool::new(false);
+static PREVIEW_SWEEP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,7 +128,8 @@ pub fn get_storage_usage(app: AppHandle) -> AppResult<StorageUsage> {
 #[tauri::command(async)]
 pub fn clear_thumbnail_cache(app: AppHandle) -> AppResult<u64> {
     let root = app.state::<AppDataDir>().0.lock().unwrap().clone();
-    Ok(clear_thumbnail_dirs(&root, &thumbnail_dir(&app)?)?)
+    let cache = thumbnail_dir(&app)?;
+    Ok(app.state::<SessionPreviews>().while_clearing(|| clear_thumbnail_dirs(&root, &cache))?)
 }
 
 #[tauri::command(async)]
@@ -330,14 +333,24 @@ fn request_maintenance(app: &AppHandle) {
     {
         return;
     }
-    if let Some(sender) = MAINTENANCE_SIGNAL.get() {
+    MAINTENANCE_REQUESTED.store(true, Ordering::Release);
+    wake_sweeper();
+}
+
+pub(crate) fn request_preview_sweep() {
+    PREVIEW_SWEEP_REQUESTED.store(true, Ordering::Release);
+    wake_sweeper();
+}
+
+fn wake_sweeper() {
+    if let Some(sender) = SWEEPER_SIGNAL.get() {
         let _ = sender.try_send(());
     }
 }
 
 pub(crate) fn start_sweeper(app: AppHandle) {
     let (sender, receiver) = mpsc::sync_channel(1);
-    MAINTENANCE_SIGNAL
+    SWEEPER_SIGNAL
         .set(sender)
         .expect("storage sweeper already started");
     std::thread::spawn(move || {
@@ -372,11 +385,14 @@ pub(crate) fn start_sweeper(app: AppHandle) {
                 .min(after_capture.unwrap_or(maintenance));
             match receiver.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(()) => {
-                    after_capture.get_or_insert(
-                        (Instant::now() + CAPTURE_DELAY)
-                            .max(startup)
-                            .min(maintenance),
-                    );
+                    if PREVIEW_SWEEP_REQUESTED.swap(false, Ordering::AcqRel) {
+                        crate::app::commands::thumbnail_cmd::sweep_session_previews(&app, false);
+                    }
+                    if MAINTENANCE_REQUESTED.swap(false, Ordering::AcqRel) {
+                        after_capture.get_or_insert(
+                            (Instant::now() + CAPTURE_DELAY).max(startup).min(maintenance),
+                        );
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,

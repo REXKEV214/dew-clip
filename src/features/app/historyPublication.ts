@@ -61,6 +61,13 @@ export function createHistoryPublication(canPublish: () => boolean, publish: (pa
         flush();
       }
     },
+    applyTargetedRows(rows: ClipboardEntry[] | undefined, retry: () => void) {
+      if (rows) {
+        if (!canPublish() && this.queryInFlight) this.deferRefresh();
+        this.updateRows(rows);
+      }
+      if (refreshPending && canPublish() && !this.queryInFlight) retry();
+    },
     replaceQuery(revision: number, changes: Omit<HistoryPage, "loading">) {
       if (revision !== queryRevision) return false;
       rowsRevision++;

@@ -37,6 +37,27 @@ test("a failed deferred query stays pending through the next show until a succes
   expect(renders.map(p => p.rows[0].id)).toEqual([1, 2]);
 });
 
+test("while visible, targeted events retry a failed refresh once and publish its result", () => {
+  const renders: HistoryPage[] = [];
+  const history = createHistoryPublication(() => true, page => renders.push(page));
+  receivePage(history, { rows: [row(1)], hasMore: false, settledQuery: "" });
+  const failed = history.startQuery();
+  history.queryFailed(failed);
+  history.endQuery(failed);
+  const requests: number[] = [];
+  for (const id of [2, 3]) {
+    history.applyTargetedRows(insertEntry(history.current.rows, row(id), null, false),
+      () => requests.push(history.startQuery()));
+  }
+  expect(requests).toHaveLength(1);
+  expect(history.refreshPending).toBe(true);
+  expect(renders).toHaveLength(1);
+  history.replaceQuery(requests[0], { rows: [row(3), row(2), row(1)], hasMore: false, settledQuery: "" });
+  history.endQuery(requests[0]);
+  expect(renders.map(page => page.rows.map(entry => entry.id))).toEqual([[1], [3, 2, 1]]);
+  expect(history.refreshPending).toBe(false);
+});
+
 test("hidden inserts and removals maintain the page offset and publish once on resuming", () => {
   let visible = true;
   const renders: HistoryPage[] = [];

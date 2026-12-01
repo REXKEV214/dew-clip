@@ -195,6 +195,7 @@ export const useHistory = (
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    const retry = () => void fetchRef.current(true);
     const applyEntry = (entry: ClipboardEntry, previous?: EntryKey) => {
       if (previous) removed.remember(previous);
       if (termRef.current) {
@@ -204,11 +205,12 @@ export const useHistory = (
       const { rows, hasMore } = publication.current;
       const identity = entryKey(entry);
       if (removed.has(identity)) {
-        if (previous) updateRows(removeIdentities(rows, [previous]));
-        return;
+        publication.applyTargetedRows(previous ? removeIdentities(rows, [previous]) : undefined, retry);
+      } else {
+        const next = previous ? promoteEntry(rows, previous, entry, filterRef.current, hasMore)
+          : insertEntry(rows, entry, filterRef.current, hasMore);
+        publication.applyTargetedRows(next, retry);
       }
-      updateRows(previous ? promoteEntry(rows, previous, entry, filterRef.current, hasMore)
-        : insertEntry(rows, entry, filterRef.current, hasMore));
     };
     const subscriptions = [
       listen<ClipboardEntry>("clipboard-updated", ({ payload }) => applyEntry(payload)),
@@ -220,7 +222,7 @@ export const useHistory = (
           void fetchRef.current(true);
           return;
         }
-        updateRows(removeIdentities(publication.current.rows, [payload]));
+        publication.applyTargetedRows(removeIdentities(publication.current.rows, [payload]), retry);
       }),
       listen("clipboard-changed", () => void fetchRef.current(true)),
       // A searched word may be in an image that has only now been read.
@@ -231,7 +233,7 @@ export const useHistory = (
     return () => {
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [publication, removed, updateRows]);
+  }, [publication, removed]);
 
   // Already in display order; this only hides the previous tab's rows until
   // the new tab's first page arrives.

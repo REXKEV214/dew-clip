@@ -625,15 +625,26 @@ fn touch_external_file_preview(
             .iter_mut()
             .find(|entry| watch.version.matches(entry))
         {
-            entry.timestamp = now;
-            entry.file_preview_exists = exists;
-            if is_image {
-                entry.ocr_text = None;
-            }
+            touch_session_file_preview(entry, &watch.path, exists, now);
             return Ok(Some(entry.clone()));
         }
         Ok(None)
     }
+}
+
+pub(crate) fn touch_session_file_preview(entry: &mut ClipboardEntry, path: &std::path::Path, exists: bool, now: i64) {
+    entry.timestamp = now;
+    entry.file_preview_exists = exists;
+    if entry.content_type == "image" {
+        refresh_session_image(entry, path);
+    }
+}
+
+fn refresh_session_image(entry: &mut ClipboardEntry, path: &std::path::Path) {
+    let size = crate::app::commands::thumbnail_cmd::image_dimensions(path).ok();
+    entry.image_width = size.map(|(width, _)| width);
+    entry.image_height = size.map(|(_, height)| height);
+    entry.ocr_text = None;
 }
 
 fn read_changed_file(file_path: &std::path::Path, content_type: &str) -> Option<(String, String)> {
@@ -761,10 +772,7 @@ fn watch_is_current(watched: &HashMap<i64, WatchedEntryInfo>, watch: &WatchedEnt
 
 pub(crate) fn update_session_content(entry: &mut ClipboardEntry, content: String, preview: &str) {
     if entry.content != content && entry.content_type == "image" {
-        let size = crate::app::commands::thumbnail_cmd::image_dimensions(std::path::Path::new(&content)).ok();
-        entry.image_width = size.map(|(width, _)| width);
-        entry.image_height = size.map(|(_, height)| height);
-        entry.ocr_text = None;
+        refresh_session_image(entry, std::path::Path::new(&content));
         entry.is_external = true;
     }
     entry.content = content;
