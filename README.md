@@ -42,7 +42,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Installation
 
-Download `DewClip_1.3.0.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
+Download `DewClip_1.3.1.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
 
 1. Open the `.dmg` and drag `DewClip.app` into **Applications**.
 2. Launch DewClip from **Applications**.
@@ -107,13 +107,13 @@ DewClip has no accounts, no analytics, and no cloud sync. It only connects to th
 <details>
 <summary><strong>How do I update DewClip?</strong></summary>
 
-**Updating to 1.3.0 from 1.2.0**
+**Updating to 1.3.1 from 1.2.0 or 1.3.0**
 
-DewClip 1.2.0 downloads 1.3.0 in the background and notifies you when it is ready—click **Install and Reopen** to update. Because 1.3.0 uses the same signing certificate as 1.2.0, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved. Reopening automatically moves an existing **Launch at Login** setting to the new login agent (for apps in `/Applications` or `~/Applications`, including subfolders); macOS may show a "Background Items Added" notification once, and if you had Launch at Login turned off (in DewClip or in **System Settings → General → Login Items & Extensions**), it stays off. If you keep DewClip outside `/Applications` and `~/Applications`, toggle **Launch at Login** off and back on in **Settings → General** after updating.
+DewClip 1.2.0 and 1.3.0 download 1.3.1 in the background and notify you when it is ready—click **Install and Reopen** to update. Because 1.3.1 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved (the database gains two optional columns and an index automatically; nothing to do). If you are updating from 1.2.0, reopening also automatically moves an existing **Launch at Login** setting to the new login agent (for apps in `/Applications` or `~/Applications`, including subfolders); macOS may show a "Background Items Added" notification once, and if you had Launch at Login turned off (in DewClip or in **System Settings → General → Login Items & Extensions**), it stays off. If you keep DewClip outside `/Applications` and `~/Applications`, toggle **Launch at Login** off and back on in **Settings → General** after updating from 1.2.0.
 
 **Updating manually (from a DMG, or from 1.0.x / 1.1.x)**
 
-Download `DewClip_1.3.0.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). Open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
+Download `DewClip_1.3.1.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
 
 **How in-app updates work**
 
