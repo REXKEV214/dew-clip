@@ -1,4 +1,4 @@
-use crate::app::commands::thumbnail_cmd::{thumbnail_dir, THUMBNAIL_WRITERS};
+use crate::app::commands::thumbnail_cmd::{thumbnail_dir, SessionPreviews, THUMBNAIL_WRITERS};
 use crate::app::data_directory::session_storage_root;
 use crate::app_state::{AppDataDir, SessionHistory, SettingsState};
 use crate::database::{DbState, ATTACHMENT_WRITERS, BYTES_PER_MB};
@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -24,7 +24,9 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const CAPTURE_DELAY: Duration = Duration::from_secs(2);
 const DAY_MS: u64 = 86_400_000;
 static CLEANUP_LOCK: Mutex<()> = Mutex::new(());
-static MAINTENANCE_SIGNAL: OnceLock<SyncSender<()>> = OnceLock::new();
+static SWEEPER_SIGNAL: OnceLock<SyncSender<()>> = OnceLock::new();
+static MAINTENANCE_REQUESTED: AtomicBool = AtomicBool::new(false);
+static PREVIEW_SWEEP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,7 +128,8 @@ pub fn get_storage_usage(app: AppHandle) -> AppResult<StorageUsage> {
 #[tauri::command(async)]
 pub fn clear_thumbnail_cache(app: AppHandle) -> AppResult<u64> {
     let root = app.state::<AppDataDir>().0.lock().unwrap().clone();
-    Ok(clear_thumbnail_dirs(&root, &thumbnail_dir(&app)?)?)
+    let cache = thumbnail_dir(&app)?;
+    Ok(app.state::<SessionPreviews>().while_clearing(|| clear_thumbnail_dirs(&root, &cache))?)
 }
 
 #[tauri::command(async)]
@@ -330,14 +333,24 @@ fn request_maintenance(app: &AppHandle) {
     {
         return;
     }
-    if let Some(sender) = MAINTENANCE_SIGNAL.get() {
+    MAINTENANCE_REQUESTED.store(true, Ordering::Release);
+    wake_sweeper();
+}
+
+pub(crate) fn request_preview_sweep() {
+    PREVIEW_SWEEP_REQUESTED.store(true, Ordering::Release);
+    wake_sweeper();
+}
+
+fn wake_sweeper() {
+    if let Some(sender) = SWEEPER_SIGNAL.get() {
         let _ = sender.try_send(());
     }
 }
 
 pub(crate) fn start_sweeper(app: AppHandle) {
     let (sender, receiver) = mpsc::sync_channel(1);
-    MAINTENANCE_SIGNAL
+    SWEEPER_SIGNAL
         .set(sender)
         .expect("storage sweeper already started");
     std::thread::spawn(move || {
@@ -372,11 +385,14 @@ pub(crate) fn start_sweeper(app: AppHandle) {
                 .min(after_capture.unwrap_or(maintenance));
             match receiver.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(()) => {
-                    after_capture.get_or_insert(
-                        (Instant::now() + CAPTURE_DELAY)
-                            .max(startup)
-                            .min(maintenance),
-                    );
+                    if PREVIEW_SWEEP_REQUESTED.swap(false, Ordering::AcqRel) {
+                        crate::app::commands::thumbnail_cmd::sweep_session_previews(&app, false);
+                    }
+                    if MAINTENANCE_REQUESTED.swap(false, Ordering::AcqRel) {
+                        after_capture.get_or_insert(
+                            (Instant::now() + CAPTURE_DELAY).max(startup).min(maintenance),
+                        );
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -386,416 +402,4 @@ pub(crate) fn start_sweeper(app: AppHandle) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rusqlite::params;
-    use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        fn new() -> Self {
-            let root =
-                std::env::temp_dir().join(format!("dewclip-storage-{}", uuid::Uuid::new_v4()));
-            fs::create_dir(&root).unwrap();
-            Self(root)
-        }
-
-        fn database(&self) -> Arc<Mutex<Connection>> {
-            let path = self.0.join("clipboard.db");
-            Arc::new(Mutex::new(
-                crate::database::init_db(path.to_str().unwrap()).unwrap(),
-            ))
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
-
-    #[test]
-    fn retention_checks_all_activity_times_and_protects_pins_tags_and_favorites() {
-        let dir = TestDirectory::new();
-        let database = dir.database();
-        let repo = SqliteClipboardRepository::new(database.clone());
-        let conn = database.lock().unwrap();
-        conn.execute_batch(
-            "INSERT INTO clipboard_history
-                (id, content_type, content, source_app, timestamp, preview, created_at, last_used_at, sort_at, is_pinned, tags)
-             VALUES
-                (1, 'text', 'expired', 'Notes', 1, 'expired', 1, 1, 1, 0, '[]'),
-                (2, 'text', 'recent', 'Notes', 2, 'recent', 100, 2, 2, 0, '[]'),
-                (3, 'text', 'used', 'Notes', 3, 'used', 3, 100, 3, 0, '[]'),
-                (4, 'text', 'sorted', 'Notes', 4, 'sorted', 4, 4, 100, 0, '[]'),
-                (5, 'text', 'pinned', 'Notes', 5, 'pinned', 5, 5, 5, 1, '[]'),
-                (6, 'text', 'old tag', 'Notes', 6, 'old tag', 6, 6, 6, 0, '[\"label\"]'),
-                (7, 'text', 'tag', 'Notes', 7, 'tag', 7, 7, 7, 0, '[]');
-             INSERT INTO entry_tags (entry_id, tag) VALUES (7, 'label');
-             INSERT INTO favorites (content_type, content, sort_order, created_at, updated_at)
-             VALUES ('text', 'favorite copy', 1, 1, 1);",
-        ).unwrap();
-        let mut deleted = HashSet::new();
-        assert!(!apply_batch(
-            CleanupRule::Age(100),
-            &repo,
-            &conn,
-            &dir.0,
-            std::iter::empty(),
-            &mut deleted
-        )
-        .unwrap());
-        assert_eq!(
-            deleted,
-            HashSet::from([EntryIdentity {
-                id: 1,
-                created_at: 1
-            }])
-        );
-        assert_eq!(
-            conn.query_row("SELECT count(*) FROM clipboard_history", [], |row| row
-                .get::<_, u64>(0))
-                .unwrap(),
-            6
-        );
-        assert_eq!(
-            conn.query_row("SELECT content FROM favorites", [], |row| row
-                .get::<_, String>(0))
-                .unwrap(),
-            "favorite copy"
-        );
-        assert_eq!(path_bytes(&dir.0.join("clipboard.db-wal")).unwrap(), 0);
-    }
-
-    #[test]
-    fn size_cleanup_removes_oldest_batch_and_sweeps_only_unreferenced_attachments() {
-        let dir = TestDirectory::new();
-        let database = dir.database();
-        let repo = SqliteClipboardRepository::new(database.clone());
-        let conn = database.lock().unwrap();
-        let attachments = dir.0.join("attachments");
-        fs::create_dir(&attachments).unwrap();
-        let shared = attachments.join("img_1.png");
-        let unused = attachments.join("img_2.png");
-        fs::File::create(&shared)
-            .unwrap()
-            .set_len(BYTES_PER_MB)
-            .unwrap();
-        fs::File::create(&unused)
-            .unwrap()
-            .set_len(2 * BYTES_PER_MB)
-            .unwrap();
-        let shared_html = format!("<img src=\"file://{}\">", shared.display());
-        let unused_html = format!("<img src=\"file://{}\">", unused.display());
-        conn.execute(
-            "INSERT INTO clipboard_history
-                (id, content_type, content, html_content, source_app, timestamp, preview, created_at, sort_at)
-             VALUES (1, 'rich_text', 'body', ?1, 'Notes', 1, 'body', 1, 1)",
-            [format!("{shared_html}{unused_html}")],
-        ).unwrap();
-        for id in 2..=51 {
-            conn.execute(
-                "INSERT INTO clipboard_history
-                    (id, content_type, content, source_app, timestamp, preview, created_at, sort_at)
-                 VALUES (?1, 'text', 'copied text', 'Notes', ?1, 'text', ?1, ?1)",
-                [id],
-            )
-            .unwrap();
-        }
-        conn.execute(
-            "INSERT INTO favorites (content_type, content, html_content, sort_order, created_at, updated_at)
-             VALUES ('rich_text', 'favorite copy', ?1, 1, 1, 1)",
-            [shared_html],
-        ).unwrap();
-        let rule = CleanupRule::Size(2 * BYTES_PER_MB);
-        let mut deleted = HashSet::new();
-        assert!(
-            !apply_batch(rule, &repo, &conn, &dir.0, std::iter::empty(), &mut deleted).unwrap()
-        );
-        assert!(
-            !apply_batch(rule, &repo, &conn, &dir.0, std::iter::empty(), &mut deleted).unwrap()
-        );
-        assert_eq!(deleted.len(), 50);
-        assert_eq!(
-            conn.query_row("SELECT id FROM clipboard_history", [], |row| row
-                .get::<_, i64>(0))
-                .unwrap(),
-            51
-        );
-        assert!(!unused.exists());
-        assert!(shared.exists());
-        assert_eq!(
-            conn.query_row(
-                "SELECT count(*) FROM pending_attachment_deletions",
-                [],
-                |row| row.get::<_, u64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        conn.execute("UPDATE clipboard_history SET is_pinned = 1", [])
-            .unwrap();
-        deleted.clear();
-        assert!(!apply_batch(
-            CleanupRule::Size(1),
-            &repo,
-            &conn,
-            &dir.0,
-            std::iter::empty(),
-            &mut deleted
-        )
-        .unwrap());
-        assert!(deleted.is_empty());
-    }
-
-    #[test]
-    fn size_cleanup_reclaims_wal_and_excludes_favorites_and_thumbnail_cache() {
-        let dir = TestDirectory::new();
-        let database = dir.database();
-        let repo = SqliteClipboardRepository::new(database.clone());
-        let conn = database.lock().unwrap();
-        fs::create_dir(dir.0.join("favorites")).unwrap();
-        fs::create_dir(dir.0.join("thumbnails")).unwrap();
-        for file in ["favorites/media.mp4", "thumbnails/cover.jpg"] {
-            fs::File::create(dir.0.join(file))
-                .unwrap()
-                .set_len(4 * BYTES_PER_MB)
-                .unwrap();
-        }
-        conn.execute(
-            "INSERT INTO clipboard_history (content_type, content, source_app, timestamp, preview)
-             VALUES ('text', 'copied text', 'Notes', 1, 'text')",
-            [],
-        )
-        .unwrap();
-        let committed_bytes = path_bytes(&dir.0.join("clipboard.db")).unwrap()
-            + path_bytes(&dir.0.join("clipboard.db-shm")).unwrap();
-        assert!(database_bytes(&dir.0).unwrap() > committed_bytes);
-        let mut deleted = HashSet::new();
-        assert!(!apply_batch(
-            CleanupRule::Size(BYTES_PER_MB),
-            &repo,
-            &conn,
-            &dir.0,
-            std::iter::empty(),
-            &mut deleted
-        )
-        .unwrap());
-        assert!(deleted.is_empty());
-        let mut estimated =
-            database_bytes(&dir.0).unwrap() - path_bytes(&dir.0.join("clipboard.db-wal")).unwrap();
-        assert!(checkpoint(&conn).unwrap());
-        estimated = estimated.max(database_bytes(&dir.0).unwrap());
-        for revision in 0..4 {
-            conn.execute(
-                "UPDATE clipboard_history SET use_count = ?1",
-                params![revision + 1],
-            )
-            .unwrap();
-        }
-        assert!(database_bytes(&dir.0).unwrap() > estimated);
-        assert!(!apply_batch(
-            CleanupRule::Size(estimated),
-            &repo,
-            &conn,
-            &dir.0,
-            std::iter::empty(),
-            &mut deleted
-        )
-        .unwrap());
-        assert!(deleted.is_empty());
-        assert_eq!(path_bytes(&dir.0.join("clipboard.db-wal")).unwrap(), 0);
-    }
-
-    #[test]
-    fn size_cleanup_stops_at_the_limit_on_a_database_without_auto_vacuum() {
-        let dir = TestDirectory::new();
-        let old_db = Connection::open(dir.0.join("clipboard.db")).unwrap();
-        old_db
-            .execute_batch("PRAGMA auto_vacuum = NONE; CREATE TABLE old_database (value TEXT);")
-            .unwrap();
-        drop(old_db);
-
-        let database = dir.database();
-        let repo = SqliteClipboardRepository::new(database.clone());
-        let conn = database.lock().unwrap();
-        assert_eq!(
-            conn.query_row("PRAGMA auto_vacuum", [], |row| row.get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
-        conn.execute_batch(
-            "WITH RECURSIVE entries(id) AS (VALUES(1) UNION ALL SELECT id + 1 FROM entries WHERE id < 125)
-             INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, preview, sort_at)
-             SELECT id, 'text', CAST(zeroblob(32768) AS TEXT), 'Notes', id, 'copied text', id FROM entries;",
-        ).unwrap();
-        let max_bytes = 3 * BYTES_PER_MB;
-        assert!(checkpoint(&conn).unwrap());
-        let file_bytes = path_bytes(&dir.0.join("clipboard.db")).unwrap();
-        assert!(database_used_bytes(&conn).unwrap() > max_bytes);
-
-        let mut deleted = HashSet::new();
-        while apply_batch(
-            CleanupRule::Size(max_bytes),
-            &repo,
-            &conn,
-            &dir.0,
-            std::iter::empty(),
-            &mut deleted,
-        )
-        .unwrap()
-        {}
-        assert_eq!(deleted.len(), 50);
-        assert_eq!(path_bytes(&dir.0.join("clipboard.db")).unwrap(), file_bytes);
-        assert!(file_bytes > max_bytes);
-        assert!(database_used_bytes(&conn).unwrap() <= max_bytes);
-        assert_eq!(
-            conn.query_row("SELECT count(*) FROM clipboard_history", [], |row| row
-                .get::<_, u64>(0))
-                .unwrap(),
-            75
-        );
-        assert!(!apply_batch(
-            CleanupRule::Size(max_bytes),
-            &repo,
-            &conn,
-            &dir.0,
-            std::iter::empty(),
-            &mut deleted
-        )
-        .unwrap());
-        assert_eq!(deleted.len(), 50);
-    }
-
-    #[test]
-    fn a_size_batch_with_no_space_reduction_stops_cleanup() {
-        let dir = TestDirectory::new();
-        let database = dir.database();
-        let repo = SqliteClipboardRepository::new(database.clone());
-        let conn = database.lock().unwrap();
-        let attachments = dir.0.join("attachments");
-        fs::create_dir(&attachments).unwrap();
-        fs::File::create(attachments.join("unreferenced.bin"))
-            .unwrap()
-            .set_len(2 * BYTES_PER_MB)
-            .unwrap();
-        conn.execute_batch(
-            "WITH RECURSIVE entries(id) AS (VALUES(1) UNION ALL SELECT id + 1 FROM entries WHERE id < 60)
-             INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, preview, sort_at)
-             SELECT id, 'text', 'x', 'Notes', id, 'x', id FROM entries;",
-        ).unwrap();
-        let before = history_used_bytes(&conn, &dir.0).unwrap();
-        let mut deleted = HashSet::new();
-        assert!(!apply_batch(
-            CleanupRule::Size(BYTES_PER_MB),
-            &repo,
-            &conn,
-            &dir.0,
-            std::iter::empty(),
-            &mut deleted
-        )
-        .unwrap());
-        assert_eq!(history_used_bytes(&conn, &dir.0).unwrap(), before);
-        assert_eq!(deleted.len(), 50);
-    }
-
-    #[test]
-    fn an_over_limit_protected_history_pauses_pruning_and_sets_the_usage_note() {
-        let dir = TestDirectory::new();
-        let database = dir.database();
-        let repo = SqliteClipboardRepository::new(database.clone());
-        let conn = database.lock().unwrap();
-        let attachments = dir.0.join("attachments");
-        fs::create_dir(&attachments).unwrap();
-        let image = attachments.join("protected.png");
-        fs::File::create(&image)
-            .unwrap()
-            .set_len(BYTES_PER_MB / 2)
-            .unwrap();
-        conn.execute_batch(
-            "INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, preview, is_pinned)
-             VALUES (1, 'text', CAST(zeroblob(655360) AS TEXT), 'Notes', 1, 'pinned', 1),
-                    (2, 'text', 'ordinary', 'Notes', 2, 'ordinary', 0);",
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, preview, is_external)
-             VALUES (3, 'image', ?1, 'Notes', 3, 'tagged image', 1)",
-            [image.to_str().unwrap()],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO entry_tags (entry_id, tag) VALUES (3, 'important')",
-            [],
-        )
-        .unwrap();
-        assert!(protected_over_limit(&repo, &conn, &dir.0, BYTES_PER_MB).unwrap());
-        assert!(!protected_over_limit(&repo, &conn, &dir.0, 2 * BYTES_PER_MB).unwrap());
-        let mut deleted = HashSet::new();
-        assert!(!apply_batch(
-            CleanupRule::Size(BYTES_PER_MB),
-            &repo,
-            &conn,
-            &dir.0,
-            std::iter::empty(),
-            &mut deleted
-        )
-        .unwrap());
-        assert!(deleted.is_empty());
-        assert_eq!(
-            conn.query_row("SELECT count(*) FROM clipboard_history", [], |row| row
-                .get::<_, u64>(0))
-                .unwrap(),
-            3
-        );
-        assert!(image.exists());
-    }
-
-    #[test]
-    fn storage_totals_ignore_symlinks_and_clearing_only_removes_thumbnail_caches() {
-        let dir = TestDirectory::new();
-        let database = dir.database();
-        let root = &dir.0;
-        let cache = root.join("cache/thumbnails");
-        // A directory created by the user can occupy the standard session name.
-        fs::create_dir_all(root.join("session/thumbnails")).unwrap();
-        fs::write(root.join("session/thumbnails/keep.jpg"), b"user file").unwrap();
-        crate::app::data_directory::prepare_session(root).unwrap();
-        let session_cache = session_storage_root(root).join("thumbnails");
-        for (path, bytes) in [
-            (root.join("attachments/photo.png"), 11),
-            (root.join("favorites/media.mp4"), 17),
-            (cache.join("cover.jpg"), 19),
-            (session_cache.join("cover.jpg"), 23),
-        ] {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::File::create(path).unwrap().set_len(bytes).unwrap();
-        }
-        symlink(root, root.join("attachments/loop")).unwrap();
-        symlink(root.join("favorites/media.mp4"), cache.join("elsewhere")).unwrap();
-
-        let db_bytes: u64 = ["clipboard.db", "clipboard.db-wal", "clipboard.db-shm"]
-            .iter()
-            .map(|file| fs::metadata(root.join(file)).unwrap().len())
-            .sum();
-        let usage = storage_usage(root, &cache).unwrap();
-        assert_eq!(usage.database_bytes, db_bytes);
-        assert_eq!(usage.history_attachments_bytes, 11);
-        assert_eq!(usage.favorites_media_bytes, 17);
-        assert_eq!(usage.thumbnail_cache_bytes, 42);
-        assert_eq!(usage.total_bytes, db_bytes + 70);
-
-        assert_eq!(clear_thumbnail_dirs(root, &cache).unwrap(), 42);
-        assert_eq!(clear_thumbnail_dirs(root, &cache).unwrap(), 0);
-        assert!(!cache.exists() && !session_cache.exists());
-        assert!(root.join("attachments/photo.png").exists());
-        assert!(root.join("favorites/media.mp4").exists());
-        assert!(root.join("session/thumbnails/keep.jpg").exists());
-        assert_eq!(
-            storage_usage(root, &cache).unwrap().thumbnail_cache_bytes,
-            0
-        );
-        drop(database);
-    }
-}
+mod tests;

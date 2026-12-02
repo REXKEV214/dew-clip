@@ -18,7 +18,7 @@ interface KeyboardOptions {
   copy: (entry: ClipboardEntry) => void;
   remove: (entry: ClipboardEntry) => void;
   focusSearch: () => void;
-  searchPending: boolean;
+  searchPending: () => boolean;
   flushSearch: () => void;
   isSearchComposing: (inSearch: boolean) => boolean;
   isComposing: () => boolean;
@@ -76,7 +76,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
         selectedIndex: current.selectedIndex,
         batchCount: current.batchCount,
         canSelectAll: current.canSelectAll,
-        searchPending: current.searchPending,
+        searchPending: current.searchPending(),
         hasTextSelection: event.metaKey && event.key.toLowerCase() === "c" && hasActiveTextSelection(event.target),
       });
       if (action.type === "ignore") return;

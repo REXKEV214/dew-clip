@@ -18,10 +18,19 @@ use crate::error::AppResult;
 use crate::global_state::*;
 
 fn main() -> AppResult<()> {
+    #[cfg(debug_assertions)]
+    let process_started_ms = chrono::Utc::now().timestamp_millis();
     // reqwest is built without a crypto provider and panics if none is installed.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--prepare-history-timing")) {
+        let fixture = app::history_diagnostics::prepare_timing_fixture(
+            &context.config().identifier, app::history_fixture::HISTORY_ROWS)?;
+        println!("{fixture}");
+        return Ok(());
+    }
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -40,10 +49,10 @@ fn main() -> AppResult<()> {
         .menu(setup::application_menu)
         .on_menu_event(setup::handle_application_menu);
 
-    let app = builder
-        // Launching the app again brings the running instance forward: the way
-        // back when the tray icon is hidden and the hotkey is forgotten.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    // Launching the app again brings the running instance forward: the way
+    // back when the tray icon is hidden and the hotkey is forgotten.
+    let register_single_instance = |builder: tauri::Builder<tauri::Wry>| {
+        builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A repeated login launch leaves the running window alone.
             if args.iter().any(|arg| arg == "--minimized" || arg == "--autostart") {
                 return;
@@ -53,6 +62,16 @@ fn main() -> AppResult<()> {
                 let _ = app::window_manager::focus_clipboard_window(app);
             });
         }))
+    };
+    #[cfg(debug_assertions)]
+    let builder = match app::history_diagnostics::Diagnostics::from_env(&context.config().identifier, process_started_ms)? {
+        Some(diagnostics) => builder.manage(diagnostics),
+        None => register_single_instance(builder),
+    };
+    #[cfg(not(debug_assertions))]
+    let builder = register_single_instance(builder);
+
+    let app = builder
         .setup(|app| {
             if let Err(error) = setup::init(app) {
                 use tauri::Manager;
@@ -68,7 +87,8 @@ fn main() -> AppResult<()> {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
             app::window_manager::toggle_window_cmd,
             app::window_manager::hide_window_cmd,
             app::window_manager::escape_window_cmd,
@@ -99,6 +119,7 @@ fn main() -> AppResult<()> {
             services::translate::save_translation_config,
             services::translate::test_translation_config,
             app::commands::get_clipboard_history,
+            app::commands::get_clipboard_list_entry,
             app::commands::search_clipboard_history,
             app::commands::delete_clipboard_entry,
             app::commands::delete_clipboard_entries,
@@ -176,7 +197,21 @@ fn main() -> AppResult<()> {
             app::commands::reorder_favorites,
             app::commands::paste_favorite,
             services::paste_queue::paste_next_step,
-        ])
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_status,
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_sample,
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_seed,
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_copy,
+            #[cfg(debug_assertions)]
+            app::history_diagnostics::debug_history_cycle,
+            ];
+            #[cfg(debug_assertions)]
+            let handler = app::history_diagnostics::guard(handler);
+            handler
+        })
         .on_window_event(|window, event| {
             setup::handle_window_event(window, event);
         })
@@ -187,6 +222,11 @@ fn main() -> AppResult<()> {
             info!(">>> [STARTUP] Tauri app built successfully.");
             app.run(|app_handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
+                    use tauri::Manager;
+                    app::commands::thumbnail_cmd::sweep_session_previews(app_handle, true);
+                    if let Err(error) = app_handle.state::<app::window_positions::WindowPositions>().flush() {
+                        error!("Flushing window settings: {error}");
+                    }
                     crate::logger::flush();
                 }
                 if let tauri::RunEvent::ExitRequested { api, .. } = &event {

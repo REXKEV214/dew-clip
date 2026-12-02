@@ -2,6 +2,7 @@ import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } fr
 import type { CSSProperties } from "react";
 import { ChevronLeft, Search, X } from "lucide-react";
 import type { Translate } from "../../shared/types";
+import { useLiveSearchDraft, type LiveSearchController } from "../../shared/hooks/useLiveSearch";
 
 /** Where the letters rest as a placeholder, from the box's left edge. */
 const LETTERS_REST_X = 38;
@@ -143,3 +144,28 @@ const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
 SearchBox.displayName = "SearchBox";
 
 export default SearchBox;
+
+/** The toolbar renders the draft while the history follows only the applied query. */
+export const HistorySearchBox = forwardRef<SearchBoxHandle, {
+  t: Translate;
+  liveSearch: LiveSearchController;
+  settled: boolean;
+  onClear: () => void;
+}>(({ t, liveSearch, settled, onClear }, ref) => {
+  const draft = useLiveSearchDraft(liveSearch);
+  return (
+    <SearchBox
+      ref={ref}
+      t={t}
+      value={draft}
+      onChange={liveSearch.change}
+      onSubmit={liveSearch.flush}
+      onClear={onClear}
+      onCompositionStart={liveSearch.startComposition}
+      onCompositionEnd={liveSearch.endComposition}
+      pending={draft.trim() !== liveSearch.search || !settled}
+    />
+  );
+});
+
+HistorySearchBox.displayName = "HistorySearchBox";

@@ -41,7 +41,8 @@ export const useShortcutBadges = (enabled: boolean) => {
     window.addEventListener("blur", hide);
     window.addEventListener("focusin", hideIfBlocked);
     const dialogs = new MutationObserver(hideIfBlocked);
-    dialogs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-modal"] });
+    // AppModal mounts its overlay directly on body. Scrolling only changes its descendants.
+    dialogs.observe(document.body, { childList: true });
     return () => {
       hide();
       window.removeEventListener("keydown", keyDown, true);

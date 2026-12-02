@@ -93,7 +93,7 @@ const Capsule = () => {
             transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
           >
             <div className="capsule-icon">
-              {payload.appIcon ? <img src={payload.appIcon} alt="" draggable={false} /> : kindIcon(payload.kind, payload.fileCount)}
+              {payload.appIcon ? <img src={convertFileSrc(payload.appIcon)} alt="" draggable={false} /> : kindIcon(payload.kind, payload.fileCount)}
             </div>
             <div className="capsule-text">
               <div className="capsule-title">

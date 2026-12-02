@@ -1,6 +1,9 @@
 import { describe, expect, test } from "vitest";
 import type { ClipboardEntry } from "../../shared/types";
-import { appendPage, compareEntries, insertEntry, refreshCount, removeEntries } from "./historyList";
+import { entryKey } from "../../shared/lib/clipboardTypes";
+import { DatabaseSync } from "node:sqlite";
+import { appendPage, compareEntries, insertEntry, promoteEntry, readNextHistoryPage, removedEntries, refreshCount, removeEntries,
+  removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 
 const entry = (id: number, extra: Partial<ClipboardEntry> = {}): ClipboardEntry => ({
   id,
@@ -49,6 +52,89 @@ const loadAll = (store: Store, shown: ClipboardEntry[]) => {
 };
 
 describe("pagination offset", () => {
+  test("a committed deletion before the page response and a late event keep both SQLite pages exact", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(`CREATE TABLE history(id INTEGER PRIMARY KEY, created_at INTEGER, sort_at INTEGER, content TEXT, preview TEXT);
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200)
+        INSERT INTO history SELECT i, 1000+i, i/2, 'body ' || i, 'preview ' || i FROM n`);
+      const select = (offset: number, limit: number) => db.prepare(
+        "SELECT * FROM history ORDER BY sort_at DESC, id DESC LIMIT ? OFFSET ?"
+      ).all(limit, offset).map(row => entry(Number(row.id), {
+        created_at: Number(row.created_at), sort_at: Number(row.sort_at),
+        content: String(row.content), preview: String(row.preview),
+      }));
+      const first = select(0, 80);
+      const deleted = first.find(row => row.id === 190)!;
+      const pending = readNextHistoryPage(first, 80, async (offset, limit) => {
+        await Promise.resolve();
+        return select(offset, limit);
+      });
+      db.exec("DELETE FROM history WHERE id = 190");
+      const response = await pending;
+      const afterEvent = removeIdentities(response.rows, [entryKey(deleted)]);
+      expect(afterEvent.slice(0, 80)).toEqual(select(0, 80));
+      expect(afterEvent.slice(80)).toEqual(select(80, 80));
+      expect(response.more).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an older session promotion can reuse a more recently deleted positive id", () => {
+    const removed = removedEntries();
+    const old = entry(7, { created_at: 30 });
+    removed.remember(entryKey(old));
+    const session = entry(-1, { created_at: 12 });
+    const saved = { ...session, id: 7, is_pinned: true };
+    expect(removed.has(entryKey(saved))).toBe(false);
+    const promoted = promoteEntry([old, session, entry(1)], entryKey(session), saved, null, true);
+    expect(removeIdentities(promoted, [entryKey(old)])).toEqual([saved, entry(1)]);
+    expect(removed.has(entryKey(old))).toBe(true);
+  });
+  test("session pinning replaces the old identity in one update with the saved pinned row", () => {
+    const session = entry(-1, { created_at: 10, sort_at: 40 });
+    const pinned = entry(4, { created_at: 10, is_pinned: true, pinned_order: 2, sort_at: 41 });
+    const next = promoteEntry([session, entry(3)], entryKey(session), pinned, null, true);
+    expect(next).toEqual([pinned, entry(3)]);
+    expect(next[0]).toBe(pinned);
+  });
+
+  test("an older removal or update cannot damage a SQLite ID that was reused", () => {
+    const deleted = entry(2, { created_at: 9 });
+    const current = entry(2, { created_at: 10, content: "New copy" });
+    const rows = [current, entry(1)];
+    expect(removeIdentities(rows, [entryKey(deleted)])).toBe(rows);
+    expect(insertEntry(rows, deleted, null, false)).toBe(rows);
+    expect(removeIdentities(rows, [entryKey(current)])).toEqual([entry(1)]);
+  });
+
+  test("a failed delete restores the original boundary row without replacing a reused identity", () => {
+    const last = entry(2);
+    const loaded = [entry(3), last];
+    const remaining = removeIdentities(loaded, [entryKey(last)]);
+    expect(restoreDeletedEntry(remaining, entryKey(last), last, null, true, last)).toEqual(loaded);
+    const reused = entry(2, { created_at: 4, sort_at: 4 });
+    const updated = insertEntry(remaining, reused, null, true);
+    expect(restoreDeletedEntry(updated, entryKey(last), last, null, true, last)).toBe(updated);
+  });
+
+  test("an unpinned entry is left for its later page when earlier rows still fill the loaded range", () => {
+    const pinned = entry(9, { created_at: 1, is_pinned: true, pinned_order: 10 });
+    const loaded = [pinned, entry(8), entry(7), entry(6)];
+    const unpinned = { ...pinned, sort_at: 5, is_pinned: false };
+    expect(ids(insertEntry(loaded, unpinned, null, true))).toEqual([8, 7, 6]);
+  });
+
+  test("a bulk refresh only swaps out row objects whose values changed", () => {
+    const old = entry(2);
+    const next = { ...old };
+    const changed = entry(1, { preview: "New preview" });
+    const refreshed = reuseRows([old, entry(1)], [next, changed]);
+    expect(refreshed[0]).toBe(old);
+    expect(refreshed[1]).toBe(changed);
+  });
+
   test("new copies shown at the top keep the next page from repeating a row", () => {
     const store = new Store(30);
     let list = store.page(0, PAGE);

@@ -345,6 +345,8 @@ impl TagRepository for SqliteTagRepository {
                     ocr_text: None,
                     ocr_match: false,
                     file_preview_exists: true, // simplified
+                    image_width: None,
+                    image_height: None,
                 })
             })
             .map_err(|e| e.to_string())?;

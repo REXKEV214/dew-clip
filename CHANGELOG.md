@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.1 — 2026-12-02
+
+### Fixed
+- **Blank history list on open**: Fixed an issue where the history list could stay blank when DewClip was opened with <kbd>⌥Z</kbd> until a filter was clicked. The list now resets only after the window is really visible, applies changes that arrived while hidden on the next frame, repaints itself when shown, and recovers by itself if it has data but shows no cards.
+- **Previews removed when history persistence is off**: With history persistence turned off, previews of images and video covers are no longer kept after those items are removed.
+- **Cropped image size after pinning**: A cropped image now keeps the right size after pinning.
+- **Duplicate pinned session items**: Pinned session items no longer show twice.
+
+### Improved
+- **Faster scrolling and opening with large histories**:
+  - File and app icons load in the background and are cached on disk. Files of the same type share one icon (so a file with a custom Finder icon shows its type's icon); apps and folders keep their own icons and update when their icon changes.
+  - Image cards have their final size before the picture loads.
+  - Pinning, editing, deleting, and pasting update just that item instead of reloading the whole list.
+  - The next page loads ahead of time, type tabs (**Text**, **Images**, and others) are faster, and opening DewClip after it has been hidden for more than about 5 minutes returns the list to the first page.
+  - *Measured on a 50,000-item test history*: loading an app icon went from 35 ms to 1.5 ms; loading another file of the same type went from 36 ms to under 0.1 ms; updating one item with 5,000 loaded went from 35 ms and 5.7 MB of data to under 0.1 ms and about 0.5 KB.
+- **Faster startup and opening**:
+  - Checking a downloaded update, cleaning up after installs, and checking **Launch at Login** now happen in the background.
+  - Showing and hiding the window no longer waits on the database.
+
+### Upgrading
+- **In-app update from 1.2.0 or 1.3.0**: DewClip 1.2.0 and 1.3.0 download 1.3.1 in the background and prompt you to **Install and Reopen**. Because 1.3.1 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved.
+- **Coming from 1.2.0**: Reopening completes the **Launch at Login** move automatically for apps in `/Applications` or `~/Applications` (including subfolders). If you install 1.3.1 manually by dragging `DewClip.app` from the DMG, open DewClip once before restarting your Mac so the move finishes; if DewClip lives outside `/Applications` and `~/Applications`, open **Settings → General** after updating and turn **Launch at Login** off and back on.
+- **Automatic database update**: The database gains two optional columns and an index automatically; nothing to do.
+- **Unchanged**: No changes to privacy, network use, or data location.
+
 ## 1.3.0 — 2026-12-01
 
 ### New

@@ -1,5 +1,6 @@
 import type { ClipboardEntry } from "../../shared/types";
-import { entryMatchesType, type TypeFilter } from "../../shared/lib/clipboardTypes";
+import { entryKey, entryMatchesType, isEntry, type EntryKey, type TypeFilter } from "../../shared/lib/clipboardTypes";
+import { setBounded } from "../../shared/lib/boundedCache";
 
 /*
  * The loaded part of the history, always in display order and holding only
@@ -28,16 +29,63 @@ export const insertEntry = (
   list: ClipboardEntry[],
   entry: ClipboardEntry,
   filter: TypeFilter | null,
-  hasMore: boolean
+  hasMore: boolean,
+  last = list[list.length - 1],
 ): ClipboardEntry[] => {
-  const rest = list.filter((item) => item.id !== entry.id);
+  const previous = list.find((item) => item.id === entry.id);
+  if (previous && (previous.created_at ?? 0) > (entry.created_at ?? 0)) return list;
+  const rest = previous ? list.filter((item) => item.id !== entry.id) : list;
   if (!entryMatchesType(entry.content_type, filter)) return rest;
+  if (hasMore && (!last || compareEntries(entry, last) > 0)) return rest;
   let at = rest.findIndex((item) => compareEntries(entry, item) < 0);
-  if (at < 0) {
-    if (hasMore) return rest;
-    at = rest.length;
-  }
+  if (at < 0) at = rest.length;
   return [...rest.slice(0, at), entry, ...rest.slice(at)];
+};
+
+export const removeIdentities = (list: ClipboardEntry[], keys: Iterable<EntryKey>): ClipboardEntry[] => {
+  const byId = new Map(Array.from(keys, (key) => [key.id, key]));
+  const next = list.filter((item) => {
+    const key = byId.get(item.id);
+    return !key || !isEntry(item, key);
+  });
+  return next.length === list.length ? list : next;
+};
+
+export function removedEntries() {
+  const entries = new Map<string, true>();
+  const key = (entry: EntryKey) => `${entry.id}:${entry.createdAt}`;
+  return {
+    remember: (entry: EntryKey) => setBounded(entries, key(entry), true, 5000),
+    has: (entry: EntryKey) => entries.has(key(entry)),
+  };
+}
+
+export const promoteEntry = (
+  list: ClipboardEntry[], previous: EntryKey, entry: ClipboardEntry,
+  filter: TypeFilter | null, hasMore: boolean,
+) => insertEntry(list.filter((item) => !isEntry(item, previous) && item.id !== entry.id),
+  entry, filter, hasMore, list[list.length - 1]);
+
+export const restoreDeletedEntry = (
+  list: ClipboardEntry[], identity: EntryKey, entry: ClipboardEntry,
+  filter: TypeFilter | null, hasMore: boolean, boundary?: ClipboardEntry,
+) => isEntry(entry, identity) ? insertEntry(list, entry, filter, hasMore, boundary) : list;
+
+/** Keep mounted cards' row objects when a bulk change didn't touch them. */
+export const reuseRows = (previous: ClipboardEntry[], next: ClipboardEntry[]): ClipboardEntry[] => {
+  const byId = new Map(previous.map((row) => [row.id, row]));
+  return next.map((row) => {
+    const old = byId.get(row.id);
+    if (!old) return row;
+    const fields = Object.keys(row) as (keyof ClipboardEntry)[];
+    if (fields.length !== Object.keys(old).length) return row;
+    return fields.every((field) => {
+      const before = old[field];
+      const after = row[field];
+      return before === after || (Array.isArray(before) && Array.isArray(after) &&
+        before.length === after.length && before.every((value, index) => value === after[index]));
+    }) ? old : row;
+  });
 };
 
 export const removeEntries = (list: ClipboardEntry[], ids: Iterable<number>): ClipboardEntry[] => {
@@ -54,3 +102,19 @@ export const appendPage = (list: ClipboardEntry[], page: ClipboardEntry[]): Clip
 
 /** A refresh reloads everything shown, however long, not just the first page. */
 export const refreshCount = (loaded: number, pageSize: number) => Math.max(pageSize, loaded);
+
+export async function readNextHistoryPage(
+  loaded: ClipboardEntry[], size: number,
+  read: (offset: number, limit: number) => Promise<ClipboardEntry[]>,
+) {
+  const boundary = loaded[loaded.length - 1];
+  const overlap = boundary ? 1 : 0;
+  const page = await read(loaded.length - overlap, size + overlap + 1);
+  if (boundary && (!page[0] || !isEntry(page[0], entryKey(boundary)))) {
+    // SQLite already changed the offset, even if the event is still in transit.
+    const count = loaded.length + size;
+    const prefix = await read(0, count + 1);
+    return { rows: reuseRows(loaded, prefix.slice(0, count)), more: prefix.length > count };
+  }
+  return { rows: appendPage(loaded, page.slice(overlap, overlap + size)), more: page.length > overlap + size };
+}

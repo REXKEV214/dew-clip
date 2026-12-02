@@ -1,0 +1,74 @@
+.edit-textarea {
+  flex: 1;
+  resize: none;
+  font-size: 13.5px;
+  line-height: 20px;
+}
+
+.edit-textarea.is-code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+/* 翻译: 原文 above, 译文 below, the 翻译 button between them. */
+.translate-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 2px var(--space-page) 10px;
+}
+
+.translate-label {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 2px 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.translate-lang {
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+
+.translate-textarea {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.translate-textarea.has-error::placeholder {
+  color: var(--error-ink);
+}
+
+.translate-run {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 9px 0;
+}
+
+.translate-run .glass-button {
+  gap: 4px;
+}
+
+.translate-provider-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 190px;
+  padding: 0 8px;
+  border-radius: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 22px;
+  color: var(--text-secondary);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line);
+}

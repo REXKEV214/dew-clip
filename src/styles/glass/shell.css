@@ -1,0 +1,304 @@
+/* Shell ------------------------------------------------------------------ */
+
+.app-shell {
+  position: relative;
+  display: flex;
+  height: 100%;
+  width: 100%;
+  border-radius: var(--window-radius);
+  overflow: hidden;
+  /* Stands in for the native tint on systems before Liquid Glass. */
+  background: rgba(255, 255, 255, var(--frosted-tint, 0));
+}
+
+.app-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-panel {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  border-left: 0.5px solid var(--glass-line-strong);
+  box-shadow: inset 0.5px 0 0 var(--side-panel-edge);
+}
+
+.side-panel-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Header ----------------------------------------------------------------- */
+
+.app-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 var(--space-page);
+}
+
+.window-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line);
+  transition: background 0.14s ease, box-shadow 0.14s ease, color 0.14s ease;
+}
+
+.window-close:hover {
+  color: var(--text-primary);
+  background: var(--glass-fill-hover);
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line-strong);
+}
+
+.window-close:active {
+  color: var(--text-primary);
+  background: var(--glass-fill-active);
+}
+
+.settings-button {
+  position: relative;
+}
+
+.settings-update-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-icon);
+}
+
+.update-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 var(--space-page) 8px;
+  padding: 4px 6px 4px 10px;
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.update-banner > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.update-banner .icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+.update-dialog .modal-actions {
+  flex-wrap: wrap;
+}
+
+.update-dialog .modal-title,
+.update-notes {
+  overflow-wrap: anywhere;
+}
+
+.update-notes {
+  white-space: pre-wrap;
+  max-height: 9em;
+  overflow: auto;
+  color: var(--text-secondary);
+}
+
+.update-install-reminder {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+  line-height: 1.5;
+}
+
+.update-settings-result {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.update-settings-result:empty {
+  display: none;
+}
+
+.update-up-to-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.app-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.header-actions {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.icon-button {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line);
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.icon-button:hover {
+  background: var(--glass-fill-hover);
+}
+
+.sequential-button {
+  position: relative;
+}
+
+.sequential-count {
+  position: absolute;
+  right: -3px;
+  top: -4px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--accent-control-strong);
+  color: white;
+  font-size: 10px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.icon-button:active {
+  background: var(--glass-fill-active);
+}
+
+.icon-button.is-active {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px rgba(var(--accent-rgb), 0.4);
+}
+
+.icon-button .pin-icon {
+  transition: transform 0.18s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.icon-button.is-pin-top {
+  color: #fff;
+  background: var(--accent-glass-button);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.5), 0 1px 3px rgba(var(--accent-strong-rgb), 0.28);
+}
+
+.icon-button.is-pin-top:hover {
+  background: var(--accent-glass-button-hover);
+  filter: brightness(1.06);
+}
+
+.icon-button.is-pin-top .pin-icon {
+  fill: currentColor;
+  transform: rotate(-45deg);
+}
+
+/* Settings 返回: the arrow points up-left at rest and turns level on hover,
+   over a solid theme-colour fill. */
+.back-button svg {
+  transform: rotate(45deg);
+  transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.back-button:hover {
+  color: #fff;
+  background: linear-gradient(180deg, var(--accent-control-base), var(--accent-control-strong));
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.55), 0 1px 3px rgba(var(--accent-strong-rgb), 0.3);
+}
+
+.back-button:hover svg {
+  transform: rotate(0deg);
+}
+
+.favorites-button {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  width: 48px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 15px;
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.2), rgba(var(--accent-rgb), 0.12));
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px rgba(var(--accent-rgb), 0.34);
+  transition: background 0.14s ease, color 0.26s ease;
+}
+
+/* The solid blue of the open state, faded in so the star turns white
+   smoothly instead of snapping (gradients themselves can't transition). */
+.favorites-button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--accent-glass-button);
+  opacity: 0;
+  transition: opacity 0.26s ease;
+}
+
+.favorites-button svg {
+  fill: currentColor;
+  transition: fill 0.26s ease, stroke 0.26s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.favorites-button:hover {
+  background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.3), rgba(var(--accent-rgb), 0.18));
+}
+
+.favorites-button.is-active {
+  color: #fff;
+}
+
+.favorites-button.is-active::before {
+  opacity: 1;
+}
+
+.favorites-button.is-active svg {
+  animation: star-pop 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes star-pop {
+  0% { transform: scale(0.8); }
+  60% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}

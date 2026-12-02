@@ -76,10 +76,10 @@ pub mod windows_api {
         pub fn get_system_default_app(_ext: &str) -> String {
             "".into()
         }
-        pub fn get_executable_icon(_executable_path: String) -> Result<Option<String>, String> {
+        pub fn get_executable_icon(_executable_path: &str, _cache: &std::path::Path) -> Result<Option<String>, String> {
             Ok(None)
         }
-        pub fn get_file_icon(_file_path: String) -> Result<Option<String>, String> {
+        pub fn get_file_icon(_file_path: &str, _cache: &std::path::Path) -> Result<Option<String>, String> {
             Ok(None)
         }
         pub fn scan_installed_apps() -> Vec<serde_json::Value> {

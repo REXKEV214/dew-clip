@@ -17,6 +17,8 @@ export interface ClipboardEntry {
   is_external?: boolean;
   pinned_order?: number;
   file_preview_exists?: boolean;
+  image_width?: number;
+  image_height?: number;
   /** Search results only: an image found by the text in it. */
   ocr_match?: boolean;
 }

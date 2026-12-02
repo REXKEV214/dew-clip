@@ -19,6 +19,7 @@ use std::os::unix::{
     fs::{OpenOptionsExt, PermissionsExt},
 };
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const BUNDLE_ID: &str = "io.github.rexkev214.dewclip";
 const DEV_BUNDLE_ID: &str = "io.github.rexkev214.dewclip.dev";
@@ -163,6 +164,42 @@ fn is_portable() -> bool {
 pub(crate) enum LoginIdentity {
     Development,
     Release,
+}
+
+pub(crate) struct LoginItemAccess {
+    identity: LoginIdentity,
+    db_path: PathBuf,
+    connection: Mutex<Option<Connection>>,
+}
+
+impl LoginItemAccess {
+    pub fn new(identifier: &str, db_path: PathBuf) -> Self {
+        Self {
+            identity: LoginIdentity::from_config(identifier, cfg!(debug_assertions)),
+            db_path,
+            connection: Mutex::new(None),
+        }
+    }
+
+    /// The first worker reconciles before any settings read or toggle. Native
+    /// ServiceManagement calls leave the shared history connection available.
+    pub fn with_items<T>(
+        &self, home: &Path, identifier: &str,
+        operation: impl FnOnce(&mut Connection, &Path, LoginIdentity) -> AppResult<T>,
+    ) -> AppResult<T> {
+        let mut slot = self.connection.lock().unwrap();
+        let conn = match slot.as_mut() {
+            Some(conn) => conn,
+            None => {
+                let mut conn = Connection::open_with_flags(&self.db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                if let Err(error) = reconcile_on_start(&mut conn, home, identifier, self.identity) {
+                    crate::error!("[autostart] Could not reconcile login items: {error}");
+                }
+                slot.insert(conn)
+            }
+        };
+        operation(conn, home, self.identity)
+    }
 }
 
 impl LoginIdentity {

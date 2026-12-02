@@ -1,0 +1,250 @@
+/*
+ * DewClip. The window sits on one native glass view (NSGlassEffectView,
+ * as in Maccy), and the web layer is transparent over it. Everything drawn here
+ * is translucent on purpose: nothing may turn into a white card. What separates
+ * elements is a hairline and a soft shadow, never an opaque fill.
+ */
+
+:root {
+  --window-radius: 18px;
+  --radius-card: 13px;
+  --radius-control: 9px;
+  --radius-small: 7px;
+
+  --text-primary: rgba(0, 0, 0, 0.86);
+  --text-secondary: rgba(0, 0, 0, 0.58);
+  --text-tertiary: rgba(0, 0, 0, 0.42);
+
+  /* Theme colour (blue by default); shared/lib/accent.ts swaps these. */
+  --accent: #0a84ff;
+  --accent-strong: #0066e0;
+  --accent-ink-dark: #70b8ff;
+  --accent-ink: var(--accent-strong);
+  --accent-icon: var(--accent);
+  --accent-light: #2f97ff;
+  --accent-mid: #0a7bff;
+  --accent-control-light: var(--accent-light);
+  --accent-control-mid: var(--accent-mid);
+  --accent-control-strong: var(--accent-strong);
+  --accent-control-base: var(--accent);
+  --accent-rgb: 10, 132, 255;
+  --accent-strong-rgb: 0, 102, 224;
+  --accent-soft: rgba(var(--accent-rgb), 0.16);
+  --accent-glass-button: linear-gradient(180deg, rgba(var(--accent-rgb), 0.92), rgba(var(--accent-strong-rgb), 0.92));
+  --accent-glass-button-hover: linear-gradient(180deg, rgba(var(--accent-rgb), 0.96), rgba(var(--accent-strong-rgb), 0.96));
+  --danger: #e5372f;
+  --danger-ink: #c42a22;
+  --error-ink: #d7372f;
+  --danger-button: linear-gradient(180deg, #ff5f57, #e5372f);
+
+  --glass-fill: rgba(255, 255, 255, 0.14);
+  --glass-fill-hover: rgba(255, 255, 255, 0.28);
+  --glass-fill-active: rgba(255, 255, 255, 0.38);
+  --glass-line: rgba(0, 0, 0, 0.11);
+  --glass-line-strong: rgba(0, 0, 0, 0.18);
+  --glass-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.62);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 3px 10px rgba(0, 0, 0, 0.05);
+  --glass-shadow-raised: 0 2px 4px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(0, 0, 0, 0.1);
+
+  --popover-fill: rgba(250, 250, 252, 0.72);
+  --popover-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.8);
+  --modal-scrim: rgba(0, 0, 0, 0.1);
+  --picker-scrim: rgba(0, 0, 0, 0.24);
+  --picker-fill: rgba(250, 250, 252, 0.92);
+  --picker-field: rgba(255, 255, 255, 0.65);
+  --picker-field-focus: rgba(255, 255, 255, 0.88);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.2);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
+  --side-panel-edge: rgba(255, 255, 255, 0.4);
+  --search-clear-fill: rgba(0, 0, 0, 0.26);
+  --search-clear-hover: rgba(0, 0, 0, 0.42);
+  --search-hit-fill: rgba(var(--accent-rgb), 0.2);
+  --pause-fill: rgba(232, 159, 36, 0.16);
+  --pause-button-fill: rgba(232, 159, 36, 0.2);
+  --pause-ink: var(--text-primary);
+  --card-rule-color: rgba(0, 0, 0, 0.13);
+  --check-fill: rgba(255, 255, 255, 0.2);
+  --badge-fill: rgba(0, 0, 0, 0.06);
+  --favorite-actions-fill: rgba(250, 250, 252, 0.84);
+  --batch-preview-fill: rgba(255, 255, 255, 0.1);
+  --section-hover: rgba(255, 255, 255, 0.12);
+  --setting-rule: rgba(0, 0, 0, 0.06);
+  --hint-fill: rgba(0, 0, 0, 0.34);
+  --switch-track: rgba(0, 0, 0, 0.14);
+  --segment-track: rgba(0, 0, 0, 0.05);
+  --segment-selected: rgba(255, 255, 255, 0.6);
+  --path-fill: rgba(0, 0, 0, 0.04);
+  --swatch-ring: rgba(255, 255, 255, 0.9);
+  --range-track: rgba(0, 0, 0, 0.12);
+  --brand-gradient: linear-gradient(135deg, #0a84ff 0%, #0057c8 55%, #3a3fd9 100%);
+  --brand-link: #0066e0;
+
+  --space-page: 14px;
+  /* The gap on both sides of a card's dashed line, so names, icons, text and
+     images all sit the same distance from it. */
+  --card-rule-gap: 7px;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --text-primary: rgba(255, 255, 255, 0.94);
+  --text-secondary: rgba(255, 255, 255, 0.74);
+  --text-tertiary: rgba(255, 255, 255, 0.59);
+  --accent-ink: var(--accent-ink-dark);
+  --accent-icon: var(--accent-ink);
+  --accent-soft: rgba(var(--accent-rgb), 0.22);
+  --accent-control-light: color-mix(in srgb, var(--accent-light) 53%, #14151b);
+  --accent-control-mid: color-mix(in srgb, var(--accent-mid) 59%, #14151b);
+  --accent-control-strong: color-mix(in srgb, var(--accent-strong) 63%, #14151b);
+  --accent-control-base: color-mix(in srgb, var(--accent) 59%, #14151b);
+  --accent-glass-button: linear-gradient(180deg, var(--accent-control-base), var(--accent-control-strong));
+  --accent-glass-button-hover: linear-gradient(180deg, var(--accent-control-light), var(--accent-control-strong));
+  --danger: #ff6961;
+  --danger-ink: var(--danger);
+  --error-ink: var(--danger);
+  --danger-button: linear-gradient(180deg, #bf3932, #a62924);
+
+  --glass-fill: rgba(255, 255, 255, 0.07);
+  --glass-fill-hover: rgba(255, 255, 255, 0.12);
+  --glass-fill-active: rgba(255, 255, 255, 0.18);
+  --glass-line: rgba(255, 255, 255, 0.14);
+  --glass-line-strong: rgba(255, 255, 255, 0.23);
+  --glass-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.15);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 3px 10px rgba(0, 0, 0, 0.16);
+  --glass-shadow-raised: 0 2px 4px rgba(0, 0, 0, 0.26), 0 8px 24px rgba(0, 0, 0, 0.32);
+
+  --popover-fill: rgba(34, 34, 40, 0.88);
+  --popover-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.2);
+  --modal-scrim: rgba(0, 0, 0, 0.33);
+  --picker-scrim: rgba(0, 0, 0, 0.48);
+  --picker-fill: rgba(31, 31, 37, 0.96);
+  --picker-field: rgba(255, 255, 255, 0.07);
+  --picker-field-focus: rgba(255, 255, 255, 0.13);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.23);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.38);
+  --side-panel-edge: rgba(255, 255, 255, 0.09);
+  --search-clear-fill: rgba(255, 255, 255, 0.17);
+  --search-clear-hover: rgba(255, 255, 255, 0.3);
+  --search-hit-fill: rgba(var(--accent-rgb), 0.22);
+  --search-hit-ink: var(--accent-ink);
+  --pause-fill: rgba(232, 159, 36, 0.19);
+  --pause-button-fill: rgba(232, 159, 36, 0.24);
+  --pause-ink: #ffd68d;
+  --card-rule-color: rgba(255, 255, 255, 0.19);
+  --check-fill: var(--glass-fill);
+  --badge-fill: var(--glass-fill-hover);
+  --favorite-actions-fill: rgba(40, 40, 47, 0.92);
+  --batch-preview-fill: rgba(0, 0, 0, 0.18);
+  --section-hover: var(--glass-fill-hover);
+  --setting-rule: rgba(255, 255, 255, 0.09);
+  --hint-fill: var(--glass-fill-active);
+  --switch-track: var(--glass-fill-active);
+  --segment-track: rgba(0, 0, 0, 0.24);
+  --segment-selected: rgba(255, 255, 255, 0.18);
+  --path-fill: rgba(0, 0, 0, 0.19);
+  --swatch-ring: rgba(255, 255, 255, 0.73);
+  --range-track: var(--glass-line-strong);
+  --brand-gradient: linear-gradient(135deg, #91caff 0%, #69acff 55%, #aaa5ff 100%);
+  --brand-link: #70b8ff;
+}
+
+/* The document is transparent until React mounts and sets data-theme. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --text-tertiary: GrayText;
+    --accent-ink: var(--accent-ink-dark);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: default;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid rgba(var(--accent-rgb), 0.55);
+  outline-offset: 1px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background: var(--scrollbar-thumb);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  background-clip: padding-box;
+}

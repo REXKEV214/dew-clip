@@ -1,11 +1,9 @@
 use crate::infrastructure::app_path::canonical_app_path;
-use base64::Engine;
 use serde_json::json;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 #[cfg(target_os = "macos")]
 use objc2::rc::autoreleasepool;
@@ -24,55 +22,8 @@ use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 #[link(name = "UniformTypeIdentifiers", kind = "framework")]
 extern "C" {}
 
-static EXECUTABLE_ICON_CACHE: OnceLock<Mutex<IconCache>> = OnceLock::new();
-static FILE_ICON_CACHE: OnceLock<Mutex<IconCache>> = OnceLock::new();
-
-/// Icons kept per cache; file icons are keyed by path, so without a limit the
-/// cache grew with every file ever copied.
-const ICON_CACHE_LIMIT: usize = 256;
-/// Largest icon side sent to the page: cards show icons at 16-30 pt (2x).
-const ICON_PIXELS: u32 = 64;
-
-/// Icons by key, the oldest dropped first past the limit.
-#[derive(Default)]
-struct IconCache {
-    icons: HashMap<String, Option<String>>,
-    order: std::collections::VecDeque<String>,
-}
-
-impl IconCache {
-    fn get(&self, key: &str) -> Option<Option<String>> {
-        self.icons.get(key).cloned()
-    }
-
-    fn insert(&mut self, key: String, icon: Option<String>) {
-        if self.icons.insert(key.clone(), icon).is_none() {
-            self.order.push_back(key);
-        }
-        while self.order.len() > ICON_CACHE_LIMIT {
-            if let Some(oldest) = self.order.pop_front() {
-                self.icons.remove(&oldest);
-            }
-        }
-    }
-}
-
-/// The icon at display size. NSWorkspace icons carry up to 1024 px
-/// representations, which made each one tens to hundreds of KB of base64.
-fn shrink_icon_png(png: Vec<u8>) -> Vec<u8> {
-    let Ok(image) = image::load_from_memory_with_format(&png, image::ImageFormat::Png) else {
-        return png;
-    };
-    if image.width() <= ICON_PIXELS && image.height() <= ICON_PIXELS {
-        return png;
-    }
-    let small = image.resize(ICON_PIXELS, ICON_PIXELS, image::imageops::FilterType::Lanczos3);
-    let mut out = Vec::new();
-    match small.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png) {
-        Ok(()) => out,
-        Err(_) => png,
-    }
-}
+static ICON_WRITER: Mutex<()> = Mutex::new(());
+const ICON_PIXELS: isize = 64;
 
 pub async fn launch_uwp_with_file(
     _package: &str,
@@ -238,136 +189,141 @@ fn normalize_icon_cache_key(path: &str) -> String {
     trimmed.to_string()
 }
 
-fn normalize_file_icon_cache_key(path: &str) -> String {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return String::new();
+/// A directory or app keeps its Finder icon. Ordinary files share the system
+/// icon for their extension, including files with no extension.
+fn file_icon_key(path: &str) -> (String, bool) {
+    let path = Path::new(path);
+    if path.is_dir() || bundle_path_from_target(path).is_some() {
+        return (normalize_icon_cache_key(&path.to_string_lossy()), true);
     }
-
-    let candidate = Path::new(trimmed);
-    if candidate.exists() {
-        return normalize_icon_cache_key(trimmed);
-    }
-
-    candidate
-        .extension()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty())
-        .map(|value| format!(".{}", value.to_ascii_lowercase()))
-        .unwrap_or_else(|| trimmed.to_string())
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    (extension.to_ascii_lowercase(), false)
 }
 
-#[cfg(target_os = "macos")]
-fn image_to_data_url(image: &NSImage) -> Result<Option<String>, String> {
-    autoreleasepool(|_| {
-        let Some(tiff_data) = image.TIFFRepresentation() else {
-            return Ok(None);
-        };
-        let Some(bitmap) = NSBitmapImageRep::imageRepWithData(&tiff_data) else {
-            return Ok(None);
-        };
+fn draw_icon(image: &NSImage) -> Result<Vec<u8>, String> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-        let properties = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(
-            &[] as &[&NSBitmapImageRepPropertyKey],
-            &[] as &[&AnyObject],
-        );
-
-        let png_data = unsafe {
-            bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
-        };
-        let Some(png_data) = png_data else {
-            return Ok(None);
-        };
-
-        Ok(Some(format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(shrink_icon_png(png_data.to_vec()))
-        )))
-    })
+    let bitmap = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), ICON_PIXELS, ICON_PIXELS, 8, 4,
+            true, false, NSDeviceRGBColorSpace, ICON_PIXELS * 4, 32,
+        )
+    }.ok_or("Could not allocate icon bitmap")?;
+    let pixels = bitmap.bitmapData();
+    if pixels.is_null() {
+        return Err("Icon bitmap has no pixels".into());
+    }
+    // The bitmap owns a tightly packed RGBA buffer with the dimensions above.
+    unsafe { pixels.write_bytes(0, (ICON_PIXELS * ICON_PIXELS * 4) as usize) };
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)
+        .ok_or("Could not create icon graphics context")?;
+    let previous = NSGraphicsContext::currentContext();
+    NSGraphicsContext::setCurrentContext(Some(&context));
+    image.drawInRect_fromRect_operation_fraction(
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(ICON_PIXELS as f64, ICON_PIXELS as f64)),
+        NSRect::ZERO, NSCompositingOperation::Copy, 1.0,
+    );
+    NSGraphicsContext::setCurrentContext(previous.as_deref());
+    let properties = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::new();
+    unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties) }
+        .map(|data| data.to_vec()).ok_or_else(|| "Could not encode icon PNG".into())
 }
 
-#[cfg(target_os = "macos")]
-fn get_workspace_icon_for_file(path: &str) -> Result<Option<String>, String> {
-    let normalized = normalize_icon_cache_key(path);
-    if normalized.is_empty() {
-        return Ok(None);
-    }
+fn cached_icon(cache: &Path, key: &str, by_path: bool) -> Result<Option<String>, String> {
+    use sha2::{Digest, Sha256};
 
-    let candidate = Path::new(&normalized);
-    if !candidate.exists() {
-        return Ok(None);
-    }
-
-    autoreleasepool(|_| {
-        let workspace = NSWorkspace::sharedWorkspace();
-        let ns_path = NSString::from_str(&normalized);
-        let image = workspace.iconForFile(&ns_path);
-        image_to_data_url(&image)
-    })
-}
-
-#[cfg(target_os = "macos")]
-#[allow(deprecated)]
-fn get_workspace_icon_for_file_type(path_or_ext: &str) -> Result<Option<String>, String> {
-    let key = normalize_file_icon_cache_key(path_or_ext);
-    if key.is_empty() {
-        return Ok(None);
-    }
-
-    let file_type = key.trim_start_matches('.').trim();
-    if file_type.is_empty() {
-        return Ok(None);
-    }
-
-    autoreleasepool(|_| {
-        let workspace = NSWorkspace::sharedWorkspace();
-        let ns_type = NSString::from_str(file_type);
-        let image = workspace.iconForFileType(&ns_type);
-        image_to_data_url(&image)
-    })
-}
-
-pub fn get_executable_icon(executable_path: String) -> Result<Option<String>, String> {
-    let cache_key = normalize_icon_cache_key(&executable_path);
-    if cache_key.is_empty() {
-        return Ok(None);
-    }
-
-    let cache = EXECUTABLE_ICON_CACHE.get_or_init(|| Mutex::new(IconCache::default()));
-    if let Some(cached) = cache.lock().map_err(|e| e.to_string())?.get(&cache_key) {
-        return Ok(cached);
-    }
-
-    let icon = get_workspace_icon_for_file(&executable_path)?;
-    cache
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(cache_key, icon.clone());
-    Ok(icon)
-}
-
-pub fn get_file_icon(file_path: String) -> Result<Option<String>, String> {
-    let cache_key = normalize_file_icon_cache_key(&file_path);
-    if cache_key.is_empty() {
-        return Ok(None);
-    }
-
-    let cache = FILE_ICON_CACHE.get_or_init(|| Mutex::new(IconCache::default()));
-    if let Some(cached) = cache.lock().map_err(|e| e.to_string())?.get(&cache_key) {
-        return Ok(cached);
-    }
-
-    let icon = if Path::new(file_path.trim()).exists() {
-        get_workspace_icon_for_file(&file_path)?
+    let namespace = if by_path { "path" } else { "extension" };
+    let hash = Sha256::digest(format!("{namespace}:{key}").as_bytes());
+    let versioned_path = || cache.join(format!("{hash:x}"))
+        .join(format!("{}.png", icon_source_version(Path::new(key))));
+    let mut path = if by_path {
+        versioned_path()
     } else {
-        get_workspace_icon_for_file_type(&file_path)?
+        cache.join(format!("{hash:x}.png"))
     };
+    if !path.is_file() {
+        // Concurrent requests (including from the capsule) share one renderer.
+        let _guard = ICON_WRITER.lock().unwrap();
+        if by_path {
+            if !Path::new(key).exists() { return Ok(None); }
+            path = versioned_path();
+        }
+        if !path.is_file() {
+            let bytes = autoreleasepool(|_| {
+                let workspace = NSWorkspace::sharedWorkspace();
+                let name = NSString::from_str(key);
+                #[allow(deprecated)]
+                let image = if by_path {
+                    workspace.iconForFile(&name)
+                } else {
+                    workspace.iconForFileType(&name)
+                };
+                draw_icon(&image)
+            })?;
+            let dir = path.parent().expect("icon cache file has a parent");
+            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+            crate::app::commands::thumbnail_cmd::write_atomically(&path, &bytes)
+                .map_err(|error| error.to_string())?;
+            if by_path {
+                for previous in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+                    let previous = previous.path();
+                    if previous != path && previous.extension().is_some_and(|ext| ext == "png") {
+                        let _ = std::fs::remove_file(previous);
+                    }
+                }
+            }
+        }
+    }
+    path.into_os_string().into_string().map(Some).map_err(|_| "Icon cache path is not UTF-8".into())
+}
 
-    cache
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(cache_key, icon.clone());
-    Ok(icon)
+fn icon_source_version(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut mark = |source: &Path| {
+        if let Ok(meta) = source.metadata() {
+            hash.update(source.as_os_str().as_encoded_bytes());
+            for value in [meta.ino(), meta.len(), meta.ctime() as u64, meta.ctime_nsec() as u64] {
+                hash.update(value.to_le_bytes());
+            }
+        }
+    };
+    mark(path);
+    mark(&path.join("Icon\r"));
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app")) {
+        let info = path.join("Contents/Info.plist");
+        let resources = path.join("Contents/Resources");
+        mark(&info);
+        mark(&resources.join("Assets.car"));
+        if let Ok(plist::Value::Dictionary(dict)) = plist::Value::from_file(info) {
+            if let Some(name) = dict.get("CFBundleIconFile").and_then(plist::Value::as_string) {
+                let mut icon = resources.join(name);
+                if icon.extension().is_none() { icon.set_extension("icns"); }
+                mark(&icon);
+            }
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
+pub fn get_executable_icon(executable_path: &str, cache: &Path) -> Result<Option<String>, String> {
+    let path = normalize_icon_cache_key(executable_path);
+    if path.is_empty() {
+        return Ok(None);
+    }
+    cached_icon(cache, &path, true)
+}
+
+pub fn get_file_icon(file_path: &str, cache: &Path) -> Result<Option<String>, String> {
+    let file_path = file_path.trim();
+    if file_path.is_empty() {
+        return Ok(None);
+    }
+    let (key, by_path) = file_icon_key(file_path);
+    cached_icon(cache, &key, by_path)
 }
 
 #[cfg(target_os = "macos")]
@@ -476,36 +432,57 @@ mod association_tests {
 
 #[cfg(test)]
 mod icon_tests {
-    use super::{shrink_icon_png, IconCache, ICON_CACHE_LIMIT, ICON_PIXELS};
+    use super::*;
 
-    fn png(side: u32) -> Vec<u8> {
-        let mut out = Vec::new();
-        image::DynamicImage::new_rgba8(side, side)
-            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-            .unwrap();
-        out
+    #[test]
+    fn png_icons_are_drawn_at_display_size() {
+        autoreleasepool(|_| {
+            let workspace = NSWorkspace::sharedWorkspace();
+            let icon = workspace.iconForFile(&NSString::from_str("/System/Applications/TextEdit.app"));
+            let png = draw_icon(&icon).unwrap();
+            let decoded = image::load_from_memory(&png).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (64, 64));
+        });
     }
 
     #[test]
-    fn icons_are_sent_at_display_size() {
-        let small = image::load_from_memory(&shrink_icon_png(png(512))).unwrap();
-        assert_eq!((small.width(), small.height()), (ICON_PIXELS, ICON_PIXELS));
-        let tiny = png(32);
-        assert_eq!(shrink_icon_png(tiny.clone()), tiny);
-        assert_eq!(shrink_icon_png(b"not a png".to_vec()), b"not a png".to_vec());
-    }
-
-    #[test]
-    fn the_icon_cache_drops_the_oldest_past_its_limit() {
-        let mut cache = IconCache::default();
-        for index in 0..ICON_CACHE_LIMIT + 10 {
-            cache.insert(format!("/file/{index}"), None);
+    fn file_icons_share_extensions_but_keep_directory_and_application_paths() {
+        let dir = std::env::temp_dir().join(format!("dewclip-icons-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let folder = dir.join("folder.pdf");
+        let app = dir.join("Example.app");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&app).unwrap();
+        let cache = dir.join("icons");
+        let first = dir.join("first.TXT");
+        let second = dir.join("other.txt");
+        for file in [&first, &second] {
+            std::fs::write(file, "icon test").unwrap();
         }
-        assert_eq!(cache.icons.len(), ICON_CACHE_LIMIT);
-        assert!(cache.get("/file/0").is_none());
-        assert!(cache.get(&format!("/file/{}", ICON_CACHE_LIMIT + 9)).is_some());
-        // Replacing a key does not count twice.
-        cache.insert(format!("/file/{}", ICON_CACHE_LIMIT + 9), Some("icon".into()));
-        assert_eq!(cache.order.len(), ICON_CACHE_LIMIT);
+        let icon = |path: &Path| get_file_icon(path.to_str().unwrap(), &cache).unwrap().unwrap();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| icon(&first));
+            let second = scope.spawn(|| icon(&second));
+            assert_eq!(first.join().unwrap(), second.join().unwrap());
+        });
+        assert_ne!(icon(&first), icon(&folder));
+        assert_ne!(icon(&folder), icon(&app));
+        assert_eq!(icon(&app), get_executable_icon(app.to_str().unwrap(), &cache).unwrap().unwrap());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 3);
+        let folder_icon = icon(&folder);
+        std::fs::write(folder.join("Icon\r"), []).unwrap();
+        assert_ne!(icon(&folder), folder_icon);
+        let resources = app.join("Contents/Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIconFile".into(), "Example".into());
+        plist::Value::Dictionary(info).to_file_binary(app.join("Contents/Info.plist")).unwrap();
+        let resource = resources.join("Example.icns");
+        std::fs::write(&resource, []).unwrap();
+        let previous = icon(&app);
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/app.icns"), &resource).unwrap();
+        assert_ne!(icon(&app), previous);
+        assert_eq!(icon(&first), icon(&second));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

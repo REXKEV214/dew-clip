@@ -2,20 +2,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{App, AppHandle, Manager};
 
 use crate::app::appearance::{self, AppearancePreference};
+#[cfg(debug_assertions)]
+use crate::app::history_diagnostics::Diagnostics;
 use crate::app::window_manager::{maybe_open_devtools, toggle_window};
-use crate::app_state::{AppDataDir, EncryptionQueueState, PasteQueue, SessionHistory, SettingsState};
+use crate::app_state::{AppDataDir, PasteQueue, SessionHistory, SettingsState};
 use crate::database::{self, DbState};
 use crate::global_state::*;
 use crate::info;
 #[cfg(target_os = "macos")]
-use crate::infrastructure::macos_api::login_item::LoginIdentity;
+use crate::infrastructure::macos_api::login_item::LoginItemAccess;
 use crate::infrastructure::macos_api::window::{self as panel, WindowPinMode, PIN_MODE_KEY};
 use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
 use crate::infrastructure::repository::settings_repo::{
     SettingsRepository, SqliteSettingsRepository,
 };
 use crate::infrastructure::repository::tag_repo::SqliteTagRepository;
-use crate::services::encryption_queue::init_encryption_queue;
 use crate::services::sensitive_align::spawn_sensitive_alignment;
 use crate::services::updater;
 
@@ -94,6 +95,12 @@ fn register_macos_pinned_escape_monitor(app_handle: AppHandle) {
 
 pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
+    #[cfg(debug_assertions)]
+    let diagnostics = app_handle.try_state::<Diagnostics>();
+    #[cfg(debug_assertions)]
+    if diagnostics.is_some() {
+        Diagnostics::observe_shows(&app_handle);
+    }
 
     #[cfg(target_os = "macos")]
     register_macos_pinned_escape_monitor(app_handle.clone());
@@ -103,12 +110,81 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize GLOBAL_APP_HANDLE
     let _ = GLOBAL_APP_HANDLE.set(app_handle.clone());
 
-    // 1. Data Directory
-    let mut app_dir = resolve_data_dir(app)?;
-    let mut update_cache = updater::UpdateCache::new(update_cache_path(
-        app.path().app_cache_dir()?,
-        cfg!(all(target_os = "macos", debug_assertions)),
+    let (app_dir, update_cache) = initialize_storage(
+        app,
+        #[cfg(debug_assertions)]
+        diagnostics.as_deref(),
+    )?;
+    let db_path = app_dir.join("clipboard.db");
+    let conn = open_history_database(
+        &db_path,
+        #[cfg(debug_assertions)]
+        diagnostics.as_deref(),
+    )?;
+
+    let conn_arc = std::sync::Arc::new(std::sync::Mutex::new(conn));
+    let settings_repo = SqliteSettingsRepository::new(conn_arc.clone());
+
+    // 4. Avoid stale persisted pin state causing unexpected always-on-top behavior.
+    let _ = settings_repo.set("app.window_pinned", "false");
+
+    let settings = load_settings(&settings_repo)?;
+
+    // 5. App State Management
+    crate::app::commands::thumbnail_cmd::init_thumbnail_cache(app.handle());
+    crate::app::data_directory::prepare_session(&app_dir)?;
+    setup_state(app, conn_arc.clone(), &settings, app_dir.clone());
+    #[cfg(target_os = "macos")]
+    app.manage(LoginItemAccess::new(
+        &app.config().identifier,
+        db_path,
     ));
+    #[cfg(debug_assertions)]
+    let lock_start = std::time::Instant::now();
+    let conn = conn_arc.lock().unwrap();
+    #[cfg(debug_assertions)]
+    let lock_wait = lock_start.elapsed();
+    let result = updater::UpdateState::read_settings(app.package_info().version.clone(), &conn, update_cache);
+    drop(conn);
+    #[cfg(debug_assertions)]
+    if let Some(probe) = &diagnostics {
+        probe.record_startup_lock(lock_wait);
+    }
+    let (update_state, startup_verification) = result?;
+    app.manage(update_state);
+
+    app.manage(crate::services::recording_pause::RecordingPause::default());
+    crate::services::clipboard::start_session_file_sweeper(app.handle().clone());
+    spawn_sensitive_alignment(app_handle.clone());
+
+    start_window_and_services(
+        app, &settings, startup_verification,
+        #[cfg(debug_assertions)]
+        diagnostics.as_deref(),
+    )
+}
+
+fn initialize_storage(
+    app: &App,
+    #[cfg(debug_assertions)] diagnostics: Option<&Diagnostics>,
+) -> Result<(std::path::PathBuf, updater::UpdateCache), Box<dyn std::error::Error>> {
+    let regular_storage_paths = || -> Result<_, Box<dyn std::error::Error>> {
+        Ok((
+            resolve_data_dir(app)?,
+            update_cache_path(
+                app.path().app_cache_dir()?,
+                cfg!(all(target_os = "macos", debug_assertions)),
+            ),
+        ))
+    };
+    #[cfg(debug_assertions)]
+    let (mut app_dir, cache_dir) = match diagnostics {
+        Some(diagnostics) => (diagnostics.root.clone(), diagnostics.root.join("cache/updates")),
+        None => regular_storage_paths()?,
+    };
+    #[cfg(not(debug_assertions))]
+    let (mut app_dir, cache_dir) = regular_storage_paths()?;
+    let mut update_cache = updater::UpdateCache::new(cache_dir);
     update_cache.exclude_data_dir(&app_dir);
 
     // 2. Logger Initialization
@@ -118,8 +194,17 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // 2b. Local-at-rest encryption (AES-GCM + OS key store)
     crate::infrastructure::encryption::init(&app_dir);
 
-    if portable_data_dir().is_none() {
-        let default = default_app_data_dir(app.path())?;
+    let requested_move_root = || {
+        #[cfg(debug_assertions)]
+        if diagnostics.is_some() {
+            return Ok(None);
+        }
+        if portable_data_dir().is_some() {
+            return Ok(None);
+        }
+        default_app_data_dir(app.path()).map(Some)
+    };
+    if let Some(default) = requested_move_root()? {
         match crate::app::data_directory::apply_requested_move(&default, &app_dir) {
             Ok(Some(path)) => {
                 app_dir = path;
@@ -135,15 +220,27 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    Ok((app_dir, update_cache))
+}
 
-    // 3. Database Initialization
-    let db_path = app_dir.join("clipboard.db");
+fn open_history_database(
+    db_path: &std::path::Path,
+    #[cfg(debug_assertions)] diagnostics: Option<&Diagnostics>,
+) -> Result<rusqlite::Connection, Box<dyn std::error::Error>> {
     let db_path_str = db_path.to_string_lossy();
     let conn = database::init_db(&db_path_str).map_err(|e| {
         let err_msg = format!("无法打开记录存储。\n详情：{}", e);
         eprintln!("DewClip Startup Error: {}", err_msg);
         e
     })?;
+    #[cfg(debug_assertions)]
+    let conn = {
+        let mut conn = conn;
+        if let Some(diagnostics) = diagnostics {
+            diagnostics.prepare_db(&mut conn)?;
+        }
+        conn
+    };
 
     #[cfg(not(feature = "portable"))]
     {
@@ -153,51 +250,39 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             Err(e) => eprintln!(">>> [STARTUP] Legacy encryption migration warning: {}", e),
         }
     }
+    Ok(conn)
+}
 
-    let conn_arc = std::sync::Arc::new(std::sync::Mutex::new(conn));
-    let settings_repo = SqliteSettingsRepository::new(conn_arc.clone());
-
-    // 4. Avoid stale persisted pin state causing unexpected always-on-top behavior.
-    let _ = settings_repo.set("app.window_pinned", "false");
-
-    let settings = load_settings(&settings_repo)?;
-
-    // 5. App State Management
-    crate::app::commands::thumbnail_cmd::init_thumbnail_cache(app.handle());
-    crate::app::data_directory::prepare_session(&app_dir)?;
-    setup_state(app, conn_arc.clone(), &settings, app_dir.clone());
-    #[cfg(target_os = "macos")]
-    app.manage(LoginIdentity::from_config(
-        &app.config().identifier,
-        cfg!(debug_assertions),
-    ));
-    app.manage(updater::UpdateState::load(
-        app.package_info().version.clone(),
-        &conn_arc.lock().unwrap(),
-        update_cache,
-    )?);
-    updater::cleanup_update_mounts();
-    app.manage(crate::services::recording_pause::RecordingPause::default());
-    crate::services::clipboard::start_session_file_sweeper(app.handle().clone());
-    app.manage(EncryptionQueueState(init_encryption_queue(app_handle.clone())));
-    spawn_sensitive_alignment(app_handle.clone());
-
+fn start_window_and_services(
+    app: &mut App,
+    settings: &StartupSettings,
+    startup_verification: updater::StartupVerification,
+    #[cfg(debug_assertions)] diagnostics: Option<&Diagnostics>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app_handle = app.handle().clone();
     // 6. App Visibility
-    apply_initial_dock_visibility(app, &settings);
+    apply_initial_dock_visibility(app, settings);
 
     // 7. Window Initialization (Pinned/Focus)
     appearance::init(&app_handle, settings.appearance);
-    setup_main_window(app, &settings)?;
-    crate::app::capsule::create_window(&app_handle);
-
-    // 8. Background Services & Monitors
-    start_services(app, &settings, app_handle.clone());
+    setup_main_window(app, settings)?;
+    #[cfg(debug_assertions)]
+    let start_services_normally = diagnostics.is_none();
+    #[cfg(not(debug_assertions))]
+    let start_services_normally = true;
+    if start_services_normally {
+        crate::app::capsule::create_window(&app_handle);
+        start_services(app, settings, app_handle.clone());
+    }
 
     // 9. Tray Setup
     crate::app::tray::setup_tray(app, settings.hide_tray_icon)?;
-    #[cfg(target_os = "macos")]
-    register_macos_wake_handler(app_handle.clone());
-    updater::start_scheduler(app_handle, settings.first_open);
+    updater::verify_on_startup(app_handle.clone(), startup_verification, start_services_normally);
+    if start_services_normally {
+        #[cfg(target_os = "macos")]
+        register_macos_wake_handler(app_handle.clone());
+        updater::start_scheduler(app_handle, settings.first_open);
+    }
 
     Ok(())
 }
@@ -313,6 +398,8 @@ pub struct StartupSettings {
     pub window_height: Option<f64>,
     pub main_hotkey: String,
     pub window_position_mode: String,
+    pub last_position: String,
+    pub fixed_position: String,
     pub window_pin_mode: WindowPinMode,
     /// No window has been shown yet: a new user, or settings just restored.
     pub first_open: bool,
@@ -355,6 +442,8 @@ pub(crate) fn load_settings(repo: &SqliteSettingsRepository) -> rusqlite::Result
         hide_tray_icon: flag("app.hide_tray_icon", false),
         hide_dock_icon: flag("app.hide_dock_icon", false),
         window_pinned: flag("app.window_pinned", false),
+        last_position: get(crate::app::window_positions::LAST_KEY, ""),
+        fixed_position: get(crate::app::window_positions::FIXED_KEY, ""),
         window_width: size("app.window_logical_width"),
         window_height: size("app.window_logical_height"),
         main_hotkey: get("app.hotkey", "Alt+Z"),
@@ -392,6 +481,9 @@ fn setup_state(
     let repo = SqliteClipboardRepository::new(conn_arc.clone());
     let settings_repo = SqliteSettingsRepository::new(conn_arc.clone());
     let tag_repo = SqliteTagRepository::new(conn_arc.clone());
+    app.manage(crate::app::window_positions::WindowPositions::new(
+        &s.last_position, &s.fixed_position, SqliteSettingsRepository::new(conn_arc.clone()),
+    ));
     app.manage(DbState {
         conn: conn_arc,
         repo,
@@ -409,6 +501,9 @@ fn setup_state(
 }
 
 pub(crate) fn settings_state_from(s: &StartupSettings) -> SettingsState {
+    let mut cleanup = crate::services::clipboard::CaptureCleanup::default();
+    cleanup.set_global(&s.cleanup_rules);
+    cleanup.set_apps(&s.app_cleanup_policies);
     SettingsState {
         persistent: AtomicBool::new(s.persistent),
         history_retention_days: AtomicU64::new(s.history_retention_days),
@@ -420,8 +515,7 @@ pub(crate) fn settings_state_from(s: &StartupSettings) -> SettingsState {
         capture_rich_text: AtomicBool::new(true),
         silent_start: AtomicBool::new(s.silent_start),
         delete_after_paste: AtomicBool::new(s.delete_after_paste),
-        cleanup_rules: std::sync::Mutex::new(s.cleanup_rules.clone()),
-        app_cleanup_policies: std::sync::Mutex::new(s.app_cleanup_policies.clone()),
+        cleanup: std::sync::Mutex::new(cleanup),
         sequential_paste_hotkey: std::sync::Mutex::new(s.sequential_hotkey.clone()),
         hide_tray_icon: AtomicBool::new(s.hide_tray_icon),
         hide_dock_icon: AtomicBool::new(s.hide_dock_icon),
@@ -464,7 +558,17 @@ fn setup_main_window(app: &App, s: &StartupSettings) -> Result<(), Box<dyn std::
 
     let config = app.config().app.windows.iter().find(|window| window.label == "main")
         .expect("Missing main window configuration");
-    let window = tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+    let builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
+    #[cfg(debug_assertions)]
+    let builder = if app.try_state::<Diagnostics>().is_some() {
+        builder
+            .incognito(true)
+            .devtools(true)
+            .initialization_script("window.__DEWCLIP_HISTORY_DIAGNOSTICS__ = true;")
+    } else {
+        builder
+    };
+    let window = builder.build()?;
     if let (Some(w), Some(h)) = (s.window_width, s.window_height) {
         if w >= 300.0 && h >= 300.0 {
             let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
@@ -504,28 +608,20 @@ fn setup_main_window(app: &App, s: &StartupSettings) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn reconcile_login_items(app: &App) -> crate::error::AppResult<()> {
-    use crate::infrastructure::macos_api::login_item;
-    let home = app.path().home_dir()?;
-    let db = app.state::<DbState>();
-    let mut conn = db.conn.lock().unwrap();
-    login_item::reconcile_on_start(
-        &mut conn,
-        &home,
-        &app.config().identifier,
-        *app.state::<LoginIdentity>(),
-    )
-}
-
-
-
 fn start_services(app: &App, s: &StartupSettings, app_handle: AppHandle) {
     crate::services::clipboard::start_clipboard_monitor(app_handle.clone());
 
     #[cfg(target_os = "macos")]
-    if let Err(error) = reconcile_login_items(app) {
-        crate::error!("[autostart] Could not reconcile login items: {error}");
+    {
+        let app = app.handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let start = || app.state::<LoginItemAccess>().with_items(
+                &app.path().home_dir()?, &app.config().identifier, |_, _, _| Ok(()),
+            );
+            if let Err(error) = start() {
+                crate::error!("[autostart] Could not start login item reconciliation: {error}");
+            }
+        });
     }
     // Register initial hotkey
     let hotkey_str = s.main_hotkey.clone();

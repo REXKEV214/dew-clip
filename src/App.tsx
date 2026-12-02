@@ -4,13 +4,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import AppHeader from "./features/app/AppHeader";
-import SearchBox, { type SearchBoxHandle } from "./features/app/SearchBox";
+import { HistorySearchBox } from "./features/app/SearchBox";
+import { useCardContextMenu } from "./features/app/useCardContextMenu";
+import { useFavoriteDialog } from "./features/app/useFavoriteDialog";
+import { useHistorySearchDraft } from "./features/app/useHistorySearchDraft";
+import { useWindowPin } from "./features/app/useWindowPin";
 import TypeTabs from "./features/app/TypeTabs";
 import FixedPositionBanner from "./features/app/FixedPositionBanner";
 import RecordingPauseBanner, { useRecordingPause } from "./features/app/RecordingPauseBanner";
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
+import { blurPanelButtonOnShow, createPanelShows } from "./features/app/panelShows";
 import { useHistorySelection } from "./features/app/useHistorySelection";
 import { useSidePanel } from "./features/app/useSidePanel";
 import { usePasteActions } from "./features/app/usePasteActions";
@@ -20,7 +25,7 @@ import { useUpdateStatus } from "./features/app/useUpdateStatus";
 import { UpdateBanner, UpdateDialog } from "./features/app/UpdateNotice";
 import { useShortcutBadges } from "./features/app/useShortcutBadges";
 import ClipboardCard from "./features/clipboard/ClipboardCard";
-import ClipboardList, { type ClipboardListHandle } from "./features/clipboard/ClipboardList";
+import ClipboardList, { type CardSelection, type ClipboardListHandle } from "./features/clipboard/ClipboardList";
 import FavoritesPanel, { type FavoritesPanelHandle } from "./features/favorites/FavoritesPanel";
 import AddFavoriteDialog from "./features/favorites/AddFavoriteDialog";
 import EditPanel from "./features/edit/EditPanel";
@@ -50,33 +55,26 @@ import PermissionOnboarding from "./shared/components/PermissionOnboarding";
 import { ConfirmDialog, ToastContainer } from "./shared/components/Overlays";
 import { useContextMenuBlock } from "./shared/hooks/useContextMenuBlock";
 import { useFocusCoordinator } from "./shared/hooks/useFocusCoordinator";
-import { useLiveSearch } from "./shared/hooks/useLiveSearch";
-import { isTextEntry, type TypeFilter } from "./shared/lib/clipboardTypes";
-import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "./shared/lib/nativeMenu";
+import type { TypeFilter } from "./shared/lib/clipboardTypes";
 import { isTauriRuntime } from "./shared/lib/tauriRuntime";
 import { getHotkeyDisplayTokens } from "./shared/lib/hotkeyDisplay";
 import { formatError } from "./shared/lib/errorMessage";
 import { mirrorAppearance } from "./shared/lib/appearance";
-import type { ClipboardEntry, SidePanelKind, WindowPinMode } from "./shared/types";
+import type { ClipboardEntry, SidePanelKind } from "./shared/types";
 
 /** How much the CSS tint shows on systems with frosted glass only. */
 const FROSTED_TINT_MAX = 0.72;
 /** Longer than the side panel's animation, so its in-between widths aren't saved. */
 const WINDOW_SIZE_SAVE_DELAY_MS = 500;
-const SEARCH_DELAY_MS = 150;
-const PIN_MODE_KEY = "app.window_pin_mode";
-
-const normalizePinMode = (value?: string): WindowPinMode => value === "normal" ? "normal" : "always_on_top";
 
 const App = () => {
   useFocusCoordinator();
   useContextMenuBlock();
 
   const settings = useSettings();
-  const { t, flag, values, ready, save, remember } = settings;
+  const { t, flag, values, ready, save } = settings;
   const { toasts, pushToast, confirmDialog, openConfirm, closeConfirm } = useOverlays(t);
   const ignoredApps = useIgnoredApps(settings, pushToast);
-  const addIgnoredApp = ignoredApps.add;
   const recordingPause = useRecordingPause();
   const queue = useSequentialQueue();
   const sequentialActive = queue.kind !== "inactive";
@@ -88,19 +86,10 @@ const App = () => {
   const [showSettings, setShowSettings] = useState(false);
   const showSettingsRef = useRef(showSettings);
   showSettingsRef.current = showSettings;
-  const liveSearch = useLiveSearch(SEARCH_DELAY_MS);
-  const { draft, search, clear: resetSearch } = liveSearch;
+  const { liveSearch, searchRef, hasSearchText, isSearchPending, flushSearch } = useHistorySearchDraft();
+  const { search, clear: resetSearch } = liveSearch;
   const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
-  const [isWindowPinned, setIsWindowPinned] = useState(false);
-  const pinMode = normalizePinMode(values[PIN_MODE_KEY]);
-  const pinModeRef = useRef(pinMode);
-  useEffect(() => { pinModeRef.current = pinMode; }, [pinMode]);
-  const windowPinnedRef = useRef(isWindowPinned);
-  const pinModeChange = useRef(Promise.resolve());
-  const updateWindowPinned = useCallback((pinned: boolean) => {
-    windowPinnedRef.current = pinned;
-    setIsWindowPinned(pinned);
-  }, []);
+  const { isWindowPinned, windowPinnedRef, pinMode, togglePinned, selectPinMode } = useWindowPin(settings, pushToast);
   const [settingFixedPosition, setSettingFixedPosition] = useState(false);
   const updateError = () => pushToast(t("update_failed"));
   const updates = useUpdateStatus(() => !settingFixedPosition && !hasOpenDialog(), updateError);
@@ -113,22 +102,27 @@ const App = () => {
   const [translationConfig, setTranslationConfig] = useState<TranslationConfig | null>(null);
   const canTranslate = translationConfig?.available ?? false;
 
-  const pushToastRef = useRef(pushToast);
-  pushToastRef.current = pushToast;
-  const tRef = useRef(t);
-  tRef.current = t;
-
-  const searchRef = useRef<SearchBoxHandle | null>(null);
   const listRef = useRef<ClipboardListHandle | null>(null);
+  const publishHistoryRef = useRef(true);
+  const [visibilityRevision, reviseVisibility] = useState(0);
+  const [longHidden, setLongHidden] = useState(false);
+  const hiddenAt = useRef<number | null>(null);
+  const [historyShow, setHistoryShow] = useState<AbortSignal | null>(null);
+  const canPublishHistory = useCallback(
+    () => publishHistoryRef.current && document.visibilityState === "visible",
+    [],
+  );
 
-  const { items, hasMore, loading, loaded, settled, loadMore, refetch, removeItems } = useHistory(
+  const { items, hasMore, loading, loaded, settled, readyForViewport, loadMore, refetch, removeItems, deleteOne } = useHistory(
     search,
     typeFilter,
-    ready
+    canPublishHistory,
+    visibilityRevision,
+    longHidden,
   );
   const { panel, open: openPanel, close: closePanel } = useSidePanel();
   const batchMode = panel.kind === "batch";
-  const searchPending = draft.trim() !== search || !settled;
+  const searchPending = isSearchPending(settled);
   const openQueuePanel = useCallback(() => {
     setShowSettings(false);
     setEditing(null);
@@ -174,20 +168,7 @@ const App = () => {
     );
   }, []);
 
-  const [favoriteDialog, setFavoriteDialog] = useState<{
-    item: ClipboardEntry; headingKey: string; handoff?: ModalHandoff;
-  } | null>(null);
-  const favoriteDialogOpen = useRef(false);
-  const addFavorite = useCallback((item: ClipboardEntry, headingKey: string, handoff?: ModalHandoff) => {
-    if (favoriteDialogOpen.current) return false;
-    favoriteDialogOpen.current = true;
-    setFavoriteDialog({ item, headingKey, handoff });
-    return true;
-  }, []);
-  const closeFavoriteDialog = useCallback(() => {
-    favoriteDialogOpen.current = false;
-    setFavoriteDialog(null);
-  }, []);
+  const { favoriteDialog, addFavorite, closeFavoriteDialog } = useFavoriteDialog();
 
   // Batch mode has no keyboard pick: a highlighted card would look ticked.
   const startBatch = useCallback(
@@ -217,80 +198,9 @@ const App = () => {
     setBatchItems((prev) => refreshSelection(prev, items));
   }, [items]);
 
-  // 分享: the system share menu, anchored to the card (right-click menu's last item).
-  const shareEntry = useCallback(
-    (item: ClipboardEntry) => {
-      const card = document.getElementById(`clipboard-item-${item.id}`);
-      const anchor = card?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 0);
-      invoke("share_content", {
-        id: item.id,
-        content: item.content,
-        contentType: item.content_type,
-        anchor: { x: anchor.left, y: anchor.top, width: anchor.width, height: anchor.height },
-      }).catch((error) => {
-        const text = String(error);
-        pushToast(text.includes("file_missing") ? t("file_missing") : t("share_failed") + text, 3000);
-      });
-    },
-    [pushToast, t]
-  );
-
-  const showCardMenu = useCallback(
-    (item: ClipboardEntry) => {
-      // 打开: the entry in its default app (set per type in Settings), first for every type.
-      const open: NativeMenuItem = {
-        text: t("open"),
-        action: () =>
-          void invoke("open_content", { ...entryKey(item), content: item.content, contentType: item.content_type }).catch(
-            (error) => {
-              const text = String(error);
-              pushToast(text.includes("file_missing") ? t("file_missing") : t("open_failed") + text, 3000);
-            }
-          ),
-      };
-      const batch: NativeMenuItem = { text: t("batch_paste"), action: () => startBatch(item) };
-      const favorite = (key: string): NativeMenuItem => ({
-        text: t(key), modalAction: (handoff) => addFavorite(item, key, handoff),
-      });
-      let menu: NativeMenuItem[];
-      if (isTextEntry(item.content_type)) {
-        menu = [
-          {
-            text: t("paste_format"),
-            children: [
-              { text: t("paste_format_original"), action: () => void paste(item, "original") },
-              { text: t("paste_format_plain"), action: () => void paste(item, "plain") },
-              { text: t("paste_format_markdown"), action: () => void paste(item, "markdown") },
-            ],
-          },
-          favorite("add_favorite_text"),
-          batch,
-        ];
-      } else if (item.content_type === "image") {
-        // 粘贴为文字 lives on the card's own 文 button now.
-        menu = [favorite("add_favorite_image"), batch];
-      } else if (item.content_type === "video") {
-        menu = [favorite("add_favorite_video"), batch];
-      } else {
-        menu = [favorite("add_favorite_file"), batch];
-      }
-      if (sequentialActive) {
-        menu.push({
-          text: t("sequential_add_to_queue"),
-          action: () => void invoke("enqueue_sequential_entry", { entry: entryKey(item) }).catch(sequentialFailed),
-        });
-      }
-      const share: NativeMenuItem = { text: t("share"), action: () => shareEntry(item) };
-      const path = item.source_app_path?.trim();
-      const ignoreApp: NativeMenuItem = {
-        text: t("stop_recording_this_app"),
-        enabled: Boolean(path),
-        action: path ? () => addIgnoredApp(item.source_app, path, t("ignored_apps_added")) : undefined,
-      };
-      void showNativeMenu([open, ...menu, ignoreApp, share]);
-    },
-    [addFavorite, addIgnoredApp, paste, pushToast, sequentialActive, sequentialFailed, shareEntry, startBatch, t]
-  );
+  const showCardMenu = useCardContextMenu({
+    t, pushToast, paste, startBatch, addFavorite, addIgnoredApp: ignoredApps.add, sequentialActive, sequentialFailed,
+  });
 
   const pasteImageTextEntry = useCallback(
     (item: ClipboardEntry) => void pasteImageText(item),
@@ -325,14 +235,11 @@ const App = () => {
 
   const deleteEntry = useCallback(
     (item: ClipboardEntry) => {
-      const identity = entryKey(item);
-      removeItems([identity]);
-      invoke("delete_clipboard_entry", { ...identity }).catch((error) => {
+      void deleteOne(item).catch((error) => {
         pushToast(t("delete_failed") + String(error), 3000);
-        void refetch(true);
       });
     },
-    [pushToast, refetch, removeItems, t]
+    [deleteOne, pushToast, t]
   );
 
   const closeSidePanel = useCallback(() => {
@@ -479,11 +386,11 @@ const App = () => {
 
   const dismiss = useCallback((inSearch: boolean) => {
     if (settingFixedPosition) return true;
-    if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !(draft || search))) {
+    if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !hasSearchText())) {
       if (!favoritesRef.current?.dismiss()) closeSidePanel();
       return true;
     }
-    if (!showSettings && panel.kind !== "edit" && panel.kind !== "translate" && (draft || search)) {
+    if (!showSettings && panel.kind !== "edit" && panel.kind !== "translate" && hasSearchText()) {
       clearSearch();
       return true;
     }
@@ -501,7 +408,7 @@ const App = () => {
     }
     return false;
   }, [
-    clearSearch, clearSelection, closeSidePanel, draft, favoriteEditing, leaveSettings, panel.kind, search,
+    clearSearch, clearSelection, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
     selectedIndex, settingFixedPosition, showSettings,
   ]);
 
@@ -523,8 +430,8 @@ const App = () => {
     focusSearch: () => {
       if (!favoritesRef.current?.focusSearchIfWithin()) searchRef.current?.focus();
     },
-    searchPending,
-    flushSearch: () => liveSearch.flush(draft),
+    searchPending: () => isSearchPending(settled),
+    flushSearch,
     isSearchComposing: (inSearch) => inSearch ? liveSearch.isComposing() : favoritesRef.current?.isSearchComposing() === true,
     dismiss,
     ...windowClose,
@@ -562,23 +469,32 @@ const App = () => {
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    const subscriptions = [
-      // Each opening starts unfiltered: a filter is for digging one item out.
-      listen("clipboard-shown", () => {
+    const shows = createPanelShows((show, reset) => {
+      if (reset) {
+        const dialogOpen = hasOpenDialog();
         // A button left focused (the close button, Back) shows a focus ring when the panel reopens.
-        // An open dialog keeps its focus so its focus trap and default button still work.
-        const focused = document.activeElement;
-        if (focused instanceof HTMLButtonElement && !hasOpenDialog()) focused.blur();
+        blurPanelButtonOnShow(dialogOpen);
+        // Each opening starts unfiltered. The search text and open dialog stay in place.
         setTypeFilter(null);
         clearSelection();
-        listRef.current?.scrollToTop();
-        if (sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
-      }),
-      listen<boolean>("window-pinned-changed", ({ payload }) => updateWindowPinned(payload)),
-      // The wake shortcut tried to hide a window pinned above other apps.
-      listen("window-pinned-close-blocked", () => {
-        if (pinModeRef.current === "always_on_top") pushToastRef.current(tRef.current("pinned_esc_hint"));
-      }),
+        listRef.current?.resetForShow(show);
+        if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
+      }
+      publishHistoryRef.current = true;
+      setLongHidden(hiddenAt.current !== null && Date.now() - hiddenAt.current > 5 * 60_000);
+      hiddenAt.current = null;
+      reviseVisibility((revision) => revision + 1);
+      setHistoryShow(show);
+    }, () => {
+      publishHistoryRef.current = false;
+      hiddenAt.current ??= Date.now();
+    });
+    const onVisibilityChange = () => shows.visibilityChanged(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    onVisibilityChange();
+    const subscriptions = [
+      listen("clipboard-shown", shows.shown),
+      listen("clipboard-hidden", shows.hidden),
       listen("side-panel-collapsed", () => {
         panelUnderPreview.current = undefined;
         cancelPreview.current();
@@ -588,9 +504,11 @@ const App = () => {
       }),
     ];
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [cancelPreview, clearSelection, openQueuePanel, updateWindowPinned]);
+  }, [cancelPreview, clearSelection, openQueuePanel]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -615,34 +533,6 @@ const App = () => {
       }) as CSSProperties,
     [glassLevel, hasNativeGlass]
   );
-
-  const showPinnedToast = (mode: WindowPinMode) =>
-    pushToast(t(mode === "normal" ? "pinned_normal_hint" : "pinned_esc_hint"));
-
-  const togglePinned = () => {
-    const pinned = !windowPinnedRef.current;
-    updateWindowPinned(pinned);
-    invoke("set_window_pinned", { pinned }).catch(console.error);
-    if (pinned) showPinnedToast(pinModeRef.current);
-  };
-
-  const selectPinMode = (mode: WindowPinMode, fromHeader: boolean) => {
-    pinModeChange.current = pinModeChange.current.then(async () => {
-      const changed = mode !== pinModeRef.current;
-      if (changed) {
-        await invoke("set_window_pin_mode", { mode });
-        pinModeRef.current = mode;
-        remember(PIN_MODE_KEY, mode);
-      }
-      if (!fromHeader) return;
-      const shouldPin = !windowPinnedRef.current;
-      if (shouldPin) {
-        await invoke("set_window_pinned", { pinned: true });
-        updateWindowPinned(true);
-      }
-      if (shouldPin || changed) showPinnedToast(mode);
-    }).catch((error) => pushToast(t("save_failed") + String(error), 3000));
-  };
 
   const clearHistory = () => {
     openConfirm({
@@ -684,17 +574,18 @@ const App = () => {
 
   // No highlighted card in batch mode: it would look ticked.
   const selectedId = !batchMode && selectedIndex !== null ? items[selectedIndex]?.id : undefined;
+  const cardSelection = useMemo(() => ({ selectedId, batchMode, batchIds }), [selectedId, batchMode, batchIds]);
   const allSelected = useMemo(() => allVisibleSelected(batchItems, items), [batchItems, items]);
 
   // Stable between keystrokes in the search box, so typing doesn't re-render the list.
   const renderItem = useCallback(
-    (item: ClipboardEntry, index: number) => (
+    (item: ClipboardEntry, index: number, selection: CardSelection) => (
       <ClipboardCard
         item={item}
         t={t}
-        selected={item.id === selectedId}
-        batchMode={batchMode}
-        batchChecked={batchIds.has(item.id)}
+        selected={item.id === selection.selectedId}
+        batchMode={selection.batchMode}
+        batchChecked={selection.batchIds.has(item.id)}
         shortcutNumber={showShortcutBadges && index < 9 ? index + 1 : undefined}
         onPaste={paste as (entry: ClipboardEntry) => void}
         onToggleBatch={toggleBatch}
@@ -708,15 +599,12 @@ const App = () => {
       />
     ),
     [
-      batchIds,
-      batchMode,
       canTranslate,
       deleteEntry,
       editEntry,
       paste,
       pasteImageTextEntry,
       search,
-      selectedId,
       showCardMenu,
       showShortcutBadges,
       t,
@@ -784,20 +672,22 @@ const App = () => {
         ) : (
           <>
             <div className="list-toolbar">
-              <SearchBox
+              <HistorySearchBox
                 ref={searchRef}
                 t={t}
-                value={draft}
-                onChange={liveSearch.change}
-                onSubmit={liveSearch.flush}
+                liveSearch={liveSearch}
+                settled={settled}
                 onClear={clearSearch}
-                onCompositionStart={liveSearch.startComposition}
-                onCompositionEnd={liveSearch.endComposition}
-                pending={searchPending}
               />
               <TypeTabs t={t} value={typeFilter} onChange={setTypeFilter} />
             </div>
-            <div className="list-area">
+            <div
+              className="list-area"
+              {...(import.meta.env.DEV && "__DEWCLIP_HISTORY_DIAGNOSTICS__" in window ? {
+                "data-history-items": items.length,
+                "data-history-ready": readyForViewport && !searchPending,
+              } : {})}
+            >
               <ClipboardList
                 ref={listRef}
                 t={t}
@@ -806,7 +696,10 @@ const App = () => {
                 searching={search.length > 0 || typeFilter !== null}
                 hasMore={hasMore}
                 loading={loading}
+                show={historyShow}
+                queryReady={readyForViewport && !searchPending}
                 selectedIndex={selectedIndex}
+                selection={cardSelection}
                 onLoadMore={loadMoreItems}
                 renderItem={renderItem}
               />

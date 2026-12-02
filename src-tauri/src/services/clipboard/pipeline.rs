@@ -3,7 +3,7 @@ use crate::database::{
     attachment_extension, calc_image_hash, calc_text_hash, is_text_type, stable_bytes_hash,
     DbState, PendingAttachments,
 };
-use crate::domain::models::{ClipboardEntry, EntryVersion};
+use crate::domain::models::{ClipboardEntry, EntryIdentity, EntryVersion};
 use crate::services::clipboard::utils::*;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -26,7 +26,7 @@ pub struct PipelineContext {
     captured_at: std::time::Instant,
     pub entry: Option<ClipboardEntry>,
     pub should_stop: bool,
-    pub pending_removals: Vec<i64>,
+    pub pending_removals: Vec<EntryIdentity>,
     pub encoded_image: Option<(Vec<u8>, String)>,
     content_hash: Option<i64>,
     persistent: bool,
@@ -184,12 +184,38 @@ impl PipelineStage for DiscoveryStage {
             is_external,
             pinned_order: 0,
             file_preview_exists: true,
+            image_width: None,
+            image_height: None,
         });
     }
 }
 
 // Stage 2: Transformation
 pub struct TransformationStage;
+fn clean_capture(entry: &mut ClipboardEntry, app: &str, path: Option<&str>, cleanup: &CaptureCleanup) -> Option<bool> {
+    let mut changed = false;
+    let apply = |entry: &mut ClipboardEntry, rules: &[(regex::Regex, CleanupAction)]| {
+        if rules.is_empty() || !is_text_type(&entry.content_type) {
+            return Some(false);
+        }
+        let text = apply_cleanup_rules(&entry.content, rules)?;
+        if text.trim().is_empty() || text == "__IGNORE_CAPTURE__" {
+            return None;
+        }
+        Some(apply_cleaned_text(entry, text))
+    };
+    for (policy, rules) in cleanup.apps.iter() {
+        if app_cleanup_policy_matches(policy, app, path, &entry.content_type) {
+            if policy.action.eq_ignore_ascii_case("ignore") {
+                return None;
+            }
+            changed |= apply(entry, rules)?;
+        }
+    }
+    changed |= apply(entry, &cleanup.global)?;
+    Some(changed)
+}
+
 impl PipelineStage for TransformationStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let entry = ctx.entry.as_mut().unwrap();
@@ -200,40 +226,12 @@ impl PipelineStage for TransformationStage {
 
         // App policies first: an image from an app set to "ignore" must not be
         // written to disk at all (it used to be saved, then dropped, and left).
-        let app_cleanup_policies_raw = settings.app_cleanup_policies.lock().unwrap().clone();
-        if !app_cleanup_policies_raw.trim().is_empty() {
-            let app_cleanup_policies = parse_app_cleanup_policies(&app_cleanup_policies_raw);
-            for policy in app_cleanup_policies {
-                if !app_cleanup_policy_matches(
-                    &policy,
-                    &ctx.source_app,
-                    ctx.source_app_path.as_deref(),
-                    &entry.content_type,
-                ) {
-                    continue;
-                }
-
-                if policy.action.eq_ignore_ascii_case("ignore") {
-                    ctx.should_stop = true;
-                    return;
-                }
-
-                if is_text_type(&entry.content_type) && !policy.cleanup_rules.trim().is_empty() {
-                    let rules = parse_cleanup_rules(&policy.cleanup_rules);
-                    if !rules.is_empty() {
-                        let Some(cleaned) = apply_cleanup_rules(&entry.content, &rules) else {
-                            ctx.should_stop = true;
-                            return;
-                        };
-                        if cleaned.trim().is_empty() || cleaned == "__IGNORE_CAPTURE__" {
-                            ctx.should_stop = true;
-                            return;
-                        }
-                        ctx.formats_cleared |= apply_cleaned_text(entry, cleaned);
-                    }
-                }
-            }
-        }
+        let cleanup = settings.cleanup.lock().unwrap().clone();
+        let Some(changed) = clean_capture(entry, &ctx.source_app, ctx.source_app_path.as_deref(), &cleanup) else {
+            ctx.should_stop = true;
+            return;
+        };
+        ctx.formats_cleared |= changed;
 
         // Session-only mode keeps images out of the permanent attachments folder:
         // they live under session/ for this run only (see session_storage_root).
@@ -243,55 +241,47 @@ impl PipelineStage for TransformationStage {
             session_storage_root(&ctx.data_dir)
         };
         if entry.content_type == "image" {
-            match capture_image(
-                entry,
-                ctx.encoded_image.take(),
-                &storage_root,
-                &mut ctx.pending_attachments,
-            ) {
-                Some(hash) => ctx.content_hash = Some(hash),
-                None => {
-                    eprintln!(">>> [CLIPBOARD] Could not save captured image");
-                    ctx.should_stop = true;
-                    return;
-                }
-            }
-        }
-
-        if is_text_type(&entry.content_type) {
-            let cleanup_rules_raw = settings.cleanup_rules.lock().unwrap().clone();
-            if !cleanup_rules_raw.trim().is_empty() {
-                let cleanup_rules = parse_cleanup_rules(&cleanup_rules_raw);
-                if !cleanup_rules.is_empty() {
-                    let Some(cleaned) = apply_cleanup_rules(&entry.content, &cleanup_rules) else {
-                        ctx.should_stop = true;
-                        return;
-                    };
-                    if cleaned.trim().is_empty() || cleaned == "__IGNORE_CAPTURE__" {
-                        ctx.should_stop = true;
-                        return;
-                    }
-                    ctx.formats_cleared |= apply_cleaned_text(entry, cleaned);
-                }
-            }
-        }
-
-        if entry.content_type != "image" {
+            let Some(hash) = capture_image_with_dimensions(
+                entry, ctx.encoded_image.take(), &storage_root, &mut ctx.pending_attachments,
+            ) else {
+                eprintln!(">>> [CLIPBOARD] Could not save captured image");
+                ctx.should_stop = true;
+                return;
+            };
+            ctx.content_hash = Some(hash);
+        } else {
             ctx.content_hash = Some(calc_text_hash(&entry.content) as i64);
         }
         if let Some(html) = &entry.html_content {
-            entry.html_content = if ctx.persistent {
-                let html =
-                    process_local_images_in_html(html, &storage_root, &mut ctx.pending_attachments);
-                Some(externalize_rich_image_fallback(
-                    &html,
-                    &storage_root,
-                    &mut ctx.pending_attachments,
-                ))
-            } else {
-                Some(embed_local_images(html))
-            };
+            entry.html_content = Some(prepare_capture_html(
+                html, &storage_root, ctx.persistent, &mut ctx.pending_attachments,
+            ));
         }
+    }
+}
+
+fn capture_image_with_dimensions(
+    entry: &mut ClipboardEntry, encoded: Option<(Vec<u8>, String)>,
+    root: &std::path::Path, pending: &mut PendingAttachments,
+) -> Option<i64> {
+    let hash = capture_image(entry, encoded, root, pending)?;
+    if let Ok((width, height)) = crate::app::commands::thumbnail_cmd::image_dimensions(
+        std::path::Path::new(&entry.content),
+    ) {
+        entry.image_width = Some(width);
+        entry.image_height = Some(height);
+    }
+    Some(hash)
+}
+
+fn prepare_capture_html(
+    html: &str, root: &std::path::Path, persistent: bool, pending: &mut PendingAttachments,
+) -> String {
+    if persistent {
+        let html = process_local_images_in_html(html, root, pending);
+        externalize_rich_image_fallback(&html, root, pending)
+    } else {
+        embed_local_images(html)
     }
 }
 
@@ -470,7 +460,7 @@ impl PipelineStage for PersistenceStage {
             session.0.lock().unwrap().retain(|item| {
                 let duplicate = matches_capture(entry, item, ctx.formats_cleared);
                 if duplicate {
-                    ctx.pending_removals.push(item.id);
+                    ctx.pending_removals.push(EntryIdentity::from_entry(item));
                 }
                 !duplicate
             });
@@ -489,7 +479,7 @@ impl PipelineStage for PersistenceStage {
                     let duplicate =
                         item.id != id && matches_capture(entry, item, ctx.formats_cleared);
                     if duplicate {
-                        ctx.pending_removals.push(item.id);
+                        ctx.pending_removals.push(EntryIdentity::from_entry(item));
                     }
                     !duplicate
                 });
@@ -501,7 +491,7 @@ impl PipelineStage for PersistenceStage {
             session.push_back(entry.clone());
             if session.len() > 500 {
                 if let Some(removed) = session.pop_front() {
-                    ctx.pending_removals.push(removed.id);
+                    ctx.pending_removals.push(EntryIdentity::from_entry(&removed));
                 }
             }
         }
@@ -513,19 +503,15 @@ pub struct DistributionStage;
 impl PipelineStage for DistributionStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let entry = ctx.entry.as_ref().unwrap();
-        for id in &ctx.pending_removals {
-            let _ = ctx.app_handle.emit("clipboard-removed", *id);
-        }
-
-        // Notify
-        let _ = ctx
-            .app_handle
-            .emit("clipboard-updated", truncate_entry_for_ui(entry.clone()));
+        crate::app::commands::history_cmd::publish_capture(entry, &ctx.data_dir, &ctx.pending_removals,
+            |identity| { let _ = ctx.app_handle.emit("clipboard-removed", identity); },
+            |listed| { let _ = ctx.app_handle.emit("clipboard-updated", listed); });
         if !crate::services::paste_queue::on_captured(&ctx.app_handle, entry, ctx.captured_at, &ctx.pending_removals) {
             crate::app::capsule::notify_copied(&ctx.app_handle, entry);
         }
 
         if entry.content_type == "image" {
+            crate::app::commands::thumbnail_cmd::pre_generate_image_thumbnail(&ctx.app_handle, entry);
             crate::services::ocr::enqueue(&ctx.app_handle, entry);
         }
 
@@ -664,6 +650,7 @@ use crate::app::data_directory::session_storage_root;
 /// 500-item cap, paste-and-delete); sweeping by reference catches all of them.
 /// Run right after user deletes, and every 30 s by start_session_file_sweeper.
 pub fn sweep_session_files(app: &tauri::AppHandle) {
+    crate::app::commands::thumbnail_cmd::sweep_session_previews(app, false);
     let Ok(_attachments) = crate::database::ATTACHMENT_WRITERS.try_write() else {
         return;
     };
@@ -698,6 +685,29 @@ pub fn start_session_file_sweeper(app: tauri::AppHandle) {
 #[cfg(test)]
 mod dedup_tests {
     use super::*;
+
+    #[test]
+    fn compiled_app_rules_run_before_global_rules_and_filter_images_before_capture() {
+        let mut cleanup = CaptureCleanup::default();
+        cleanup.set_apps(r#"[{"appName":"Notes","cleanupRules":"private => local"},{"appName":"Preview","action":"ignore"}]"#);
+        cleanup.set_global("local => public");
+        let snapshot = cleanup.clone();
+        let mut entry: ClipboardEntry = serde_json::from_value(serde_json::json!({
+            "id": 1, "content_type": "rich_text", "content": "private", "source_app": "Notes",
+            "timestamp": 1, "preview": "private", "is_pinned": false, "html_content": "<b>private</b>"
+        })).unwrap();
+        assert_eq!(clean_capture(&mut entry, "Notes", None, &snapshot), Some(true));
+        assert_eq!(entry.content, "public");
+        assert!(entry.html_content.is_none());
+        cleanup.set_global("local => revised");
+        assert!(std::sync::Arc::ptr_eq(&cleanup.apps, &snapshot.apps));
+        entry.content = "private".into();
+        assert_eq!(clean_capture(&mut entry, "Notes", None, &cleanup), Some(true));
+        assert_eq!(entry.content, "revised");
+        entry.content_type = "image".into();
+        assert_eq!(clean_capture(&mut entry, "Preview", None, &cleanup), None);
+        assert_eq!(clean_capture(&mut entry, "Notes", None, &cleanup), Some(false));
+    }
 
     #[test]
     fn cleaned_text_does_not_reuse_html_or_native_formats() {

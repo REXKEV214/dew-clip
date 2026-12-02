@@ -1,4 +1,7 @@
 use crate::error::AppError;
+use crate::database::DbState;
+use crate::app_state::SessionHistory;
+use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -29,10 +32,82 @@ const THUMBNAIL_CACHE_MAX_BYTES: u64 = 300 * 1024 * 1024;
 
 static THUMBNAIL_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 pub(crate) static THUMBNAIL_WRITERS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static IMAGE_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static VIDEO_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+#[derive(Default)]
+pub(crate) struct SessionPreviews {
+    ended: std::sync::RwLock<bool>,
+}
+
+impl SessionPreviews {
+    fn build_for_entry(&self, data: &Path, history: &SessionHistory, entry: Option<EntryIdentity>,
+        regular_cache: impl FnOnce() -> Result<PathBuf, AppError>,
+        build: impl FnOnce(&Path) -> Result<String, AppError>) -> Result<String, AppError> {
+        let Some(owner) = entry.filter(|entry| entry.id < 0) else {
+            return build(&regular_cache()?);
+        };
+        let ended = self.ended.read().unwrap();
+        let root = crate::app::data_directory::session_storage_root(data);
+        if *ended || !crate::app::data_directory::owns_session(&root)
+            || !history.0.lock().unwrap().iter().any(|entry| owner.matches(entry)) {
+            return Err(AppError::Validation("content_unavailable".into()));
+        }
+        let cache = root.join("thumbnails").join(format!("entry-{}-{}", owner.id, owner.created_at));
+        build(&cache)
+    }
+
+    fn sweep(&self, root: &Path, history: &SessionHistory, end: bool) -> std::io::Result<()> {
+        let mut ended = self.ended.write().unwrap();
+        *ended |= end;
+        let dir = root.join("thumbnails");
+        if !crate::app::data_directory::owns_session(root) || !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        let live: std::collections::HashSet<_> = history.0.lock().unwrap().iter()
+            .map(|entry| format!("entry-{}-{}", entry.id, entry.created_at)).collect();
+        for file in fs::read_dir(dir)? {
+            let file = file?;
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("entry-") && (*ended || !live.contains(name.as_ref())) && file.file_type()?.is_dir() {
+                fs::remove_dir_all(file.path())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn while_clearing<T>(&self, clear: impl FnOnce() -> T) -> T {
+        let _session = self.ended.write().unwrap();
+        clear()
+    }
+}
+
+pub(crate) fn sweep_session_previews(app: &AppHandle, end: bool) {
+    let Some(data) = crate::services::content_handler::app_data_dir(app) else { return };
+    let root = crate::app::data_directory::session_storage_root(&data);
+    if let Err(error) = app.state::<SessionPreviews>().sweep(&root, &app.state::<SessionHistory>(), end) {
+        crate::error!("Cleaning session thumbnails: {error}");
+    }
+}
+
+fn build_entry_preview(app: &AppHandle, path: &str, entry: Option<EntryIdentity>,
+    build: fn(&str, &Path) -> Result<String, AppError>) -> Result<String, AppError> {
+    let data = app.state::<crate::app_state::AppDataDir>().0.lock().unwrap().clone();
+    app.state::<SessionPreviews>().build_for_entry(&data, &app.state::<SessionHistory>(), entry,
+        || session_thumbnail_dir(&data, Path::new(path)).map_or_else(|| thumbnail_dir(app), Ok),
+        |cache| build(path, cache))
+}
 
 pub(crate) fn thumbnail_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     if let Some(dir) = THUMBNAIL_DIR.get() {
         return Ok(dir.clone());
+    }
+    #[cfg(debug_assertions)]
+    if let Some(diagnostics) = app.try_state::<crate::app::history_diagnostics::Diagnostics>() {
+        return Ok(THUMBNAIL_DIR
+            .get_or_init(|| diagnostics.root.join("cache/thumbnails"))
+            .clone());
     }
     let dir = app
         .path()
@@ -53,19 +128,11 @@ fn session_thumbnail_dir(data_dir: &Path, path: &Path) -> Option<PathBuf> {
     in_session.then(|| session.join("thumbnails"))
 }
 
-pub(crate) fn thumbnail_dir_for_path(app: &AppHandle, path: &str) -> Result<PathBuf, AppError> {
-    if let Some(dir) = crate::services::content_handler::app_data_dir(app)
-        .and_then(|dir| session_thumbnail_dir(&dir, Path::new(path)))
-    {
-        return Ok(dir);
-    }
-    thumbnail_dir(app)
-}
-
 /// At startup: remember where thumbnails live (so deletes can remove them) and
 /// prune the cache in the background. Edited images get a new key and deleted
 /// ones used to leave their thumbnails behind forever.
 pub fn init_thumbnail_cache(app: &AppHandle) {
+    app.manage(SessionPreviews::default());
     if let Ok(dir) = thumbnail_dir(app) {
         std::thread::spawn(move || prune_thumbnail_cache(&dir));
     }
@@ -118,6 +185,7 @@ pub fn remove_cached_thumbnails(path: &Path) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let key = thumbnail_cache_key(&canonical, meta.len(), mtime_nanos);
+    let version = source_version(&canonical).ok();
     let session_cache = path
         .parent()
         .and_then(Path::parent)
@@ -128,8 +196,10 @@ pub fn remove_cached_thumbnails(path: &Path) {
         .into_iter()
         .chain(session_cache.as_ref())
     {
-        for ext in ["jpg", "png"] {
-            let _ = fs::remove_file(dir.join(format!("{key}.{ext}")));
+        for key in std::iter::once(&key).chain(version.iter()) {
+            for ext in ["jpg", "png"] {
+                let _ = fs::remove_file(dir.join(format!("{key}.{ext}")));
+            }
         }
     }
 }
@@ -153,12 +223,101 @@ fn thumbnail_generation(cache_dir: &Path, key: &str) -> Arc<Mutex<()>> {
 /// Returns an absolute path to a thumbnail (longest side <= 800 px) for `path`.
 /// Images that already fit return `path` unchanged; larger animated ones get a
 /// still thumbnail of their first frame.
+#[derive(serde::Serialize)]
+pub struct ImageThumbnail {
+    pub(crate) path: String,
+    revision: String,
+}
+
 #[tauri::command]
-pub async fn get_image_thumbnail(app: AppHandle, path: String) -> Result<String, AppError> {
-    let cache_dir = thumbnail_dir_for_path(&app, &path)?;
-    tauri::async_runtime::spawn_blocking(move || build_thumbnail(&path, &cache_dir))
+pub async fn get_image_thumbnail(
+    app: AppHandle,
+    path: String,
+    entry: Option<EntryIdentity>,
+) -> Result<ImageThumbnail, AppError> {
+    let permit = IMAGE_REQUESTS.acquire().await.map_err(|error| AppError::Internal(error.to_string()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let (source, version, thumbnail) = {
+            let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
+            let source = Path::new(&path).canonicalize()?;
+            let version = source_version(&source)?;
+            let thumbnail = build_entry_preview(&app, &path, entry, build_thumbnail)?;
+            (source, version, thumbnail)
+        };
+        if let Some(identity) = entry.filter(|entry| entry.id > 0) {
+            if let Ok(size) = image_dimensions(&source) {
+                let data_dir = app.state::<crate::app_state::AppDataDir>().0.lock().unwrap().clone();
+                let db = app.state::<DbState>();
+                let conn = db.conn.lock().unwrap();
+                backfill_image_dimensions(&db.repo, &conn, &data_dir, identity, (&source, &version), size)?;
+            }
+        }
+        Ok(ImageThumbnail { path: thumbnail, revision: version })
+    })
         .await
         .map_err(|e| AppError::Internal(format!("thumbnail task failed: {}", e)))?
+}
+
+pub(crate) fn image_dimensions(path: &Path) -> Result<(u32, u32), AppError> {
+    use image::metadata::Orientation;
+    let mut decoder = open_reader(path)?.into_decoder().map_err(|_| decode_error())?;
+    let (width, height) = decoder.dimensions();
+    Ok(match decoder.orientation().ok() {
+        Some(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH) => (height, width),
+        _ => (width, height),
+    })
+}
+
+fn source_version(path: &Path) -> Result<String, AppError> {
+    let metadata = fs::metadata(path)?;
+    let modified = metadata.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let key = thumbnail_cache_key(path, metadata.len(), modified);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(format!("{key}-{}-{}-{}", metadata.ino(), metadata.ctime(), metadata.ctime_nsec()))
+    }
+    #[cfg(not(unix))]
+    Ok(key)
+}
+
+fn backfill_image_dimensions(
+    repo: &crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository,
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    identity: EntryIdentity,
+    (source, version): (&Path, &str),
+    (width, height): (u32, u32),
+) -> Result<(), AppError> {
+    let Some(entry) = repo.get_entry_by_id_with_conn(conn, identity.id)?
+        .filter(|entry| identity.matches(entry) && entry.content_type == "image") else {
+        return Ok(());
+    };
+    if (entry.image_width, entry.image_height) == (Some(width), Some(height)) {
+        return Ok(());
+    }
+    let same_file = crate::database::resolve_entry_file_path(&entry.content, data_dir)
+        .and_then(|path| path.canonicalize().ok()).as_deref() == Some(source);
+    if same_file && source_version(source).is_ok_and(|current| current == version) {
+        conn.execute(
+            "UPDATE clipboard_history SET image_width = ?1, image_height = ?2 WHERE id = ?3 AND created_at = ?4",
+            rusqlite::params![width, height, identity.id, identity.created_at],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn pre_generate_image_thumbnail(app: &AppHandle, entry: &ClipboardEntry) {
+    if entry.content.starts_with("data:") {
+        return;
+    }
+    let path = entry.content.clone();
+    let owner = (entry.id < 0).then(|| EntryIdentity::from_entry(entry));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = get_image_thumbnail(app, path, owner).await;
+    });
 }
 
 /// Returns an absolute path to a still of a video (longest side <= 320 px),
@@ -166,9 +325,12 @@ pub async fn get_image_thumbnail(app: AppHandle, path: String) -> Result<String,
 /// thumbnail providers on Windows. Those cover what Finder and Explorer can
 /// preview; the WebView decodes only a few codecs (no MKV, AVI, often HEVC).
 #[tauri::command]
-pub async fn get_video_thumbnail(app: AppHandle, path: String) -> Result<String, AppError> {
-    let cache_dir = thumbnail_dir_for_path(&app, &path)?;
-    tauri::async_runtime::spawn_blocking(move || build_video_thumbnail(&path, &cache_dir))
+pub async fn get_video_thumbnail(app: AppHandle, path: String, entry: Option<EntryIdentity>) -> Result<String, AppError> {
+    let permit = VIDEO_REQUESTS.acquire().await.map_err(|error| AppError::Internal(error.to_string()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        build_entry_preview(&app, &path, entry, build_video_thumbnail)
+    })
         .await
         .map_err(|e| AppError::Internal(format!("video thumbnail task failed: {}", e)))?
 }
@@ -182,13 +344,7 @@ fn build_video_thumbnail(path: &str, cache_dir: &Path) -> Result<String, AppErro
     if !meta.is_file() {
         return Err(AppError::IO("video path is not a file".to_string()));
     }
-    let mtime_nanos = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let key = format!("video-{}", thumbnail_cache_key(&canonical, meta.len(), mtime_nanos));
+    let key = video_cache_key(&canonical, &meta);
     let generation = thumbnail_generation(cache_dir, &key);
     let _generation = generation.lock().unwrap();
     let final_path = cache_dir.join(format!("{}.jpg", key));
@@ -220,6 +376,12 @@ fn build_video_thumbnail(path: &str, cache_dir: &Path) -> Result<String, AppErro
         .map_err(|e| AppError::Internal(format!("video thumbnail encode failed: {}", e)))?;
     write_atomically(&final_path, &bytes)?;
     Ok(final_path.to_string_lossy().into_owned())
+}
+
+fn video_cache_key(path: &Path, meta: &fs::Metadata) -> String {
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    format!("video-{}", thumbnail_cache_key(path, meta.len(), modified))
 }
 
 /// QuickLook via `qlmanage`, which ships with every macOS. It writes
@@ -307,13 +469,7 @@ pub(crate) fn build_thumbnail(path: &str, cache_dir: &Path) -> Result<String, Ap
     if !meta.is_file() {
         return Err(AppError::IO("image path is not a file".to_string()));
     }
-    let mtime_nanos = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let key = thumbnail_cache_key(&canonical, meta.len(), mtime_nanos);
+    let key = source_version(&canonical)?;
     let generation = thumbnail_generation(cache_dir, &key);
     let _generation = generation.lock().unwrap();
 
@@ -486,7 +642,7 @@ mod native_thumbnail {
 }
 
 /// Write via a temp file + rename so concurrent callers never see a partial file.
-fn write_atomically(final_path: &PathBuf, bytes: &[u8]) -> Result<(), AppError> {
+pub(crate) fn write_atomically(final_path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     let temp_path = final_path.with_extension(format!(
         "tmp-{}-{}",
         std::process::id(),
@@ -502,6 +658,9 @@ fn write_atomically(final_path: &PathBuf, bytes: &[u8]) -> Result<(), AppError> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod session_video_tests;
 
 #[cfg(test)]
 mod tests {
@@ -616,5 +775,72 @@ mod tests {
         remove_cached_thumbnails(&attachment);
         assert!(!Path::new(&thumbnail).exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn external_session_previews_expire_with_their_exact_owner_and_on_exit() {
+        let root = std::env::temp_dir().join(format!("dewclip-session-external-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let data = root.join("data");
+        fs::create_dir(&data).unwrap();
+        crate::app::data_directory::prepare_session(&data).unwrap();
+        let session = crate::app::data_directory::session_storage_root(&data);
+        let source = root.join("original.png");
+        image::RgbImage::new(1024, 512).save(&source).unwrap();
+        let entry: ClipboardEntry = serde_json::from_value(serde_json::json!({
+            "id": -1, "content": source, "content_type": "image", "source_app": "Finder",
+            "timestamp": 12, "created_at": 12, "preview": "", "is_pinned": false
+        })).unwrap();
+        let first = EntryIdentity::from_entry(&entry);
+        let second = ClipboardEntry { id: -2, ..entry.clone() };
+        let other = EntryIdentity::from_entry(&second);
+        let history = SessionHistory(Mutex::new([entry, second].into()));
+        let previews = SessionPreviews::default();
+        let build = |owner| previews.build_for_entry(&data, &history, Some(owner), || Ok(root.join("cache")),
+            |cache| build_thumbnail(source.to_str().unwrap(), cache)).map(PathBuf::from);
+        let a = build(first).unwrap();
+        let b = build(other).unwrap();
+        assert!(a.starts_with(session.join("thumbnails")) && b.starts_with(session.join("thumbnails")));
+        assert_eq!(image::image_dimensions(&a).unwrap(), (800, 400));
+        history.0.lock().unwrap().pop_front();
+        previews.sweep(&session, &history, false).unwrap();
+        assert!(!a.exists() && b.is_file() && build(first).is_err());
+        previews.sweep(&session, &history, true).unwrap();
+        assert!(!b.exists() && source.is_file() && build(other).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dimensions_backfill_checks_identity_and_replaced_file_version() {
+        use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, SqliteClipboardRepository};
+        let root = std::env::temp_dir().join(format!("dewclip-dimensions-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let source = root.join("shot.png");
+        image::RgbImage::new(40, 20).save(&source).unwrap();
+        let before = source_version(&source).unwrap();
+        let conn = Arc::new(Mutex::new(crate::database::init_db(":memory:").unwrap()));
+        let repo = SqliteClipboardRepository::new(conn.clone());
+        let identity = EntryIdentity { id: 1, created_at: 42 };
+        {
+            let conn = conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO clipboard_history (id, created_at, timestamp, content_type, content, source_app, preview)
+                 VALUES (1, 42, 42, 'image', ?1, 'Preview', 'Image')",
+                [source.to_str().unwrap()],
+            ).unwrap();
+            backfill_image_dimensions(&repo, &conn, &root, EntryIdentity { id: 1, created_at: 41 },
+                (&source, &before), (40, 20)).unwrap();
+            assert_eq!(repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap().image_width, None);
+            backfill_image_dimensions(&repo, &conn, &root, identity, (&source, &before), (40, 20)).unwrap();
+            image::RgbImage::new(20, 60).save(&source).unwrap();
+            backfill_image_dimensions(&repo, &conn, &root, identity, (&source, &before), (20, 60)).unwrap();
+            assert_eq!(repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap().image_width, Some(40));
+            let after = source_version(&source).unwrap();
+            backfill_image_dimensions(&repo, &conn, &root, identity, (&source, &after), image_dimensions(&source).unwrap()).unwrap();
+        }
+        let rows = repo.get_history(20, 0, Some("image")).unwrap();
+        assert_eq!((rows[0].image_width, rows[0].image_height), (Some(20), Some(60)));
+        fs::remove_dir_all(root).unwrap();
     }
 }

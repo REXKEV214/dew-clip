@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { isClockRunning, setClockVisible, subscribeClock } from "./useNow";
+import { isClockRunning, setClockVisible, subscribeClock, syncClockVisibility } from "./useNow";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -17,8 +17,14 @@ test("the card clock stops while the window is hidden and catches up when shown"
   vi.advanceTimersByTime(120_000);
   expect(ticks).toHaveLength(1);
 
-  // Shown again: the labels update at once, then every 30 s as before.
-  setClockVisible(true);
+  // An early native show still sees a hidden document.
+  syncClockVisibility("hidden");
+  expect(isClockRunning()).toBe(false);
+  expect(ticks).toHaveLength(1);
+
+  // Actual visibility catches up once and restarts the shared timer.
+  syncClockVisibility("visible");
+  syncClockVisibility("visible");
   expect(ticks).toHaveLength(2);
   vi.advanceTimersByTime(30_000);
   expect(ticks).toHaveLength(3);

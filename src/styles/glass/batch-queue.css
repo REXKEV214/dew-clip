@@ -1,0 +1,120 @@
+/* The box-in-a-box that shows what will be pasted. */
+.batch-preview {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: var(--radius-card);
+  background: var(--batch-preview-fill);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--glass-line);
+}
+
+/* A blue hairline: these are what will be pasted, not more 粘贴框. */
+.batch-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 6px 6px 2px;
+  border-radius: var(--radius-small);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-highlight), 0 0 0 0.75px rgba(var(--accent-rgb), 0.55);
+}
+
+.batch-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.batch-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  line-height: 18px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.batch-image {
+  display: block;
+  max-width: 100%;
+  max-height: 96px;
+  border-radius: 5px;
+}
+
+.batch-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.batch-connector {
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.queue-status {
+  margin: 0;
+  padding: 0 var(--space-page) 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.queue-item {
+  margin-bottom: 6px;
+}
+
+.queue-scroll {
+  min-height: 0;
+}
+
+.queue-item.is-next {
+  background: var(--accent-soft);
+}
+
+.queue-item .favorite-grip {
+  touch-action: none;
+}
+
+.queue-position,
+.queue-next {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.queue-position {
+  min-width: 14px;
+  text-align: center;
+}
+
+.queue-next {
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: var(--glass-fill);
+  color: var(--accent-ink);
+}
+
+.queue-preview {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.queue-preview .batch-image {
+  width: 36px;
+  height: 28px;
+  object-fit: cover;
+}
+
+.queue-preview .batch-text {
+  -webkit-line-clamp: 2;
+}

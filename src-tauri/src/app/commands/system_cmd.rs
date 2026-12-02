@@ -1,7 +1,6 @@
 use crate::app_state::AppDataDir;
-use crate::database::DbState;
 use crate::error::{AppError, AppResult};
-use crate::infrastructure::macos_api::login_item::{self, LoginIdentity};
+use crate::infrastructure::macos_api::login_item::{self, LoginItemAccess};
 use serde_json;
 use tauri::{AppHandle, Manager, State};
 
@@ -101,21 +100,37 @@ pub async fn canonicalize_app_paths(paths: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-#[tauri::command]
-pub fn get_executable_icon(executable_path: String) -> AppResult<Option<String>> {
-    #[cfg(target_os = "macos")]
-    {
-        return crate::infrastructure::macos_api::apps::get_executable_icon(executable_path)
-            .map_err(AppError::Internal);
+pub(crate) fn icon_cache_dir(app: &AppHandle) -> AppResult<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(diagnostics) = app.try_state::<crate::app::history_diagnostics::Diagnostics>() {
+        return Ok(diagnostics.root.join("cache/icons-v1"));
     }
+    Ok(app.path().app_cache_dir()?.join("icons-v1"))
+}
+
+async fn load_icon(app: AppHandle, path: String, executable: bool) -> AppResult<Option<String>> {
+    static ICON_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let cache = icon_cache_dir(&app)?;
+    let permit = ICON_REQUESTS.acquire().await.map_err(|error| AppError::Internal(error.to_string()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        use crate::infrastructure::macos_api::apps::{get_executable_icon, get_file_icon};
+        if executable {
+            get_executable_icon(&path, &cache)
+        } else {
+            get_file_icon(&path, &cache)
+        }.map_err(AppError::Internal)
+    }).await.map_err(|error| AppError::Internal(error.to_string()))?
 }
 
 #[tauri::command]
-pub fn get_file_icon(file_path: String) -> AppResult<Option<String>> {
-    #[cfg(target_os = "macos")]
-    {
-        return crate::infrastructure::macos_api::apps::get_file_icon(file_path).map_err(AppError::Internal);
-    }
+pub async fn get_executable_icon(app: AppHandle, executable_path: String) -> AppResult<Option<String>> {
+    load_icon(app, executable_path, true).await
+}
+
+#[tauri::command]
+pub async fn get_file_icon(app: AppHandle, file_path: String) -> AppResult<Option<String>> {
+    load_icon(app, file_path, false).await
 }
 
 #[tauri::command]
@@ -133,30 +148,31 @@ pub fn open_folder(path: String) -> AppResult<()> {
 
 
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn toggle_autostart(
     app: AppHandle,
-    state: State<'_, DbState>,
-    identity: State<'_, LoginIdentity>,
+    access: State<'_, LoginItemAccess>,
     enabled: bool,
 ) -> AppResult<()> {
     let home = app.path().home_dir()?;
-    let result =
-        login_item::set_launch_at_login(&mut state.conn.lock().unwrap(), &home, *identity, enabled);
+    let result = access.with_items(&home, &app.config().identifier, |conn, home, identity| {
+        login_item::set_launch_at_login(conn, home, identity, enabled)
+    });
     if matches!(&result, Err(AppError::Internal(error)) if error == login_item::APPROVAL_REQUIRED) {
-        login_item::open_settings();
+        app.run_on_main_thread(login_item::open_settings)?;
     }
     result
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn is_autostart_enabled(
     app: AppHandle,
-    state: State<'_, DbState>,
-    identity: State<'_, LoginIdentity>,
+    access: State<'_, LoginItemAccess>,
 ) -> AppResult<bool> {
     let home = app.path().home_dir()?;
-    login_item::launch_at_login(&state.conn.lock().unwrap(), &home, *identity)
+    access.with_items(&home, &app.config().identifier, |conn, home, identity| {
+        login_item::launch_at_login(conn, home, identity)
+    })
 }
 
 #[tauri::command]

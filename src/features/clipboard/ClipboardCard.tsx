@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import type { MouseEvent } from "react";
 import { ArrowUpToLine, Check, FileText, ImageOff, Pencil, Play, Trash2 } from "lucide-react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
-import { isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
+import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { fileName, findMatchedFilePath, hasMatch, splitMatches, type TextPart } from "./searchHighlight";
 import { HighlightedParts } from "./HighlightedParts";
 import { formatAge } from "../../shared/lib/formatAge";
@@ -11,7 +11,7 @@ import { getFileIcon, peekFileIcon } from "../../shared/lib/fileIcon";
 import { setBounded } from "../../shared/lib/boundedCache";
 import { useImageThumbnail, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { cardImageBox, type ImageSize } from "./cardImage";
-import { useNow } from "./useNow";
+import { subscribeClock } from "./useNow";
 
 interface ClipboardCardProps {
   item: ClipboardEntry;
@@ -94,7 +94,7 @@ const SourceIcon = ({ path }: { path?: string }) => {
 };
 
 /** Per entry, so a card scrolled back into view has its height right away. */
-const imageSizes = new Map<number, ImageSize>();
+const imageSizes = new Map<string, ImageSize>();
 const IMAGE_SIZE_LIMIT = 500;
 
 const ImagePreview = ({ item, t }: { item: ClipboardEntry; t: Translate }) => {
@@ -102,14 +102,22 @@ const ImagePreview = ({ item, t }: { item: ClipboardEntry; t: Translate }) => {
   // Captured attachments are named by their bytes. In-place edits to external
   // files still need the preview refresh timestamp.
   const isCapturedAttachment = /\/attachments\/img_[0-9a-f]{1,16}\.(png|jpg|gif|webp|bmp)$/.test(item.content);
+  const sizeKey = JSON.stringify([
+    item.id, item.created_at, item.content.startsWith("data:") ? null : item.content,
+    isCapturedAttachment ? null : item.timestamp,
+  ]);
+  const storedSize = item.image_width && item.image_height ? { width: item.image_width, height: item.image_height } : undefined;
   const src = useImageThumbnail(
     missing ? null : item.content,
     item.is_external,
     isCapturedAttachment ? undefined : item.timestamp,
+    item.id < 0 || !storedSize || !isCapturedAttachment ? entryKey(item) : undefined,
+    Boolean(item.is_external && !isCapturedAttachment),
   );
-  const [failed, setFailed] = useState(false);
-  const [size, setSize] = useState(() => imageSizes.get(item.id));
-  if (missing || failed) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [measured, setMeasured] = useState<{ key: string; size: ImageSize }>();
+  const size = (measured?.key === sizeKey ? measured.size : imageSizes.get(sizeKey)) ?? storedSize;
+  if (missing || (src !== null && failedSrc === src)) {
     return (
       <div className="card-missing">
         <ImageOff size={18} />
@@ -119,6 +127,7 @@ const ImagePreview = ({ item, t }: { item: ClipboardEntry; t: Translate }) => {
   }
   return (
     <div className="card-image-frame">
+      {!src && size && <div style={cardImageBox(size)} aria-hidden="true" />}
       {src && (
         <img
           src={src}
@@ -129,12 +138,14 @@ const ImagePreview = ({ item, t }: { item: ClipboardEntry; t: Translate }) => {
           draggable={false}
           onLoad={(event) => {
             const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
-            if (!width || !height || (size?.width === width && size.height === height)) return;
+            if (!width || !height) return;
             const loaded = { width, height };
-            setBounded(imageSizes, item.id, loaded, IMAGE_SIZE_LIMIT);
-            setSize(loaded);
+            if (size && cardImageBox(size).width === cardImageBox(loaded).width &&
+                Math.abs(width * size.height / size.width - height) <= 1) return;
+            setBounded(imageSizes, sizeKey, loaded, IMAGE_SIZE_LIMIT);
+            setMeasured({ key: sizeKey, size: loaded });
           }}
-          onError={() => setFailed(true)}
+          onError={() => setFailedSrc(src)}
         />
       )}
     </div>
@@ -148,8 +159,8 @@ const FileName = ({ path, parts }: FileMatch) => {
   return <span className="card-file-name" title={name}>{parts ? <HighlightedParts parts={parts} /> : name}</span>;
 };
 
-const VideoPreview = ({ file, timestamp }: { file: FileMatch; timestamp: number }) => {
-  const cover = useVideoThumbnail(file.path, timestamp);
+const VideoPreview = ({ file, item }: { file: FileMatch; item: ClipboardEntry }) => {
+  const cover = useVideoThumbnail(file.path, item.timestamp, item.id < 0 ? entryKey(item) : undefined);
   return (
     <div className="card-file">
       <div className="card-video-cover">
@@ -189,6 +200,33 @@ interface TextMatch {
   parts: TextPart[];
 }
 
+const pendingHighlights = new Set<HTMLDivElement>();
+let highlightFrame: number | null = null;
+
+function measureHighlights() {
+  highlightFrame = null;
+  const measurements = [];
+  for (const box of pendingHighlights) {
+    const mark = box.querySelector("mark");
+    if (!box.isConnected || !(mark instanceof HTMLElement)) continue;
+    const lineHeight = parseFloat(getComputedStyle(box).lineHeight) || 19;
+    const lineTop = mark.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const line = Math.floor(lineTop / lineHeight + 0.01);
+    const visibleHeight = box.clientHeight;
+    const visibleLines = Math.round(visibleHeight / lineHeight);
+    const maxScroll = Math.max(0, box.scrollHeight - visibleHeight);
+    const middle = Math.floor((visibleLines - 1) / 2);
+    const top = line < visibleLines ? 0 : Math.min((line - middle) * lineHeight, maxScroll);
+    measurements.push({ box, top, maxScroll });
+  }
+  pendingHighlights.clear();
+  for (const { box, top, maxScroll } of measurements) {
+    box.scrollTop = top;
+    box.classList.toggle("is-cut-top", top > 0);
+    box.classList.toggle("is-cut-bottom", top < maxScroll - 1);
+  }
+}
+
 /** Text a search found a word in: the card's own preview, or else the fuller content. */
 const findTextMatch = (item: ClipboardEntry, term: string): TextMatch | null => {
   if (!term.trim() || !isTextEntry(item.content_type)) return null;
@@ -210,23 +248,16 @@ const HighlightedText = ({ match, isCode }: { match: TextMatch; isCode: boolean 
 
   useLayoutEffect(() => {
     const box = boxRef.current;
-    const mark = box?.querySelector("mark");
-    if (!box || !(mark instanceof HTMLElement)) return;
-    const lineHeight = parseFloat(getComputedStyle(box).lineHeight) || 19;
-    // Measured against the text box itself (offsetTop counts from the card).
-    box.scrollTop = 0;
-    const markTop = mark.getBoundingClientRect().top - box.getBoundingClientRect().top;
-    const line = Math.floor(markTop / lineHeight + 0.01);
-    const shownLines = Math.round(box.clientHeight / lineHeight);
-    const middle = Math.floor((shownLines - 1) / 2);
-    // Already showing: stay put. Otherwise the word's line goes to the middle,
-    // except near the end, where the window stops at the last line.
-    const maxLine = Math.max(0, Math.ceil((box.scrollHeight - box.clientHeight) / lineHeight));
-    const firstLine = line < shownLines ? 0 : Math.min(line - middle, maxLine);
-    box.scrollTop = firstLine * lineHeight;
-    // Fades at the cut edges say there is more text above or below.
-    box.classList.toggle("is-cut-top", box.scrollTop > 0);
-    box.classList.toggle("is-cut-bottom", box.scrollTop + box.clientHeight < box.scrollHeight - 1);
+    if (!box) return;
+    pendingHighlights.add(box);
+    highlightFrame ??= requestAnimationFrame(measureHighlights);
+    return () => {
+      pendingHighlights.delete(box);
+      if (pendingHighlights.size === 0 && highlightFrame !== null) {
+        cancelAnimationFrame(highlightFrame);
+        highlightFrame = null;
+      }
+    };
   }, [match]);
 
   return (
@@ -250,6 +281,16 @@ const CardBody = ({ item, t, match }: { item: ClipboardEntry; t: Translate; matc
   }
 };
 
+const CardAge = memo(({ timestamp }: { timestamp: number }) => {
+  const [age, setAge] = useState(() => formatAge(timestamp));
+  useEffect(() => {
+    const update = (now: number) => setAge(formatAge(timestamp, now));
+    update(Date.now());
+    return subscribeClock(update);
+  }, [timestamp]);
+  return <time className="card-time">{age}</time>;
+});
+
 const ClipboardCard = ({
   item,
   t,
@@ -267,7 +308,6 @@ const ClipboardCard = ({
   onTranslate,
   searchTerm,
 }: ClipboardCardProps) => {
-  const now = useNow();
   const match = useMemo(() => findTextMatch(item, searchTerm), [item, searchTerm]);
   const paths = useMemo(
     () => item.content_type === "file" || item.content_type === "video"
@@ -280,7 +320,7 @@ const ClipboardCard = ({
   const searchHit = Boolean(match || file?.parts) || (searchTerm.trim() !== "" && item.ocr_match === true);
   const body = file && paths
     ? item.content_type === "video"
-      ? <VideoPreview file={file} timestamp={item.timestamp} />
+      ? <VideoPreview file={file} item={item} />
       : <FilePreview key={file.path} file={file} count={paths.length} t={t} />
     : <CardBody item={item} t={t} match={match} />;
 
@@ -302,7 +342,7 @@ const ClipboardCard = ({
       <div className="card-main">
         <div className="card-meta">
           <span className="card-app">
-            <SourceIcon path={item.source_app_path} />
+            <SourceIcon key={item.source_app_path} path={item.source_app_path} />
             <span className="card-app-name">{item.source_app}</span>
           </span>
           {!batchMode && (
@@ -355,7 +395,7 @@ const ClipboardCard = ({
               <ArrowUpToLine size={11} />
             </span>
           )}
-          <time className="card-time">{formatAge(item.created_at || item.timestamp, now)}</time>
+          <CardAge timestamp={item.created_at || item.timestamp} />
           {shortcutNumber !== undefined && (
             <kbd className="card-shortcut" aria-hidden="true">⌘{shortcutNumber}</kbd>
           )}

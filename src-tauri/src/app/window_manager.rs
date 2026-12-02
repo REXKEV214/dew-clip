@@ -7,6 +7,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::app::appearance::{self, EffectiveTheme};
+use crate::app::window_positions::WindowPositions;
 use crate::app_state::SettingsState;
 use crate::database::DbState;
 use crate::global_state::*;
@@ -185,8 +186,6 @@ pub const POSITION_FOLLOW_MOUSE: &str = "follow_mouse";
 pub const POSITION_LAST: &str = "last";
 pub const POSITION_FIXED: &str = "fixed";
 
-const LAST_POSITION_KEY: &str = "app.window_last_pos";
-const FIXED_POSITION_KEY: &str = "app.window_fixed_pos";
 const FIXED_POSITION_GUARD: &str = "fixed-position-setup";
 /// Between the cursor and the window that opens for it.
 const CURSOR_GAP: f64 = 12.0;
@@ -304,17 +303,6 @@ pub fn position_window_centered(window: &WebviewWindow) {
     set_logical_position(window, x, y);
 }
 
-fn parse_position(value: &str) -> Option<(f64, f64)> {
-    let (x, y) = value.split_once(',')?;
-    let point = (x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?);
-    (point.0.is_finite() && point.1.is_finite()).then_some(point)
-}
-
-fn stored_position(app: &AppHandle, key: &str) -> Option<(f64, f64)> {
-    let value = app.state::<DbState>().settings_repo.get(key).ok().flatten()?;
-    parse_position(&value)
-}
-
 /// True if a window at `position` keeps its title area on some screen; a
 /// display may have been unplugged since the position was stored.
 fn position_is_on_screen(position: (f64, f64), screens: &[LayoutScreen]) -> bool {
@@ -322,16 +310,6 @@ fn position_is_on_screen(position: (f64, f64), screens: &[LayoutScreen]) -> bool
     screens
         .iter()
         .any(|(x, y, w, h)| probe.0 >= *x && probe.0 < x + w && probe.1 >= *y && probe.1 < y + h)
-}
-
-fn apply_stored_position(app: &AppHandle, window: &WebviewWindow, key: &str) -> bool {
-    match stored_position(app, key) {
-        Some(position) if position_is_on_screen(position, &layout_screens()) => {
-            set_logical_position(window, position.0, position.1);
-            true
-        }
-        _ => false,
-    }
 }
 
 /// Places the window for 窗口弹出位置, for every way of summoning it.
@@ -342,23 +320,20 @@ pub fn position_window_for_show(app: &AppHandle, window: &WebviewWindow) {
         .lock()
         .unwrap()
         .clone();
-    let placed = match mode.as_str() {
-        POSITION_LAST => apply_stored_position(app, window, LAST_POSITION_KEY),
-        POSITION_FIXED => apply_stored_position(app, window, FIXED_POSITION_KEY),
-        _ => false,
-    };
-    if !placed {
+    if let Some((x, y)) = app.state::<WindowPositions>().for_mode(&mode)
+        .filter(|point| position_is_on_screen(*point, &layout_screens())) {
+        set_logical_position(window, x, y);
+    } else {
         position_window_follow_mouse(window);
     }
 }
 
 fn remember_last_position(app: &AppHandle, window: &WebviewWindow) {
-    let origin = base_origin().or_else(|| logical_frame(window).map(|frame| (frame.x, frame.y)));
-    if let Some((x, y)) = origin {
-        let _ = app
-            .state::<DbState>()
-            .settings_repo
-            .set(LAST_POSITION_KEY, &format!("{x:.1},{y:.1}"));
+    let origin = saved_origin(|| logical_frame(window));
+    if let Some(point) = origin {
+        if let Err(error) = app.state::<WindowPositions>().remember_last(point) {
+            crate::error!("Saving last window position: {error}");
+        }
     }
 }
 
@@ -370,19 +345,20 @@ pub fn begin_fixed_position_setup() {
 
 /// 「记住此位置」. Later moves don't change it.
 #[tauri::command]
-pub fn save_fixed_window_position(app_handle: AppHandle) -> Result<(), String> {
-    release_blur_guard(FIXED_POSITION_GUARD);
-    let window = app_handle
-        .get_webview_window("main")
-        .ok_or("Main window not found")?;
-    let (x, y) = base_origin()
-        .or_else(|| logical_frame(&window).map(|frame| (frame.x, frame.y)))
-        .ok_or("Window position unavailable")?;
-    app_handle
-        .state::<DbState>()
-        .settings_repo
-        .set(FIXED_POSITION_KEY, &format!("{x:.1},{y:.1}"))
-        .map_err(|e| e.to_string())
+pub async fn save_fixed_window_position(app_handle: AppHandle) -> Result<(), String> {
+    let (reply, queued) = tokio::sync::oneshot::channel();
+    let handle = app_handle.clone();
+    app_handle.run_on_main_thread(move || {
+        release_blur_guard(FIXED_POSITION_GUARD);
+        let record = || {
+            let window = handle.get_webview_window("main").ok_or("Main window not found")?;
+            let point = saved_origin(|| logical_frame(&window)).ok_or("Window position unavailable")?;
+            handle.state::<WindowPositions>().remember_fixed(point).map_err(|e| e.to_string())
+        };
+        let _ = reply.send(record());
+    }).map_err(|e| e.to_string())?;
+    let saved = queued.await.map_err(|e| e.to_string())??;
+    saved.await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -392,7 +368,7 @@ pub fn cancel_fixed_position_setup() {
 
 #[tauri::command]
 pub fn has_fixed_window_position(app_handle: AppHandle) -> bool {
-    stored_position(&app_handle, FIXED_POSITION_KEY).is_some()
+    app_handle.state::<WindowPositions>().for_mode(POSITION_FIXED).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -421,10 +397,9 @@ static BASE_FRAME: Mutex<Option<WindowFrame>> = Mutex::new(None);
 
 const SCREEN_MARGIN: f64 = 8.0;
 
-fn base_origin() -> Option<(f64, f64)> {
-    BASE_FRAME
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+fn saved_origin(current: impl FnOnce() -> Option<WindowFrame>) -> Option<(f64, f64)> {
+    let base = *BASE_FRAME.lock().unwrap_or_else(|p| p.into_inner());
+    base.or_else(current)
         .map(|frame| (frame.x, frame.y))
 }
 
@@ -704,7 +679,7 @@ pub fn restore_previous_app_focus(_app_handle: AppHandle) -> Result<(), String> 
 mod tests {
     use super::{
         centered_target, follow_mouse_target, glass_tint, layout_rect, normalize_position_mode,
-        parse_position, position_is_on_screen, EffectiveTheme, NSPoint, NSRect, NSSize, WindowFrame,
+        position_is_on_screen, EffectiveTheme, NSPoint, NSRect, NSSize, WindowFrame,
     };
 
     // A Retina main screen (1440x900 points) with a 1x screen to its right.
@@ -785,10 +760,22 @@ mod tests {
     }
 
     #[test]
-    fn stored_positions_parse_and_must_be_on_a_screen() {
-        assert_eq!(parse_position("10.5, 20"), Some((10.5, 20.0)));
-        assert_eq!(parse_position("nope"), None);
+    fn stored_positions_must_be_on_a_connected_screen() {
         assert!(position_is_on_screen((100.0, 100.0), &SCREENS));
         assert!(!position_is_on_screen((9000.0, 100.0), &SCREENS));
+        let external = (SCREENS[1].0 + 10.0, SCREENS[1].1 + 30.0);
+        assert!(position_is_on_screen(external, &SCREENS));
+        assert!(!position_is_on_screen(external, &SCREENS[..1]));
+    }
+
+    #[test]
+    fn hide_uses_the_main_window_origin_while_the_side_panel_is_open() {
+        let frame = WindowFrame { x: 800.0, y: 90.0, width: 370.0, height: 600.0 };
+        let expanded = WindowFrame { x: 510.0, width: 660.0, ..frame };
+        *super::BASE_FRAME.lock().unwrap() = Some(frame);
+        let saved = super::saved_origin(|| Some(expanded));
+        super::BASE_FRAME.lock().unwrap().take();
+        assert_eq!(saved, Some((800.0, 90.0)));
+        assert_eq!(super::saved_origin(|| Some(expanded)), Some((510.0, 90.0)));
     }
 }

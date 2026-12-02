@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
+import glassStyles from "../../styles/glass.css?inline";
+import capsuleStyles from "../../capsule/capsule.css?inline";
 import type { Window } from "happy-dom";
 import { afterEach, expect, it } from "vitest";
 import { applyAccent, ACCENTS } from "./accent";
@@ -17,8 +18,7 @@ afterEach(() => {
   device.prefersColorScheme = initialScheme;
 });
 
-const loadStyles = (relativePath: string) => {
-  const css = readFileSync(new URL(relativePath, import.meta.url), "utf-8");
+const loadStyles = (css: string) => {
   document.head.appendChild(document.createElement("style")).textContent = css;
 };
 
@@ -29,10 +29,10 @@ const addElement = (classes: string, parent = document.body) => {
   return element;
 };
 
-it.each(["../../styles/glass.css", "../../capsule/capsule.css"])(
+it.each([["glass.css", glassStyles], ["capsule.css", capsuleStyles]])(
   "uses the native dark scheme before the script sets an explicit theme in %s",
-  (relativePath) => {
-    loadStyles(relativePath);
+  (_, css) => {
+    loadStyles(css);
     device.prefersColorScheme = "dark";
     expect(getComputedStyle(root).colorScheme).toBe("dark");
     root.dataset.theme = "light";
@@ -41,7 +41,7 @@ it.each(["../../styles/glass.css", "../../capsule/capsule.css"])(
 );
 
 it("recolors release surfaces and shared controls when the window appearance changes", () => {
-  loadStyles("../../styles/glass.css");
+  loadStyles(glassStyles);
   const pause = addElement("recording-pause-banner");
   const shortcut = addElement("card-shortcut");
   const queueNext = addElement("queue-next");
@@ -80,7 +80,7 @@ it("recolors release surfaces and shared controls when the window appearance cha
 });
 
 it("uses the matching theme colors for the close button and update notices", () => {
-  loadStyles("../../styles/glass.css");
+  loadStyles(glassStyles);
   const close = addElement("window-close");
   const dot = addElement("settings-update-dot", addElement("settings-button"));
   const banner = addElement("update-banner");
@@ -114,7 +114,7 @@ it("uses the matching theme colors for the close button and update notices", () 
 });
 
 it("changes glass capsule ink while both black styles keep the same colors", () => {
-  loadStyles("../../capsule/capsule.css");
+  loadStyles(capsuleStyles);
   applyAccent("green");
   const glass = addElement("capsule is-glass");
   const glassBadge = addElement("capsule-count", glass);

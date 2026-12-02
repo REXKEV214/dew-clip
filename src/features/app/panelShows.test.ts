@@ -1,0 +1,116 @@
+// @vitest-environment happy-dom
+import { expect, test } from "vitest";
+import { blurPanelButtonOnShow, createPanelShows } from "./panelShows";
+import { hasOpenDialog } from "./useKeyboard";
+
+const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+test("a late WebKit hidden notification postpones the native show's reset exactly once", async () => {
+  const resets: boolean[] = [];
+  const shows = createPanelShows((_, reset) => resets.push(reset), () => {});
+  try {
+    shows.visibilityChanged(true);
+    shows.hidden();
+    shows.shown();
+    shows.visibilityChanged(false);
+    await nextFrame();
+    expect(resets).toEqual([]);
+    shows.visibilityChanged(true);
+    await nextFrame();
+    shows.shown();
+    await nextFrame();
+    expect(resets).toEqual([true]);
+  } finally {
+    shows.dispose();
+  }
+});
+
+test("a native show waits for page visibility and one frame before resetting", async () => {
+  const resets: AbortSignal[] = [];
+  const shows = createPanelShows((show, reset) => { if (reset) resets.push(show); }, () => {});
+  try {
+    shows.shown();
+    shows.visibilityChanged(false);
+    await nextFrame();
+    expect(resets).toHaveLength(0);
+    shows.visibilityChanged(true);
+    expect(resets).toHaveLength(0);
+    await nextFrame();
+    expect(resets).toHaveLength(1);
+    shows.shown();
+    await nextFrame();
+    expect(resets).toHaveLength(1);
+  } finally {
+    shows.dispose();
+  }
+});
+
+test("rapid re-hide cancels a queued reset and aborts viewport work from an earlier show", async () => {
+  const resets: AbortSignal[] = [];
+  const shows = createPanelShows((show, reset) => { if (reset) resets.push(show); }, () => {});
+  try {
+    shows.visibilityChanged(true);
+    shows.shown();
+    shows.hidden();
+    await nextFrame();
+    expect(resets).toHaveLength(0);
+
+    shows.shown();
+    await nextFrame();
+    expect(resets).toHaveLength(1);
+    shows.visibilityChanged(false);
+    expect(resets[0].aborted).toBe(true);
+
+    shows.hidden();
+    shows.shown();
+    await nextFrame();
+    expect(resets).toHaveLength(1);
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(resets).toHaveLength(2);
+    expect(resets[1].aborted).toBe(false);
+  } finally {
+    shows.dispose();
+  }
+});
+
+test("an initially visible document and its late native shown event use the same show", async () => {
+  const resumes: { show: AbortSignal; reset: boolean }[] = [];
+  const shows = createPanelShows((show, reset) => resumes.push({ show, reset }), () => {});
+  try {
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(resumes.map(({ reset }) => reset)).toEqual([false]);
+    shows.shown();
+    await nextFrame();
+    expect(resumes.map(({ reset }) => reset)).toEqual([false, true]);
+    expect(resumes[1].show).toBe(resumes[0].show);
+  } finally {
+    shows.dispose();
+  }
+});
+
+test("showing the panel preserves the search input and the focused dialog button", () => {
+  const section = document.createElement("section");
+  section.innerHTML = '<input type="search" value="search text"><button>Close</button>';
+  const search = section.querySelector("input")!;
+  const button = section.querySelector("button")!;
+  document.body.append(section);
+  try {
+    search.focus();
+    blurPanelButtonOnShow(hasOpenDialog());
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe("search text");
+
+    section.setAttribute("aria-modal", "true");
+    button.focus();
+    blurPanelButtonOnShow(hasOpenDialog());
+    expect(document.activeElement).toBe(button);
+
+    section.removeAttribute("aria-modal");
+    blurPanelButtonOnShow(hasOpenDialog());
+    expect(document.activeElement).not.toBe(button);
+  } finally {
+    section.remove();
+  }
+});

@@ -1,0 +1,170 @@
+/* App picker ------------------------------------------------------------- */
+
+.modal-overlay-app-selector {
+  background: var(--picker-scrim);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.modal-panel-app-selector {
+  width: min(340px, 100%);
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--picker-fill);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(160%);
+}
+
+.modal-panel-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modal-panel-app-selector .modal-button {
+  flex: none;
+  padding: 0 9px;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: background 0.12s ease;
+}
+
+.modal-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-small);
+  font-size: 12.5px;
+  font-weight: 550;
+  background: var(--glass-fill);
+  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line-strong);
+}
+
+.modal-button:hover {
+  background: var(--glass-fill-hover);
+}
+
+.modal-panel-app-selector .modal-button:active {
+  background: var(--glass-fill-active);
+}
+
+.modal-button.icon-only {
+  width: 28px;
+  padding: 0;
+}
+
+.modal-panel-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.app-selector-reset {
+  margin-right: auto;
+}
+
+.selector-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.app-selector {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.app-selector-search {
+  position: relative;
+  flex: none;
+}
+
+.app-selector-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-tertiary);
+}
+
+.app-selector-search input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px 0 30px;
+  border: 0;
+  border-radius: var(--radius-small);
+  font-size: 13px;
+  background: var(--picker-field);
+  box-shadow: 0 0 0 0.5px var(--glass-line-strong), inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.app-selector-search input:focus,
+.app-selector-search input:focus-visible {
+  outline: none;
+  background: var(--picker-field-focus);
+  box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.7), 0 0 0 3px rgba(var(--accent-rgb), 0.16);
+}
+
+.app-selector-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  max-height: min(300px, calc(100vh - 200px));
+  overflow-y: auto;
+}
+
+.app-selector-section-label {
+  padding: 6px 4px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.app-selector-option {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: var(--radius-small);
+  font-size: 13px;
+  text-align: left;
+}
+
+.app-selector-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.app-selector-option:hover,
+.app-selector-option.is-selected {
+  background: var(--accent-soft);
+}
+
+.app-selector-option img {
+  width: 20px;
+  height: 20px;
+}
+
+.app-selector-status {
+  padding: 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}

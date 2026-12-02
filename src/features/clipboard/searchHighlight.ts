@@ -1,3 +1,5 @@
+import { setBounded } from "../../shared/lib/boundedCache";
+
 /** A run of card text, marked when it is the searched word. */
 export interface TextPart {
   text: string;
@@ -5,6 +7,12 @@ export interface TextPart {
 }
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const patterns = new Map<string, RegExp>();
+const searchPattern = (needle: string) => {
+  const pattern = patterns.get(needle) ?? new RegExp(escapeRegExp(needle), "gi");
+  setBounded(patterns, needle, pattern, 32);
+  return pattern;
+};
 
 /**
  * Splits `text` around every occurrence of `term`, ignoring case, the way the
@@ -14,7 +22,7 @@ export const splitMatches = (text: string, term: string): TextPart[] => {
   const needle = term.trim();
   if (!needle || !text) return [{ text, match: false }];
   const parts: TextPart[] = [];
-  const pattern = new RegExp(escapeRegExp(needle), "gi");
+  const pattern = searchPattern(needle);
   let last = 0;
   for (const found of text.matchAll(pattern)) {
     const start = found.index ?? 0;
@@ -32,7 +40,7 @@ export const hasMatch = (parts: TextPart[]) => parts.some((part) => part.match);
 export const matchedExcerpt = (text: string, term: string): TextPart[] | null => {
   const needle = term.trim();
   if (!needle) return null;
-  const index = text.search(new RegExp(escapeRegExp(needle), "i"));
+  const index = text.search(searchPattern(needle));
   if (index < 0) return null;
   const lineStart = index === 0 ? 0 : text.lastIndexOf("\n", index - 1) + 1;
   const start = Math.max(lineStart, index - 24);

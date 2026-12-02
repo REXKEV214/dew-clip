@@ -13,9 +13,19 @@ fn check_pair(source: &str, target: &str) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
-pub fn get_translation_config(state: State<'_, DbState>) -> Result<TranslationConfig, String> {
+fn read_translation_config(state: &DbState) -> Result<TranslationConfig, String> {
     config::get_config(&state.conn.lock().unwrap(), apple::supported())
+}
+
+#[tauri::command(async)]
+pub fn get_translation_config(_app: AppHandle, state: State<'_, DbState>) -> Result<TranslationConfig, String> {
+    #[cfg(debug_assertions)]
+    if let Some(result) = crate::app::history_diagnostics::with_measured_db_lock(
+        &_app, &state.conn, "get_translation_config", |conn| config::get_config(conn, apple::supported()),
+    ) {
+        return result;
+    }
+    read_translation_config(&state)
 }
 
 #[tauri::command]
@@ -32,7 +42,7 @@ pub async fn save_translation_config(
 
 #[tauri::command]
 pub fn translation_supported(state: State<'_, DbState>) -> bool {
-    get_translation_config(state).is_ok_and(|config| config.available)
+    read_translation_config(&state).is_ok_and(|config| config.available)
 }
 
 /// Third-party services are ready without an Apple language pack.
@@ -43,7 +53,7 @@ pub async fn translation_status(
     target: String,
 ) -> Result<String, String> {
     check_pair(&source, &target)?;
-    let config = get_translation_config(state)?;
+    let config = read_translation_config(&state)?;
     match config.provider {
         Provider::Apple => apple::status(&source, &target).await,
         _ if config.available => Ok("installed".into()),

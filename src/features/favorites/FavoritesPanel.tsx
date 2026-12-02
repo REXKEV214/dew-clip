@@ -374,9 +374,9 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
   const tabTags = useMemo(() => collectSortedTags(items.filter((item) => inTab(item, tab))), [items, tab]);
   // The row being edited stays visible while its editor is open, even when a
   // filter change would hide it, so unsaved edits are never lost.
-  const visible = items.filter(
+  const visible = useMemo(() => items.filter(
     (item) => matchesVisible(item, tab, selectedTag, query) || (item.id === editingId && inTab(item, tab))
-  );
+  ), [items, tab, selectedTag, query, editingId]);
   const isEditing = adding || editingId !== null;
 
   // A tag with nothing left under it in this tab falls back to 全部.
