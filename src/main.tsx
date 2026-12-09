@@ -19,7 +19,7 @@ const renderApp = () => ReactDOM.createRoot(document.getElementById("root") as H
   <React.StrictMode>
     <ErrorBoundary>
       <MotionConfig reducedMotion="user">
-        <App />
+        <React.Suspense fallback={null}><App /></React.Suspense>
       </MotionConfig>
     </ErrorBoundary>
   </React.StrictMode>

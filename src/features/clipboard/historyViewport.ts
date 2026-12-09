@@ -26,7 +26,7 @@ export function countCardsInHistoryViewport(scroller: HTMLElement, viewport: Bou
 }
 
 export const historyListPadding = (scroller: HTMLElement) => {
-  const list = scroller.querySelector("[data-testid='virtuoso-item-list']");
+  const list = scroller.querySelector("[data-history-list]");
   return list ? getComputedStyle(list).paddingTop : null;
 };
 

@@ -21,7 +21,7 @@ export interface SettingsStore {
   t: Translate;
   flag: (key: string, fallback?: boolean) => boolean;
   /** Saves a setting and keeps the window in step with it. */
-  save: (key: string, value: string) => void;
+  save: (key: string, value: string, onSaved?: () => void) => void;
   /** For settings saved by a dedicated backend command. */
   remember: (key: string, value: string) => void;
 }
@@ -119,9 +119,9 @@ export const useSettings = (): SettingsStore => {
   }, []);
 
   const save = useCallback(
-    (key: string, value: string) => {
+    (key: string, value: string, onSaved?: () => void) => {
       if (key !== APPEARANCE_SETTING_KEY) remember(key, value);
-      invoke("save_setting", { key, value }).catch((error) => console.error(`Saving ${key} failed`, error));
+      invoke("save_setting", { key, value }).then(onSaved).catch((error) => console.error(`Saving ${key} failed`, error));
     },
     [remember]
   );

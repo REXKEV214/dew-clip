@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SidePanelKind } from "../../shared/types";
@@ -26,26 +26,32 @@ const CLOSE_SETTLE_MAX_MS = 600;
  */
 export const useSidePanel = () => {
   const [panel, setPanel] = useState<SidePanelState>(CLOSED);
+  const requestedKind = useRef<SidePanelKind | null>(null);
   const baseWidthRef = useRef<number | null>(null);
   /** Ends a close that is still waiting for the window to shrink. */
   const settleRef = useRef<(() => void) | null>(null);
   const closingWidthRef = useRef<number | null>(null);
 
-  const open = useCallback(async (kind: SidePanelKind) => {
+  const open = useCallback((kind: SidePanelKind) => {
+    requestedKind.current = kind;
     // Reopened mid-shrink: the window's width right now is neither size.
     const shrinkingFrom = settleRef.current ? closingWidthRef.current : null;
     settleRef.current?.();
     const baseWidth = baseWidthRef.current ?? shrinkingFrom ?? window.innerWidth;
     baseWidthRef.current = baseWidth;
     const growth = kind === "batch" ? BATCH_LIST_GROWTH : 0;
-    const extra = kind === "preview" ? Math.round(baseWidth * PREVIEW_WIDTH_RATIO) : baseWidth + growth;
-    setPanel({ kind, listWidth: baseWidth + growth });
-    if (isTauriRuntime()) {
-      await invoke<number>("set_side_panel", { extra }).catch(console.error);
-    }
+    startTransition(() => setPanel({ kind, listWidth: baseWidth + growth }));
   }, []);
 
+  // A cold panel may suspend. Grow the native window only after its content commits.
+  useLayoutEffect(() => {
+    if (!panel.kind || panel.listWidth === null || !isTauriRuntime()) return;
+    const extra = panel.kind === "preview" ? Math.round(panel.listWidth * PREVIEW_WIDTH_RATIO) : panel.listWidth;
+    void invoke<number>("set_side_panel", { extra }).catch(console.error);
+  }, [panel]);
+
   const close = useCallback(async () => {
+    requestedKind.current = null;
     settleRef.current?.();
     const baseWidth = baseWidthRef.current;
     baseWidthRef.current = null;
@@ -80,6 +86,7 @@ export const useSidePanel = () => {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const subscription = listen("side-panel-collapsed", () => {
+      requestedKind.current = null;
       settleRef.current?.();
       baseWidthRef.current = null;
       setPanel(CLOSED);
@@ -87,5 +94,12 @@ export const useSidePanel = () => {
     return () => void subscription.then((off) => off());
   }, []);
 
-  return { panel, open, close };
+  const closePreview = useCallback((previous: SidePanelKind | null) => {
+    // A cold preview can still be loading when the user releases Space.
+    if (requestedKind.current !== "preview") return;
+    if (previous) open(previous);
+    else void close();
+  }, [open, close]);
+
+  return { panel, requestedKind, open, close, closePreview };
 };

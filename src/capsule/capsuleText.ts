@@ -1,4 +1,4 @@
-import { translations, type TranslationKey } from "../locales";
+import { noticeMessages } from "./noticeMessages";
 import { getHotkeyDisplayTokens } from "../shared/lib/hotkeyDisplay";
 import type { EffectiveTheme } from "../shared/lib/appearance";
 
@@ -71,7 +71,7 @@ export const capsuleLocale = (language: string): CapsuleLocale => {
 };
 
 export const capsuleTitle = (payload: Pick<CapsulePayload, "kind" | "fileCount" | "sequential">, locale: CapsuleLocale) => {
-  const t = translations[locale];
+  const t = noticeMessages[locale];
   const notice = payload.sequential;
   switch (notice?.kind) {
     case "queued":
@@ -103,11 +103,11 @@ export const capsuleSubtitle = (
   payload: Pick<CapsulePayload, "kind" | "preview" | "appName" | "sequential">,
   locale: CapsuleLocale
 ) => {
-  const t = translations[locale];
+  const t = noticeMessages[locale];
   const notice = payload.sequential;
   switch (notice?.kind) {
     case "pasted": {
-      const next = payload.preview.trim() || t[`type_${payload.kind}` as TranslationKey];
+      const next = payload.preview.trim() || t[`type_${payload.kind}` as keyof typeof t];
       return next ? t.sequential_next_preview.replace("{preview}", () => next) : "";
     }
     case "done": return notice.total === 1 ? t.sequential_done_one : t.sequential_done_total.replace("{total}", String(notice.total));
