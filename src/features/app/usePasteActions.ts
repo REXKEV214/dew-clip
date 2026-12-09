@@ -13,6 +13,7 @@ export const CONTENT_UNAVAILABLE = "content_unavailable";
 
 const copyContentMessage = (error: unknown): string | null => {
   const text = String(error);
+  if (text.includes("clipboard_write_failed")) return "clipboard_write_failed";
   if (text.includes("file_missing")) return "file_missing";
   if (text.includes(CONTENT_UNAVAILABLE)) return "content_load_failed";
   return null;
@@ -25,6 +26,12 @@ export const copyOnlyFailureMessage = (error: unknown, t: Translate) => {
 
 /** Error codes from a paste that stopped before anything was deleted, and their messages. */
 const STOPPED_PASTE_MESSAGES: Record<string, string> = {
+  paste_copied_only: "paste_copied_only",
+  sequential_release_modifiers: "sequential_release_modifiers",
+  ocr_busy: "ocr_busy",
+  ocr_unavailable: "ocr_unavailable",
+  ocr_invalid_image: "ocr_invalid_image",
+  ocr_image_too_large: "ocr_image_too_large",
   paste_target_unavailable: "paste_target_unavailable",
   paste_keystroke_failed: "paste_keystroke_failed",
   clipboard_snapshot_failed: "clipboard_snapshot_failed",

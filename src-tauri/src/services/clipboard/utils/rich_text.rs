@@ -85,12 +85,15 @@ pub fn app_likely_spreadsheet(source_app: &str, source_app_path: Option<&str>) -
     .any(|needle| haystack.contains(needle))
 }
 
-pub fn app_likely_word_processor(source_app: &str, source_app_path: Option<&str>) -> bool {
-    if app_likely_spreadsheet(source_app, source_app_path) {
+pub fn app_likely_word_processor(source_app: &str, bundle_id: Option<&str>) -> bool {
+    if matches!(bundle_id, Some("com.apple.TextEdit" | "com.microsoft.Word" | "com.apple.iWork.Pages")) {
+        return true;
+    }
+    if app_likely_spreadsheet(source_app, None) {
         return false;
     }
 
-    let haystack = build_app_haystack(source_app, source_app_path);
+    let haystack = build_app_haystack(source_app, None);
     [
         "wps",
         "winword",
@@ -110,14 +113,6 @@ pub fn html_has_renderable_rich_body(html: &str) -> bool {
     let plain = extract_plain_text_from_htmlish(html);
     let collapsed = collapse_preview_whitespace(&plain);
     !collapsed.is_empty() && !is_office_style_definition_text(&collapsed)
-}
-
-pub fn should_attach_rich_image_fallback_on_capture(
-    _source_app: &str,
-    _source_app_path: Option<&str>,
-) -> bool {
-    // Preview-only marker; paste path omits clipboard PNG for word processors.
-    true
 }
 
 fn source_app_likely_formats_rich_text(source_app: &str, source_app_path: Option<&str>) -> bool {
@@ -288,7 +283,7 @@ pub fn derive_rich_text_content(content: &str, html_content: Option<&str>) -> St
 }
 
 pub fn rtf_bytes_from_named_formats(
-    formats: &[crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat],
+    formats: &[crate::domain::models::NamedClipboardFormat],
 ) -> Option<Vec<u8>> {
     formats.iter().find_map(|format| {
         let name = format.name.to_ascii_lowercase();
@@ -306,8 +301,14 @@ pub fn rtf_bytes_from_named_formats(
 
 pub fn attach_rich_named_formats(
     html: &str,
-    formats: &[crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat],
+    formats: &[crate::domain::models::NamedClipboardFormat],
 ) -> String {
+    if let [rtf] = formats {
+        if rtf.name == "Rich Text Format" && !rtf.data.is_empty() {
+            return format!("{}\n{RICH_NAMED_FORMATS_PREFIX}rtf:{}{RICH_NAMED_FORMATS_SUFFIX}",
+                html.trim_end(), general_purpose::STANDARD.encode(&rtf.data));
+        }
+    }
     let stored: Vec<StoredNamedClipboardFormat> = formats
         .iter()
         .filter(|format| !format.name.trim().is_empty() && !format.data.is_empty())
@@ -345,7 +346,7 @@ pub fn split_rich_html_and_named_formats(
     html: &str,
 ) -> (
     String,
-    Vec<crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat>,
+    Vec<crate::domain::models::NamedClipboardFormat>,
 ) {
     if let Some(start) = html.rfind(RICH_NAMED_FORMATS_PREFIX) {
         let marker_start = start + RICH_NAMED_FORMATS_PREFIX.len();
@@ -353,6 +354,14 @@ pub fn split_rich_html_and_named_formats(
             let marker_end = marker_start + end_rel;
             let payload = html[marker_start..marker_end].trim();
 
+            if let Some(encoded) = payload.strip_prefix("rtf:") {
+                if let Ok(data) = general_purpose::STANDARD.decode(encoded) {
+                    let clean = format!("{}{}", &html[..start], &html[marker_end + RICH_NAMED_FORMATS_SUFFIX.len()..]);
+                    return (clean.trim().into(), vec![crate::domain::models::NamedClipboardFormat {
+                        name: "Rich Text Format".into(), data,
+                    }]);
+                }
+            }
             let decoded = general_purpose::STANDARD.decode(payload);
             let parsed = decoded
                 .ok()
@@ -366,7 +375,7 @@ pub fn split_rich_html_and_named_formats(
                                 return None;
                             }
                             Some(
-                                crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat {
+                                crate::domain::models::NamedClipboardFormat {
                                     name: item.name,
                                     data,
                                 },

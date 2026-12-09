@@ -1,5 +1,5 @@
 use crate::database::{
-    calc_image_hash, calc_image_hash_from_bytes, calc_text_hash,
+    calc_image_hash, calc_text_hash,
     has_sensitive_tag, is_text_type, save_image_bytes_to_file_with_extension, save_image_to_file,
 };
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
@@ -47,7 +47,12 @@ impl AttachmentNames {
         for (index, chunk) in paths.chunks(CHUNK_SIZE).enumerate() {
             let mut patterns = Vec::with_capacity(chunk.len());
             for path in chunk {
-                let name = path.file_name().and_then(|s| s.to_str()).ok_or("invalid_attachment_name")?;
+                let parent = path.parent().ok_or("invalid_attachment_name")?;
+                let name = if crate::database::is_image_backup_dir(parent) {
+                    parent.parent().and_then(|dir| path.strip_prefix(dir).ok()).and_then(|name| name.to_str())
+                } else {
+                    path.file_name().and_then(|name| name.to_str())
+                }.ok_or("invalid_attachment_name")?;
                 let mut alternatives = vec![regex::escape(name)];
                 let encoded = urlencoding::encode(name);
                 if encoded != name {
@@ -481,10 +486,12 @@ impl SqliteClipboardRepository {
         let mut paths = HashSet::new();
 
         let content = decode_for_cleanup(content_raw)?;
-        if is_external {
+        if is_external && crate::database::managed_attachment(std::path::Path::new(content.as_ref()), attachments_dir) {
+            paths.insert(PathBuf::from(content.as_ref()));
+        } else if is_external {
             for line in content.lines() {
                 let path = PathBuf::from(line.trim());
-                if path.parent() == Some(attachments_dir) {
+                if crate::database::managed_attachment(&path, attachments_dir) {
                     paths.insert(path);
                 }
             }
@@ -494,7 +501,7 @@ impl SqliteClipboardRepository {
             let html = decode_for_cleanup(html_raw_value)?;
             if let Some(payload) = Self::extract_rich_image_fallback_payload(&html) {
                 if let Some(path) = Self::fallback_payload_to_path(&payload) {
-                    if path.parent() == Some(attachments_dir) {
+                    if crate::database::managed_attachment(&path, attachments_dir) {
                         paths.insert(path);
                     }
                 }
@@ -514,7 +521,7 @@ impl SqliteClipboardRepository {
                     .build().convert(&html).map_err(|e| e.to_string())?;
                 for source in attributes.lock().unwrap().iter() {
                     if let Some(path) = Self::fallback_payload_to_path(source) {
-                        if path.parent() == Some(attachments_dir) {
+                        if crate::database::managed_attachment(&path, attachments_dir) {
                             paths.insert(path);
                         }
                     }
@@ -745,7 +752,7 @@ impl SqliteClipboardRepository {
     ) -> Result<StoredCapture, String> {
         // Encrypt only when explicitly marked as sensitive
         let should_encrypt = has_sensitive_tag(&entry.tags);
-        let (final_content, is_external) = Self::capture_storage_content(entry, data_dir);
+        let (final_content, is_external) = Self::capture_storage_content(entry, data_dir)?;
         let content_hash = precomputed_content_hash
             .unwrap_or_else(|| Self::capture_hash(entry, &final_content));
         let encode = |value: &str| {
@@ -767,7 +774,7 @@ impl SqliteClipboardRepository {
 
     fn capture_storage_content(
         entry: &ClipboardEntry, data_dir: Option<&std::path::Path>,
-    ) -> (String, bool) {
+    ) -> Result<(String, bool), String> {
         let mut final_content = entry.content.clone();
         let mut final_is_external = entry.is_external;
 
@@ -794,27 +801,23 @@ impl SqliteClipboardRepository {
                         .extension()
                         .and_then(|ext| ext.to_str())
                         .unwrap_or("png");
-                    if let Some(copied) = std::fs::read(path).ok().and_then(|bytes| {
-                        save_image_bytes_to_file_with_extension(&bytes, dir, extension)
-                    }) {
-                        final_content = copied;
-                        final_is_external = true;
-                    }
+                    let copied = if path.parent().is_some_and(crate::database::is_image_backup_dir) {
+                        crate::database::copy_named_image(path, &dir.join("attachments"), None)
+                            .map(|(path, _)| path.to_string_lossy().into_owned())
+                    } else {
+                        std::fs::read(path).ok().and_then(|bytes| save_image_bytes_to_file_with_extension(&bytes, dir, extension))
+                    };
+                    final_content = copied.ok_or("attachment_copy_failed")?;
+                    final_is_external = true;
                 }
             }
         }
-        (final_content, final_is_external)
+        Ok((final_content, final_is_external))
     }
 
     fn capture_hash(entry: &ClipboardEntry, final_content: &str) -> i64 {
         if entry.content_type == "image" {
-            if entry.content.starts_with("data:") {
-                calc_image_hash(&entry.content).unwrap_or(0)
-            } else if let Ok(bytes) = std::fs::read(&entry.content) {
-                calc_image_hash_from_bytes(&bytes).unwrap_or(0)
-            } else {
-                0
-            }
+            calc_image_hash(final_content).unwrap_or(0)
         } else {
             calc_text_hash(final_content) as i64
         }
@@ -1185,6 +1188,14 @@ impl SqliteClipboardRepository {
             let metadata = path.symlink_metadata()?;
             if metadata.is_file() && path.to_str().is_some() {
                 files.push((path, metadata));
+            } else if metadata.is_dir() && crate::database::is_image_backup_dir(&path) {
+                for child in std::fs::read_dir(path)? {
+                    let child = child?.path();
+                    let metadata = child.symlink_metadata()?;
+                    if metadata.is_file() && child.to_str().is_some() {
+                        files.push((child, metadata));
+                    }
+                }
             }
         }
         Ok(files)
@@ -1243,7 +1254,7 @@ impl SqliteClipboardRepository {
         } else {
             paths
                 .into_iter()
-                .filter(|path| path.parent() == Some(&folder))
+                .filter(|path| crate::database::managed_attachment(path, &folder))
                 .collect()
         };
         session_files.extend(pending.iter().cloned());
@@ -1278,7 +1289,11 @@ impl SqliteClipboardRepository {
                 }
                 crate::app::commands::thumbnail_cmd::remove_cached_thumbnails(&path);
                 match std::fs::remove_file(&path) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        if let Some(parent) = path.parent().filter(|p| crate::database::is_image_backup_dir(p)) {
+                            let _ = std::fs::remove_dir(parent);
+                        }
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e.to_string()),
                 }
@@ -1391,19 +1406,26 @@ impl SqliteClipboardRepository {
         content: &str,
         hash: Option<i64>,
     ) -> Result<Option<i64>, String> {
-        conn.query_row(
-            "SELECT id FROM (
-                SELECT id, sort_at FROM clipboard_history
+        let named = |value: &str| std::path::Path::new(value).parent().is_some_and(crate::database::is_image_backup_dir);
+        let mut statement = conn.prepare(
+            "SELECT id, content FROM (
+                SELECT id, content, sort_at FROM clipboard_history
                 WHERE content_type = 'image' AND content_hash = ?1 AND ?1 <> 0
                 UNION ALL
-                SELECT id, sort_at FROM clipboard_history
+                SELECT id, content, sort_at FROM clipboard_history
                 WHERE content_type = 'image' AND content_hash = 0 AND content = ?2
-             ) ORDER BY sort_at DESC, id DESC LIMIT 1",
-            params![hash, content],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())
+             ) ORDER BY sort_at DESC, id DESC",
+        ).map_err(|e| e.to_string())?;
+        let mut matches = statement.query(params![hash, content]).map_err(|e| e.to_string())?;
+        while let Some(row) = matches.next().map_err(|e| e.to_string())? {
+            let stored: String = row.get(1).map_err(|e| e.to_string())?;
+            let path = decode_for_cleanup(&stored)?;
+            // Equal bytes can be two different Finder files. Keep both names.
+            if content == path || (!named(content) && !named(&path)) {
+                return row.get(0).map(Some).map_err(|e| e.to_string());
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn store_capture_html(

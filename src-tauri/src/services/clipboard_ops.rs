@@ -3,6 +3,7 @@ use crate::app_state::SessionHistory;
 use crate::database::DbState;
 use crate::domain::models::EntryIdentity;
 use crate::error::{AppError, AppResult};
+use crate::infrastructure::macos_api::window::panel_generation;
 use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, PasteHistoryChange};
 use crate::infrastructure::repository::settings_repo::SettingsRepository;
 use crate::services::clipboard::{
@@ -19,6 +20,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 use urlencoding::decode;
 
@@ -33,9 +35,7 @@ pub(super) fn capture_clipboard_snapshot() -> Option<crate::infrastructure::maco
 /// The entry's content naming its file where the history list finds it, so
 /// an image the list shows also pastes after the data folder moved. Callers
 /// swap it in before anything remembers the paste: the echo hash and the
-/// recent paste must name the path that goes on the clipboard (Windows puts
-/// it there as a file, macOS for GIFs), or the monitor records the paste as a
-/// new copy.
+/// recent paste must name the file URL written to the macOS pasteboard.
 pub(crate) fn with_current_entry_file(
     app_handle: &tauri::AppHandle,
     content_type: &str,
@@ -55,7 +55,7 @@ fn current_entry_file(
     let raw_path = content.trim();
     if !matches!(content_type, "image" | "video" | "file")
         || raw_path.starts_with("data:")
-        || raw_path.contains('\n')
+        || (content_type == "file" && raw_path.contains('\n'))
     {
         return None;
     }
@@ -228,12 +228,7 @@ async fn copy_to_clipboard_inner(
     paste_with_format: Option<bool>,
     move_to_top: Option<bool>,
 ) -> AppResult<()> {
-    // Without paste permission the item is still copied, so the user can press
-    // Cmd+V themselves (what the permission prompt tells them); only the
-    // window hand-off and the simulated keystroke are skipped.
-    let paste_blocked = paste && paste_permission_missing();
-    let paste = paste && !paste_blocked;
-
+    let generation = panel_generation();
     let mut html_content: Option<String> = None;
 
     let source = if id != 0 {
@@ -248,12 +243,6 @@ async fn copy_to_clipboard_inner(
 
     let _paste_guard = PASTE_LOCK.lock().await;
 
-    // 1. Handle Window Visibility and Focus
-    if paste {
-        handle_window_focus_for_paste(&app_handle).await?;
-    }
-
-    // 2. Copy to system clipboard
     prepare_clipboard_payload(
         &content,
         &content_type,
@@ -267,15 +256,8 @@ async fn copy_to_clipboard_inner(
     )
     .await?;
 
-    if paste_blocked {
-        // Emits the event that opens the permission prompt; the error tells the
-        // frontend not to treat this as a completed paste.
-        return require_paste_permission(&app_handle);
-    }
-
-    // 3. Perform paste action if requested
     if paste {
-        perform_paste_action(&app_handle, state, source, delete_after_use, move_to_top).await?;
+        perform_paste_action(&app_handle, state, source, delete_after_use, move_to_top, generation).await?;
     }
 
     Ok(())
@@ -352,11 +334,10 @@ async fn paste_plain_string(
     source: Option<EntryIdentity>,
     delete_after_use: bool,
     move_to_top: Option<bool>,
+    generation: u64,
 ) -> AppResult<()> {
-    require_paste_permission(app_handle)?;
-    handle_window_focus_for_paste(app_handle).await?;
     prepare_clipboard_payload(text, "text", None, false).await?;
-    perform_paste_action(app_handle, state, source, delete_after_use, move_to_top).await
+    perform_paste_action(app_handle, state, source, delete_after_use, move_to_top, generation).await
 }
 
 /// Pastes content that isn't a history entry (常用). Nothing to delete or move.
@@ -366,12 +347,11 @@ pub async fn paste_stored_content(
     content: &str,
     content_type: &str,
     html: Option<&str>,
+    generation: u64,
 ) -> AppResult<()> {
     let _paste_guard = PASTE_LOCK.lock().await;
-    require_paste_permission(app_handle)?;
-    handle_window_focus_for_paste(app_handle).await?;
     prepare_clipboard_payload(content, content_type, html, html.is_some()).await?;
-    perform_paste_action(app_handle, state, None, false, Some(false)).await
+    perform_paste_action(app_handle, state, None, false, Some(false), generation).await
 }
 
 /// Pastes text prepared by the editor or translation panel.
@@ -387,6 +367,7 @@ pub async fn paste_text(
     if text.is_empty() {
         return Ok(());
     }
+    let generation = panel_generation();
     let _paste_guard = PASTE_LOCK.lock().await;
     paste_plain_string(
         &app_handle,
@@ -395,6 +376,7 @@ pub async fn paste_text(
         source,
         delete_after_use.unwrap_or(false),
         move_to_top,
+        generation,
     )
     .await
 }
@@ -410,6 +392,7 @@ pub async fn paste_entry_as_markdown(
     delete_after_use: Option<bool>,
     move_to_top: Option<bool>,
 ) -> AppResult<()> {
+    let generation = panel_generation();
     let (content, content_type, html, source) = entry_full(&app_handle, &state, &session, id, created_at)?;
     let markdown = crate::services::markdown::entry_to_markdown(&content, &content_type, html.as_deref());
     let _paste_guard = PASTE_LOCK.lock().await;
@@ -420,6 +403,7 @@ pub async fn paste_entry_as_markdown(
         Some(source),
         delete_after_use.unwrap_or(false),
         move_to_top,
+        generation,
     )
     .await
 }
@@ -430,13 +414,13 @@ pub async fn paste_entry_as_markdown(
 pub async fn paste_image_text(
     app_handle: tauri::AppHandle,
     state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
     id: i64,
     created_at: Option<i64>,
     delete_after_use: Option<bool>,
     move_to_top: Option<bool>,
 ) -> AppResult<()> {
-    let (text, source) = crate::services::ocr::text_for_entry(&app_handle, &state, &session, id, created_at).await?;
+    let generation = panel_generation();
+    let (text, source) = crate::services::ocr::text_for_entry(&app_handle, id, created_at).await?;
     if text.trim().is_empty() {
         return Err(AppError::Validation("ocr_no_text".to_string()));
     }
@@ -448,6 +432,7 @@ pub async fn paste_image_text(
         Some(source),
         delete_after_use.unwrap_or(false),
         move_to_top,
+        generation,
     )
     .await
 }
@@ -548,6 +533,7 @@ pub async fn paste_batch(
     if segments.is_empty() {
         return Ok(());
     }
+    let generation = panel_generation();
     let _paste_guard = PASTE_LOCK.lock().await;
     require_paste_permission(&app_handle)?;
 
@@ -560,7 +546,7 @@ pub async fn paste_batch(
 
     let mut wrote = false;
     let result = async {
-        handle_window_focus_for_paste(&app_handle).await?;
+        handle_window_focus_for_paste(&app_handle, generation).await?;
         let total = steps.len();
         for (index, step) in steps.iter().enumerate() {
             // The user copied something mid-batch: stop rather than overwrite it.
@@ -575,13 +561,16 @@ pub async fn paste_batch(
                 step.html.is_some(),
             )
             .await?;
-            ensure_paste_target_frontmost(PasteTarget::previous_app()).await?;
-            send_paste_keystroke()?;
+            let change = crate::infrastructure::macos_api::clipboard::change_count();
+            PasteMode::Regular.wait_for_modifiers().await?;
+            let target = PasteTarget::previous_app();
+            ensure_paste_target_frontmost(target).await?;
+            send_paste_keystroke(target, change, PasteMode::Regular)?;
             if index + 1 < total {
                 tokio::time::sleep(std::time::Duration::from_millis(BATCH_STEP_DELAY_MS)).await;
             }
         }
-        hide_window_after_paste(&app_handle).await;
+
         Ok(())
     }
     .await;
@@ -611,42 +600,81 @@ pub async fn paste_batch(
     Ok(())
 }
 
-pub(super) async fn handle_window_focus_for_paste(app_handle: &tauri::AppHandle) -> AppResult<()> {
-    let window_pinned = crate::WINDOW_PINNED.load(Ordering::Relaxed);
-    let mut window_was_visible = false;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteMode {
+    Regular,
+    Sequential,
+}
 
-    // 1. Hide (unless pinned) before we hand control back to the target app.
-    if let Some(window) = app_handle.get_webview_window("main") {
-        window_was_visible = crate::infrastructure::macos_api::window::is_clipboard_panel_visible()
-            || window.is_visible().unwrap_or(false);
-        crate::infrastructure::macos_api::window::set_window_focusable(&window, false);
-        if !window_pinned {
-            crate::app::window_manager::before_hide(app_handle);
-            let _ = crate::infrastructure::macos_api::window::hide_clipboard_panel(app_handle);
+impl PasteMode {
+    // Zero means the paste can proceed now.
+    fn modifier_poll_delay(self, flags: u64, remaining: Duration) -> AppResult<Duration> {
+        // Shift, Control and Option occupy bits 17–19. Command is bit 20.
+        let mask = match self {
+            Self::Regular => 0b111 << 17,
+            Self::Sequential => 0b1111 << 17,
+        };
+        if flags & mask == 0 {
+            return Ok(Duration::ZERO);
         }
+        if self == Self::Sequential && remaining.is_zero() {
+            return Err(AppError::Validation("sequential_release_modifiers".into()));
+        }
+        Ok(remaining.min(Duration::from_millis(15)))
     }
 
-    // 2. Hand focus back to the target app before sending the paste keystroke.
-    if window_was_visible || window_pinned {
-
-        #[cfg(target_os = "macos")]
-        {
-            let activated = handoff_macos_focus_for_paste(
-                crate::global_state::LAST_ACTIVE_APP_PID.load(Ordering::Relaxed),
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(if activated {
-                60
-            } else {
-                8
-            }))
-            .await;
+    pub(super) async fn wait_for_modifiers(self) -> AppResult<()> {
+        let timeout = match self {
+            Self::Regular => Duration::from_secs(1),
+            Self::Sequential => Duration::from_millis(400),
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            let flags = crate::infrastructure::macos_api::permissions::keyboard_modifier_flags();
+            let delay = self.modifier_poll_delay(flags, deadline.saturating_duration_since(Instant::now()))?;
+            if delay.is_zero() {
+                return Ok(());
+            }
+            tokio::time::sleep(delay).await;
         }
-
-    } else {
-        // The window never took focus: only wait for the hide animation and hotkey key-up to settle.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+}
 
+pub(super) async fn handle_window_focus_for_paste(app_handle: &tauri::AppHandle, generation: u64) -> AppResult<()> {
+    let handle = app_handle.clone();
+    let (finished, completion) = tokio::sync::oneshot::channel();
+    let unavailable = || AppError::Validation("paste_target_unavailable".into());
+    app_handle.run_on_main_thread(move || {
+        if !finished.is_closed() {
+            let _ = finished.send(prepare_paste_focus_on_main(&handle, generation));
+        }
+    }).map_err(|_| unavailable())?;
+    tokio::time::timeout(std::time::Duration::from_millis(300), completion)
+        .await.map_err(|_| unavailable())?.map_err(|_| unavailable())?
+}
+
+fn newer_panel_is_visible(requested: u64, current: u64, visible: bool) -> bool {
+    requested != current && visible
+}
+
+fn prepare_paste_focus_on_main(handle: &tauri::AppHandle, generation: u64) -> AppResult<()> {
+    use crate::infrastructure::macos_api::window as panel;
+    let Some(window) = handle.get_webview_window("main") else { return Ok(()) };
+    let pinned = crate::WINDOW_PINNED.load(Ordering::Relaxed);
+    let visible = panel::is_clipboard_panel_visible() || window.is_visible().unwrap_or(false);
+    if newer_panel_is_visible(generation, panel_generation(), visible) {
+        return Err(AppError::Validation("paste_target_unavailable".into()));
+    }
+    panel::set_window_focusable(&window, false);
+    if !pinned {
+        crate::app::window_manager::hide_window_on_main(handle)
+            .map_err(|_| AppError::Validation("paste_target_unavailable".into()))?;
+    } else if panel::is_clipboard_panel_available(handle) && !panel::resign_clipboard_panel_key_on_main(handle) {
+        return Err(AppError::Validation("paste_target_unavailable".into()));
+    }
+    if visible || pinned {
+        handoff_macos_focus_for_paste(crate::global_state::LAST_ACTIVE_APP_PID.load(Ordering::Relaxed));
+    }
     Ok(())
 }
 
@@ -656,10 +684,6 @@ pub(super) async fn handle_window_focus_for_paste(app_handle: &tauri::AppHandle)
 /// state reorders/flashes the target application's windows.
 #[cfg(target_os = "macos")]
 pub(super) fn handoff_macos_focus_for_paste(prev_pid: u32) -> bool {
-    if let Some(app_handle) = crate::global_state::GLOBAL_APP_HANDLE.get() {
-        let _ = crate::infrastructure::macos_api::window::resign_clipboard_panel_key(app_handle);
-    }
-
     if prev_pid != 0 {
         let frontmost = crate::infrastructure::macos_api::window::get_active_app_snapshot();
         if frontmost.pid == prev_pid {
@@ -687,6 +711,9 @@ fn payload_file_paths(content: &str, content_type: &str) -> Option<Vec<String>> 
     if !matches!(content_type, "image" | "video" | "file") || content.starts_with("data:") {
         return None;
     }
+    if content_type == "image" && std::path::Path::new(content).is_absolute() {
+        return Some(vec![content.to_owned()]);
+    }
     let file_paths = content
         .lines()
         .map(str::trim)
@@ -700,9 +727,6 @@ fn payload_file_paths(content: &str, content_type: &str) -> Option<Vec<String>> 
     .then_some(file_paths)
 }
 
-const IMAGE_FILE_MISSING: &str = "图片文件已不存在，无法粘贴。";
-const FILES_MISSING: &str = "这些文件都已不存在，无法粘贴。";
-
 /// The same missing-file checks `prepare_clipboard_payload` makes, without
 /// writing anything: a batch checks every step before its first write.
 pub(super) fn check_payload_files(content: &str, content_type: &str) -> AppResult<()> {
@@ -711,10 +735,10 @@ pub(super) fn check_payload_files(content: &str, content_type: &str) -> AppResul
     };
     if content_type == "image" {
         if !std::path::Path::new(&paths[0]).is_file() {
-            return Err(AppError::Validation(IMAGE_FILE_MISSING.to_string()));
+            return Err(AppError::Validation("file_missing".to_string()));
         }
     } else if !paths.iter().any(|path| std::path::Path::new(path).exists()) {
-        return Err(AppError::Validation(FILES_MISSING.to_string()));
+        return Err(AppError::Validation("file_missing".to_string()));
     }
     Ok(())
 }
@@ -741,7 +765,7 @@ fn write_media_payload(content: &str, content_type: &str) -> AppResult<()> {
             // For image type with local path, read pixels for better compatibility with chat apps
             let image_path = &file_paths[0];
             let bytes = std::fs::read(image_path).map_err(|_| {
-                AppError::Validation(IMAGE_FILE_MISSING.to_string())
+                AppError::Validation("file_missing".to_string())
             })?;
             copy_image_bytes_to_clipboard(bytes, Some(image_path))?;
         } else {
@@ -752,7 +776,7 @@ fn write_media_payload(content: &str, content_type: &str) -> AppResult<()> {
                 .filter(|path| std::path::Path::new(path).exists())
                 .collect();
             if file_paths.is_empty() {
-                return Err(AppError::Validation(FILES_MISSING.to_string()));
+                return Err(AppError::Validation("file_missing".to_string()));
             }
             #[cfg(target_os = "macos")]
             {
@@ -809,13 +833,11 @@ fn write_rich_text_payload(content: &str, html: &str) -> AppResult<()> {
 
     #[cfg(target_os = "macos")]
     {
-        let paste_target = (
-            crate::global_state::get_last_active_app_name(),
-            None::<String>,
-        );
+        let target_pid = crate::global_state::LAST_ACTIVE_APP_PID.load(Ordering::Relaxed);
+        let bundle_id = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(target_pid as i32)
+            .and_then(|app| app.bundleIdentifier()).map(|id| id.to_string());
         let paste_rtf = if app_likely_word_processor(
-            &paste_target.0,
-            paste_target.1.as_deref(),
+            &crate::global_state::get_last_active_app_name(), bundle_id.as_deref(),
         ) {
             rtf_bytes_from_named_formats(&named_formats)
         } else {
@@ -877,15 +899,15 @@ fn copy_image_bytes_to_clipboard(bytes: Vec<u8>, source_path: Option<&str>) -> A
         let extension = crate::database::image_extension_from_magic(&bytes).unwrap_or("png");
         let static_png = if extension == "png" {
             None
+        } else if extension == "heic" {
+            crate::infrastructure::macos_api::clipboard::encode_clipboard_png(&bytes, 60_000_000)
         } else {
             let image = image::load_from_memory(&bytes)
                 .map_err(|e| AppError::Internal(format!("无法打开图片。\n详情：{e}")))?
                 .into_rgba8();
             Some(encode_png_from_rgba(&image)?)
         };
-        let file_path = source_path.map(str::trim).filter(|path| {
-            extension == "gif" && !path.is_empty() && std::path::Path::new(path).is_file()
-        });
+        let file_path = source_path.filter(|path| std::path::Path::new(path).is_file());
         crate::infrastructure::macos_api::clipboard::set_clipboard_image(
             &bytes,
             extension,
@@ -1015,9 +1037,11 @@ pub(super) async fn paste_and_then<T>(
 
 pub(super) async fn paste_to_target_and_then<T>(
     target: PasteTarget,
+    clipboard_change: isize,
+    mode: PasteMode,
     after: impl std::future::Future<Output = AppResult<T>>,
 ) -> AppResult<T> {
-    paste_and_then(ensure_paste_target_frontmost(target), send_paste_keystroke, after).await
+    paste_and_then(ensure_paste_target_frontmost(target), || send_paste_keystroke(target, clipboard_change, mode), after).await
 }
 
 async fn perform_paste_action(
@@ -1026,38 +1050,50 @@ async fn perform_paste_action(
     source: Option<EntryIdentity>,
     delete_after_use: bool,
     move_to_top: Option<bool>,
+    generation: u64,
 ) -> AppResult<()> {
-    paste_to_target_and_then(PasteTarget::previous_app(), async {
-        // Hide after paste if not pinned
-        hide_window_after_paste(app_handle).await;
-        handle_post_paste_actions(app_handle, state, source, delete_after_use, move_to_top).await
-    })
-    .await
+    if paste_permission_missing() {
+        return copied_without_permission(app_handle);
+    }
+    let target = PasteTarget::previous_app();
+    let change = crate::infrastructure::macos_api::clipboard::change_count();
+    handle_window_focus_for_paste(app_handle, generation).await?;
+    PasteMode::Regular.wait_for_modifiers().await?;
+    let result = paste_to_target_and_then(target, change, PasteMode::Regular,
+        handle_post_paste_actions(app_handle, state, source, delete_after_use, move_to_top),
+    ).await;
+    match result {
+        Err(AppError::Validation(reason)) if reason == "accessibility_permission_required" => {
+            copied_without_permission(app_handle)
+        }
+        other => other,
+    }
 }
 
-pub(super) async fn hide_window_after_paste(app_handle: &tauri::AppHandle) {
-    if crate::WINDOW_PINNED.load(Ordering::Relaxed) {
-        return;
-    }
-    if app_handle.get_webview_window("main").is_some() {
-        crate::app::window_manager::before_hide(app_handle);
-        let _ = crate::infrastructure::macos_api::window::hide_clipboard_panel(app_handle);
-        crate::NAVIGATION_ENABLED.store(false, Ordering::Relaxed);
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+fn copied_without_permission(app_handle: &tauri::AppHandle) -> AppResult<()> {
+    let _ = app_handle.emit("accessibility-permission-required", ());
+    Err(AppError::Validation("paste_copied_only".into()))
 }
 
 /// Errors when the keystroke could not be sent: callers then skip the
 /// after-paste steps (a deletion would lose an entry that was never pasted).
-pub fn send_paste_keystroke() -> AppResult<()> {
-    // Focus was already handed off and allowed to settle before the clipboard
-    // payload was prepared. Do not schedule another NSPanel resign here: it
-    // can race the Command+V event.
-    if !crate::infrastructure::macos_api::permissions::has_accessibility_permission() {
+fn send_paste_keystroke(target: PasteTarget, clipboard_change: isize, mode: PasteMode) -> AppResult<()> {
+    use crate::infrastructure::macos_api::{clipboard, permissions};
+    let key_code = permissions::command_v_key_code()
+        .ok_or_else(|| AppError::Validation("paste_target_unavailable".into()))?;
+    let (PasteTarget::PreviousApp(pid) | PasteTarget::ForegroundApp(pid)) = target;
+    if !paste_target_is_frontmost(pid) {
+        return Err(AppError::Validation("paste_target_unavailable".into()));
+    }
+    if clipboard::change_count() != clipboard_change || !clipboard::is_own_change(clipboard_change) {
+        return Err(AppError::Validation("clipboard_changed_during_paste".into()));
+    }
+    if !permissions::has_accessibility_permission() {
         crate::error!("Accessibility permission missing. Open Settings → Privacy → Accessibility");
         return Err(AppError::Validation("accessibility_permission_required".to_string()));
     }
-    if !crate::infrastructure::macos_api::permissions::send_command_v() {
+    mode.modifier_poll_delay(permissions::keyboard_modifier_flags(), Duration::ZERO)?;
+    if !permissions::send_command_v(key_code) {
         crate::error!("Native Command+V dispatch failed");
         return Err(AppError::Internal("paste_keystroke_failed".to_string()));
     }
@@ -1147,6 +1183,33 @@ mod paste_flow_tests {
     };
     use crate::error::{AppError, AppResult};
     use std::cell::Cell;
+    use std::time::Duration;
+    use super::{newer_panel_is_visible, PasteMode};
+
+    #[test]
+    fn held_command_allows_regular_paste_immediately() {
+        let command = 1 << 20;
+        let remaining = Duration::from_secs(1);
+        assert_eq!(PasteMode::Regular.modifier_poll_delay(command, remaining).unwrap(), Duration::ZERO);
+        assert!(PasteMode::Sequential.modifier_poll_delay(command, remaining).unwrap() > Duration::ZERO);
+        assert!(PasteMode::Sequential.modifier_poll_delay(command, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn regular_paste_proceeds_when_shift_control_or_option_outlasts_the_wait() {
+        for flags in [1 << 17, 1 << 18, 1 << 19] {
+            assert!(PasteMode::Regular.modifier_poll_delay(flags, Duration::from_secs(1)).unwrap() > Duration::ZERO);
+            assert_eq!(PasteMode::Regular.modifier_poll_delay(flags, Duration::ZERO).unwrap(), Duration::ZERO);
+            assert!(PasteMode::Sequential.modifier_poll_delay(flags, Duration::ZERO).is_err());
+        }
+    }
+
+    #[test]
+    fn queued_paste_leaves_a_reopened_panel_visible() {
+        assert!(newer_panel_is_visible(12, 14, true));
+        assert!(!newer_panel_is_visible(12, 12, true));
+        assert!(!newer_panel_is_visible(12, 13, false));
+    }
 
     #[test]
     fn sequential_paste_uses_the_previous_app_when_dewclip_is_frontmost() {
@@ -1224,9 +1287,9 @@ mod paste_flow_tests {
         let gone = root.join("gone.png").to_string_lossy().into_owned();
 
         assert!(check_payload_files(&image, "image").is_ok());
-        assert!(check_payload_files(&gone, "image").is_err());
+        assert_eq!(check_payload_files(&gone, "image").unwrap_err().to_string(), "[validation] file_missing");
         assert!(check_payload_files(&format!("{gone}\n{image}"), "file").is_ok());
-        assert!(check_payload_files(&gone, "file").is_err());
+        assert_eq!(check_payload_files(&gone, "file").unwrap_err().to_string(), "[validation] file_missing");
         assert!(check_payload_files("data:image/png;base64,AAAA", "image").is_ok());
         assert!(check_payload_files(&gone, "text").is_ok());
         std::fs::remove_dir_all(&root).unwrap();

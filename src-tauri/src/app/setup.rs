@@ -93,6 +93,12 @@ fn register_macos_pinned_escape_monitor(app_handle: AppHandle) {
     }
 }
 
+pub(crate) fn system_language_is_chinese() -> bool {
+    objc2_foundation::NSLocale::preferredLanguages()
+        .firstObject()
+        .is_some_and(|lang| lang.to_string().to_ascii_lowercase().starts_with("zh"))
+}
+
 pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
     #[cfg(debug_assertions)]
@@ -217,7 +223,7 @@ fn initialize_storage(
             Err(error) => {
                 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                 crate::error!(">>> [STARTUP] {error}");
-                app.dialog().message(error).kind(MessageDialogKind::Error).show(|_| {});
+                app.dialog().message(crate::app::data_directory::localized_directory_error(&error, system_language_is_chinese())).kind(MessageDialogKind::Error).show(|_| {});
             }
         }
     }

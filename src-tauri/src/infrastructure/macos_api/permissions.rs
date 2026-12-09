@@ -2,13 +2,7 @@
 use std::ffi::c_void;
 
 #[cfg(target_os = "macos")]
-type CFAllocatorRef = *const c_void;
-#[cfg(target_os = "macos")]
-type CFMutableDictionaryRef = *mut c_void;
-#[cfg(target_os = "macos")]
-type CFDictionaryRef = *const c_void;
-#[cfg(target_os = "macos")]
-type CFStringRef = *const c_void;
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString};
 #[cfg(target_os = "macos")]
 type CFTypeRef = *const c_void;
 #[cfg(target_os = "macos")]
@@ -36,14 +30,16 @@ const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CGEventSourceStateID = 1;
 #[cfg(target_os = "macos")]
 const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE: CGEventSourceStateID = 0;
 #[cfg(target_os = "macos")]
-pub(crate) const V_KEY_CODE: CGKeyCode = 9;
+unsafe extern "C" {
+    fn dewclip_command_v_key_code() -> i32;
+}
 
 #[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> Boolean;
-    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> Boolean;
-    static kAXTrustedCheckOptionPrompt: CFStringRef;
+    fn AXIsProcessTrustedWithOptions(options: &CFDictionary<CFString, CFBoolean>) -> Boolean;
+    static kAXTrustedCheckOptionPrompt: &'static CFString;
 
     fn CGPreflightPostEventAccess() -> bool;
     fn CGEventSourceCreate(state_id: CGEventSourceStateID) -> CGEventSourceRef;
@@ -60,19 +56,12 @@ unsafe extern "C" {
 #[cfg(target_os = "macos")]
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFDictionaryCreateMutable(
-        allocator: CFAllocatorRef,
-        capacity: isize,
-        key_callbacks: *const c_void,
-        value_callbacks: *const c_void,
-    ) -> CFMutableDictionaryRef;
-    fn CFDictionaryAddValue(
-        the_dict: CFMutableDictionaryRef,
-        key: *const c_void,
-        value: *const c_void,
-    );
     fn CFRelease(cf: CFTypeRef);
-    static kCFBooleanTrue: CFTypeRef;
+}
+
+#[cfg(target_os = "macos")]
+fn accessibility_prompt_options() -> CFRetained<CFDictionary<CFString, CFBoolean>> {
+    CFDictionary::from_slices(&[unsafe { kAXTrustedCheckOptionPrompt }], &[CFBoolean::new(true)])
 }
 
 #[cfg(target_os = "macos")]
@@ -81,26 +70,7 @@ fn trusted_with_prompt(prompt: bool) -> bool {
         return unsafe { AXIsProcessTrusted() != 0 };
     }
 
-    let dict = unsafe {
-        CFDictionaryCreateMutable(std::ptr::null(), 1, std::ptr::null(), std::ptr::null())
-    };
-    if dict.is_null() {
-        return unsafe { AXIsProcessTrusted() != 0 };
-    }
-
-    unsafe {
-        CFDictionaryAddValue(
-            dict,
-            kAXTrustedCheckOptionPrompt as *const c_void,
-            kCFBooleanTrue as *const c_void,
-        );
-    }
-
-    let trusted = unsafe { AXIsProcessTrustedWithOptions(dict as CFDictionaryRef) != 0 };
-    unsafe {
-        CFRelease(dict as CFTypeRef);
-    }
-    trusted
+    unsafe { AXIsProcessTrustedWithOptions(&accessibility_prompt_options()) != 0 }
 }
 
 /// Pasting only needs to post Cmd+V. System Settings shows one switch, but
@@ -184,18 +154,15 @@ pub fn request_accessibility_permission(bundle_id: &str) -> PermissionRequest {
 
 }
 
-pub fn are_paste_modifiers_released() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        // Shift, Control, Option and Command occupy bits 17 through 20.
-        const MODIFIERS: CGEventFlags = 0b1111 << 17;
-        unsafe { CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE) & MODIFIERS == 0 }
-    }
-    #[cfg(not(target_os = "macos"))]
-    true
+pub fn keyboard_modifier_flags() -> u64 {
+    unsafe { CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE) }
 }
 
-pub fn send_command_v() -> bool {
+pub fn command_v_key_code() -> Option<u16> {
+    u16::try_from(unsafe { dewclip_command_v_key_code() }).ok()
+}
+
+pub fn send_command_v(key_code: u16) -> bool {
     #[cfg(target_os = "macos")]
     {
         let source = unsafe { CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE) };
@@ -203,8 +170,8 @@ pub fn send_command_v() -> bool {
             return false;
         }
 
-        let key_down = unsafe { CGEventCreateKeyboardEvent(source, V_KEY_CODE, 1) };
-        let key_up = unsafe { CGEventCreateKeyboardEvent(source, V_KEY_CODE, 0) };
+        let key_down = unsafe { CGEventCreateKeyboardEvent(source, key_code, 1) };
+        let key_up = unsafe { CGEventCreateKeyboardEvent(source, key_code, 0) };
         if key_down.is_null() || key_up.is_null() {
             if !key_down.is_null() {
                 unsafe { CFRelease(key_down as CFTypeRef) };
@@ -227,5 +194,16 @@ pub fn send_command_v() -> bool {
         }
         true
     }
+}
 
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_prompt_matches_a_separately_created_string_key() {
+        let key = CFString::from_str(&unsafe { kAXTrustedCheckOptionPrompt }.to_string());
+        let prompt = accessibility_prompt_options().get(&key).unwrap();
+        assert!(prompt.as_bool());
+    }
 }

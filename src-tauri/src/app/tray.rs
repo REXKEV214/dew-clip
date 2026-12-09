@@ -97,9 +97,7 @@ fn resolve_tray_english(app: &AppHandle) -> tauri::Result<bool> {
         "zh" => false,
         _ => {
             #[cfg(target_os = "macos")]
-            return Ok(!objc2_foundation::NSLocale::preferredLanguages()
-                .firstObject()
-                .is_some_and(|lang| lang.to_string().to_ascii_lowercase().starts_with("zh")));
+            return Ok(!crate::app::setup::system_language_is_chinese());
             #[cfg(not(target_os = "macos"))]
             true
         }

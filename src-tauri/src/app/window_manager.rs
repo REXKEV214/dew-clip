@@ -219,7 +219,7 @@ fn primary_height(mtm: MainThreadMarker) -> Option<f64> {
 fn layout_screens() -> Vec<LayoutScreen> {
     let mtm = MainThreadMarker::new().expect("Window geometry requires the main thread");
     let Some(height) = primary_height(mtm) else { return Vec::new() };
-    NSScreen::screens(mtm).iter().map(|screen| layout_rect(screen.frame(), height)).collect()
+    NSScreen::screens(mtm).iter().map(|screen| layout_rect(screen.visibleFrame(), height)).collect()
 }
 
 /// The visible part of the screen under `point`, in logical points.
@@ -278,20 +278,12 @@ fn logical_frame(window: &WebviewWindow) -> Option<WindowFrame> {
     Some(WindowFrame { x, y, width, height })
 }
 
-fn set_logical_position(window: &WebviewWindow, x: f64, y: f64) {
-    let mtm = MainThreadMarker::new().expect("Window geometry requires the main thread");
-    let Ok(pointer) = window.ns_window() else { return };
-    let Some(height) = primary_height(mtm) else { return };
-    let ns_window = unsafe { &*(pointer as *const NSWindow) };
-    ns_window.setFrameTopLeftPoint(NSPoint::new(x, height - y));
-}
-
 fn position_window_follow_mouse(window: &WebviewWindow) {
     let Some(frame) = logical_frame(window) else { return };
     let Some(cursor) = global_cursor_layout() else { return };
     let Some(area) = work_area_at(cursor) else { return };
     let (x, y) = follow_mouse_target(cursor, (frame.width, frame.height), area);
-    set_logical_position(window, x, y);
+    set_window_frame(window, fit_frame(WindowFrame { x, y, ..frame }, area), false);
 }
 
 /// The very first opening: the middle of the screen in use.
@@ -300,16 +292,32 @@ pub fn position_window_centered(window: &WebviewWindow) {
     let cursor = global_cursor_layout().unwrap_or((0.0, 0.0));
     let Some(area) = work_area_at(cursor) else { return };
     let (x, y) = centered_target((frame.width, frame.height), area);
-    set_logical_position(window, x, y);
+    set_window_frame(window, fit_frame(WindowFrame { x, y, ..frame }, area), false);
 }
 
-/// True if a window at `position` keeps its title area on some screen; a
-/// display may have been unplugged since the position was stored.
-fn position_is_on_screen(position: (f64, f64), screens: &[LayoutScreen]) -> bool {
-    let probe = (position.0 + 60.0, position.1 + 20.0);
-    screens
-        .iter()
-        .any(|(x, y, w, h)| probe.0 >= *x && probe.0 < x + w && probe.1 >= *y && probe.1 < y + h)
+fn screen_for_frame(frame: WindowFrame, screens: &[LayoutScreen]) -> Option<LayoutScreen> {
+    let mut best = None;
+    let mut largest = 0.0;
+    for &(x, y, w, h) in screens {
+        let width = ((frame.x + frame.width).min(x + w) - frame.x.max(x)).max(0.0);
+        let height = ((frame.y + frame.height).min(y + h) - frame.y.max(y)).max(0.0);
+        let area = width * height;
+        if area > largest {
+            best = Some((x, y, w, h));
+            largest = area;
+        }
+    }
+    best
+}
+
+fn fit_frame(frame: WindowFrame, (x, y, w, h): LayoutScreen) -> WindowFrame {
+    let width = frame.width.min(w);
+    let height = frame.height.min(h);
+    WindowFrame {
+        x: frame.x.clamp(x, (x + w - width).max(x)),
+        y: frame.y.clamp(y, (y + h - height).max(y)),
+        width, height,
+    }
 }
 
 /// Places the window for 窗口弹出位置, for every way of summoning it.
@@ -320,12 +328,15 @@ pub fn position_window_for_show(app: &AppHandle, window: &WebviewWindow) {
         .lock()
         .unwrap()
         .clone();
-    if let Some((x, y)) = app.state::<WindowPositions>().for_mode(&mode)
-        .filter(|point| position_is_on_screen(*point, &layout_screens())) {
-        set_logical_position(window, x, y);
-    } else {
-        position_window_follow_mouse(window);
+    if let (Some((x, y)), Some(current)) = (app.state::<WindowPositions>().for_mode(&mode), logical_frame(window)) {
+        let saved = WindowFrame { x, y, ..current };
+        if let Some(area) = screen_for_frame(saved, &layout_screens())
+            .or_else(|| global_cursor_layout().and_then(work_area_at)) {
+            set_window_frame(window, fit_frame(saved, area), false);
+            return;
+        }
     }
+    position_window_follow_mouse(window);
 }
 
 fn remember_last_position(app: &AppHandle, window: &WebviewWindow) {
@@ -393,14 +404,33 @@ impl WindowFrame {
     }
 }
 
-static BASE_FRAME: Mutex<Option<WindowFrame>> = Mutex::new(None);
+#[derive(Clone, Copy)]
+struct SidePanelFrames {
+    base: WindowFrame,
+    expanded: WindowFrame,
+}
+
+impl SidePanelFrames {
+    fn collapsed(self, current: WindowFrame) -> WindowFrame {
+        let moved = (current.x, current.y) != (self.expanded.x, self.expanded.y);
+        WindowFrame {
+            x: if moved { current.x } else { self.base.x },
+            y: if moved { current.y } else { self.base.y },
+            width: (self.base.width + current.width - self.expanded.width).max(1.0),
+            height: current.height,
+        }
+    }
+}
+
+static BASE_FRAME: Mutex<Option<SidePanelFrames>> = Mutex::new(None);
 
 const SCREEN_MARGIN: f64 = 8.0;
 
 fn saved_origin(current: impl FnOnce() -> Option<WindowFrame>) -> Option<(f64, f64)> {
     let base = *BASE_FRAME.lock().unwrap_or_else(|p| p.into_inner());
-    base.or_else(current)
-        .map(|frame| (frame.x, frame.y))
+    let current = current()?;
+    let frame = base.map_or(current, |panel| panel.collapsed(current));
+    Some((frame.x, frame.y))
 }
 
 /// Native frame change, so width and origin move as one step. `frame` is in
@@ -427,32 +457,32 @@ pub fn set_side_panel(app_handle: AppHandle, extra: Option<f64>) -> Result<f64, 
         .ok_or("Main window not found")?;
     let mut base_slot = BASE_FRAME.lock().unwrap_or_else(|p| p.into_inner());
 
+    let current = logical_frame(&window).ok_or("Window frame unavailable")?;
+    let base = base_slot.map_or(current, |panel| panel.collapsed(current));
+    let area = screen_for_frame(current, &layout_screens())
+        .or_else(|| global_cursor_layout().and_then(work_area_at)).ok_or("Screen unavailable")?;
+    let base = fit_frame(base, area);
     let Some(extra) = extra.filter(|value| *value > 0.0) else {
-        let base = base_slot.take();
+        let opened = base_slot.take().is_some();
         drop(base_slot);
-        if let Some(base) = base {
+        if opened {
             set_window_frame(&window, base, true);
         }
         return Ok(0.0);
     };
 
-    let base = match *base_slot {
-        Some(base) => base,
-        None => logical_frame(&window).ok_or("Window frame unavailable")?,
-    };
-
-    let area = work_area_at((base.x + 1.0, base.y + 1.0)).ok_or("Screen unavailable")?;
     let max_width = area.2 - SCREEN_MARGIN * 2.0;
-    let width = (base.width + extra).min(max_width);
+    let width = (base.width + extra).min(max_width).max(base.width);
     let right_limit = area.0 + area.2 - SCREEN_MARGIN;
     // No room to the right: the whole window moves left.
     let x = base.x.min(right_limit - width).max(area.0 + SCREEN_MARGIN);
 
-    *base_slot = Some(base);
+    let expanded = fit_frame(WindowFrame { x, width, ..base }, area);
+    *base_slot = Some(SidePanelFrames { base, expanded });
     drop(base_slot);
     set_window_frame(
         &window,
-        WindowFrame { x, y: base.y, width, height: base.height },
+        expanded,
         true,
     );
     Ok(width - base.width)
@@ -460,17 +490,15 @@ pub fn set_side_panel(app_handle: AppHandle, extra: Option<f64>) -> Result<f64, 
 
 /// Every way of hiding the window goes through here: side panels collapse
 /// (so an expanded width can't stick), and 上次打开 records where it was.
-pub fn before_hide(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let Some(window) = handle.get_webview_window("main") else { return };
-        remember_last_position(&handle, &window);
-        let base = BASE_FRAME.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(base) = base {
-            set_window_frame(&window, base, false);
-            let _ = handle.emit("side-panel-collapsed", ());
-        }
-    });
+fn before_hide_on_main(handle: &AppHandle, window: &WebviewWindow) {
+    remember_last_position(handle, window);
+    let base = BASE_FRAME.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let (Some(panel), Some(current)) = (base, logical_frame(window)) {
+        let base = panel.collapsed(current);
+        let area = screen_for_frame(current, &layout_screens()).or_else(|| global_cursor_layout().and_then(work_area_at));
+        set_window_frame(window, area.map_or(base, |area| fit_frame(base, area)), false);
+        let _ = handle.emit("side-panel-collapsed", ());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -570,16 +598,27 @@ pub fn activate_app_focus(app_handle: AppHandle) -> Result<(), String> {
 }
 
 fn hide_window(app_handle: AppHandle, restore_focus: bool) -> Result<(), String> {
-    if let Some(window) = app_handle.get_webview_window("main") {
-        before_hide(&app_handle);
-        if !crate::infrastructure::macos_api::window::hide_clipboard_panel(&app_handle) {
-            let _ = window.hide();
+    use crate::infrastructure::macos_api::window::panel_generation;
+    let generation = panel_generation();
+    let handle = app_handle.clone();
+    app_handle.run_on_main_thread(move || {
+        if panel_generation() != generation {
+            return;
+        }
+        if hide_window_on_main(&handle).is_ok() && restore_focus {
+            let _ = restore_previous_app_focus(handle);
+        }
+    }).map_err(|error| error.to_string())
+}
+
+pub(crate) fn hide_window_on_main(handle: &AppHandle) -> Result<(), String> {
+    if let Some(window) = handle.get_webview_window("main") {
+        before_hide_on_main(handle, &window);
+        if !crate::infrastructure::macos_api::window::hide_clipboard_panel_on_main(handle) {
+            window.hide().map_err(|error| error.to_string())?;
         }
         NAVIGATION_ENABLED.store(false, Ordering::SeqCst);
         NAVIGATION_MODE_ACTIVE.store(false, Ordering::SeqCst);
-        if restore_focus {
-            let _ = restore_previous_app_focus(app_handle.clone());
-        }
     }
     Ok(())
 }
@@ -679,7 +718,7 @@ pub fn restore_previous_app_focus(_app_handle: AppHandle) -> Result<(), String> 
 mod tests {
     use super::{
         centered_target, follow_mouse_target, glass_tint, layout_rect, normalize_position_mode,
-        position_is_on_screen, EffectiveTheme, NSPoint, NSRect, NSSize, WindowFrame,
+        fit_frame, screen_for_frame, EffectiveTheme, NSPoint, NSRect, NSSize, WindowFrame,
     };
 
     // A Retina main screen (1440x900 points) with a 1x screen to its right.
@@ -761,18 +800,24 @@ mod tests {
 
     #[test]
     fn stored_positions_must_be_on_a_connected_screen() {
-        assert!(position_is_on_screen((100.0, 100.0), &SCREENS));
-        assert!(!position_is_on_screen((9000.0, 100.0), &SCREENS));
-        let external = (SCREENS[1].0 + 10.0, SCREENS[1].1 + 30.0);
-        assert!(position_is_on_screen(external, &SCREENS));
-        assert!(!position_is_on_screen(external, &SCREENS[..1]));
+        let frame = WindowFrame { x: 1410.0, y: -4.0, width: 400.0, height: 300.0 };
+        let areas = [(0.0, 32.0, 1440.0, 800.0), (1440.0, 24.0, 1280.0, 700.0)];
+        assert_eq!(screen_for_frame(frame, &areas), Some(areas[1]));
+        let fitted = fit_frame(frame, areas[1]);
+        assert_eq!((fitted.x, fitted.y), (1440.0, 24.0));
+        assert!(screen_for_frame(WindowFrame { x: -9000.0, ..frame }, &areas).is_none());
+        let after_disconnect = fit_frame(frame, areas[0]);
+        assert_eq!((after_disconnect.x, after_disconnect.y), (1040.0, 32.0));
     }
 
     #[test]
     fn hide_uses_the_main_window_origin_while_the_side_panel_is_open() {
         let frame = WindowFrame { x: 800.0, y: 90.0, width: 370.0, height: 600.0 };
         let expanded = WindowFrame { x: 510.0, width: 660.0, ..frame };
-        *super::BASE_FRAME.lock().unwrap() = Some(frame);
+        let panel = super::SidePanelFrames { base: frame, expanded };
+        let moved = panel.collapsed(WindowFrame { x: -1000.0, y: 35.0, width: 700.0, height: 580.0 });
+        assert_eq!((moved.x, moved.y, moved.width, moved.height), (-1000.0, 35.0, 410.0, 580.0));
+        *super::BASE_FRAME.lock().unwrap() = Some(panel);
         let saved = super::saved_origin(|| Some(expanded));
         super::BASE_FRAME.lock().unwrap().take();
         assert_eq!(saved, Some((800.0, 90.0)));

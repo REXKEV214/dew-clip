@@ -771,6 +771,7 @@ dependencies = [
  "block2",
  "chrono",
  "htmd",
+ "html-escape",
  "image",
  "libc",
  "objc2",
@@ -798,6 +799,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tokio",
  "urlencoding",
  "uuid",
@@ -1644,6 +1646,12 @@ dependencies = [
  "markup5ever_rcdom",
  "phf",
 ]
+
+[[package]]
+name = "html-escape"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d45ed4d99334da2a2f221504e8ffc8ad09baf2a452b154465a976bfde697b004"
 
 [[package]]
 name = "html5ever"

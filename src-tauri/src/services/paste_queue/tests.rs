@@ -19,8 +19,8 @@ fn an_unconfirmed_foreground_target_leaves_the_same_item_queued_for_retry() {
     queue.push(&first);
     queue.push(&item(2, "Next"));
     let first_queue_id = queue.items[0].queue_id;
-    let result = tauri::async_runtime::block_on(paste_prepared_queue_item(
-        PasteTarget::ForegroundApp(0), 0,
+    let result = tauri::async_runtime::block_on(clipboard_ops::paste_to_target_and_then(
+        PasteTarget::ForegroundApp(0), 0, PasteMode::Sequential,
         async {
             queue.finish_step(source, Some(Instant::now()), false, None);
             Ok(())

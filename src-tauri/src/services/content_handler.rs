@@ -26,7 +26,7 @@ struct WatchedEntryInfo {
     keep_path: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FileVersion {
     modified: SystemTime,
     pub len: u64,
@@ -416,9 +416,9 @@ const FILE_MISSING: &str = "file_missing";
 /// The file an entry names (its first line), found where the history list
 /// finds it, including attachments of a data folder that has since moved.
 fn entry_file_path(app_handle: &tauri::AppHandle, content: &str) -> Option<std::path::PathBuf> {
-    let first_line = content.lines().next().unwrap_or(content);
     match app_data_dir(app_handle) {
-        Some(data_dir) => crate::database::resolve_entry_file_path(first_line, &data_dir),
+        Some(data_dir) => crate::database::resolve_entry_file_path(content, &data_dir)
+            .or_else(|| crate::database::resolve_entry_file_path(content.split_once('\n')?.0, &data_dir)),
         None => get_existing_file_path(content),
     }
 }

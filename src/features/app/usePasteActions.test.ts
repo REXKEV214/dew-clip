@@ -10,6 +10,13 @@ test("a paste stopped before anything was deleted says why", () => {
   expect(stoppedPasteMessage("[internal] paste_keystroke_failed")).toBe("paste_keystroke_failed");
   expect(stoppedPasteMessage("[validation] clipboard_snapshot_failed")).toBe("clipboard_snapshot_failed");
   expect(stoppedPasteMessage("[validation] clipboard_changed_during_paste")).toBe("clipboard_changed_during_paste");
+  expect(stoppedPasteMessage("[validation] paste_copied_only")).toBe("paste_copied_only");
+  expect(stoppedPasteMessage("[validation] sequential_release_modifiers")).toBe("sequential_release_modifiers");
+  for (const code of ["ocr_busy", "ocr_unavailable", "ocr_image_too_large", "ocr_invalid_image", "clipboard_write_failed"] as const) {
+    expect(stoppedPasteMessage(new Error(code))).toBe(code);
+    expect(translations.en[code]).toBeTruthy();
+    expect(translations.zh[code]).not.toBe(translations.en[code]);
+  }
   expect(stoppedPasteMessage("[io] disk full")).toBeNull();
 });
 

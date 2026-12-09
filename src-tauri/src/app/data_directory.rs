@@ -52,7 +52,20 @@ struct RequestedMove {
 }
 
 fn error(context: &str, err: impl std::fmt::Display) -> String {
-    format!("数据目录迁移失败（{context}）：{err}。原有数据已保留，请解决问题后重新启动。")
+    crate::error!("Data directory ({context}): {err}");
+    format!("data_directory_failed: {err}")
+}
+
+pub(crate) fn localized_directory_error(error: &str, chinese: bool) -> String {
+    let (code, detail) = error.split_once(": ").unwrap_or((error, ""));
+    if !code.starts_with("data_directory_") { return error.into(); }
+    let messages: serde_json::Value = serde_json::from_str(
+        include_str!("../../../src/shared/dataDirectoryMessages.json")
+    ).expect("valid data directory translations");
+    let Some(message) = messages[if chinese { "zh" } else { "en" }][code].as_str() else {
+        return error.into();
+    };
+    if detail.is_empty() { message.into() } else { format!("{message}\n{detail}") }
 }
 
 fn validate_move_target(source: &Path, target: &Path) -> Result<PathBuf, String> {
@@ -70,7 +83,7 @@ fn validate_move_target(source: &Path, target: &Path) -> Result<PathBuf, String>
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
         })
     {
-        return Err(error("目标目录", "请选择独立的普通文件夹"));
+        return Err("data_directory_nested".into());
     }
     for entry in std::fs::read_dir(&target).map_err(|e| error("检查目标目录", e))? {
         let entry = entry.map_err(|e| error("检查目标目录", e))?;
@@ -84,7 +97,7 @@ fn validate_move_target(source: &Path, target: &Path) -> Result<PathBuf, String>
                 .and_then(|value| uuid::Uuid::parse_str(value.strip_prefix(OWNER_NAME)?).ok())
                 .is_none()
         {
-            return Err(error("目标目录", "请选择空目录，已有数据不会被覆盖"));
+            return Err("data_directory_not_empty".into());
         }
     }
     Ok(target)
@@ -148,7 +161,7 @@ pub(crate) fn apply_requested_move(
         return Ok(None);
     }
     if current != request.source {
-        return Err(error("原目录", "活动数据位置已改变，请重新选择目标目录"));
+        return Err("data_directory_changed".into());
     }
     publish_move(config, source, &request)?;
     // The redirect is the commit point. A stale request is harmless next time.
@@ -169,7 +182,7 @@ fn publish_move(config: &Path, source: &Path, request: &RequestedMove) -> Result
         None
     } else {
         if validate_move_target(source, target)? != *target {
-            return Err(error("目标目录", "目录位置已改变"));
+            return Err("data_directory_changed".into());
         }
         match std::fs::read(&marker) {
             Ok(bytes) => Some(bytes),
@@ -199,7 +212,7 @@ fn publish_move(config: &Path, source: &Path, request: &RequestedMove) -> Result
             copy_data_snapshot(source, target, &stage)?;
             std::fs::write(stage.join(OWNER), &marker_value).map_err(|e| error("标记数据目录", e))?;
             if validate_move_target(source, target)? != *target {
-                return Err(error("目标目录", "目录位置已改变"));
+                return Err("data_directory_changed".into());
             }
             // An empty destination directory is replaced atomically. A
             // marker-only destination has no application data to replace.
@@ -272,7 +285,7 @@ fn copy_data_snapshot(source: &Path, target: &Path, stage: &Path) -> Result<(), 
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)))
         {
-            return Err(error("复制背景图片", "路径无效"));
+            return Err("data_directory_invalid_background".into());
         }
         if !stage.join(relative).exists() {
             copy_owned_path(&source.join(relative), &stage.join(relative))
@@ -352,10 +365,7 @@ fn redirected_directory(default: &Path) -> Result<PathBuf, String> {
         return Ok(default.into());
     }
     if !path.is_dir() || value.trim().to_ascii_lowercase().ends_with(".app") {
-        return Err(error(
-            "自定义目录",
-            "保存的位置当前不可用，未创建空白记录库",
-        ));
+        return Err("data_directory_unavailable".into());
     }
     Ok(path)
 }

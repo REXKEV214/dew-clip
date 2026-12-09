@@ -7,7 +7,7 @@ use crate::app_state::SettingsState;
 pub use crate::database::DbState;
 #[cfg(target_os = "macos")]
 use crate::infrastructure::macos_api::{clipboard as native, window::get_active_app_snapshot};
-use base64::Engine;
+
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -15,24 +15,20 @@ use tauri::{AppHandle, Manager};
 const MAX_CAPTURE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CAPTURE_IMAGE_PIXELS: usize = 60_000_000;
 
-fn single_image_file(paths: &[String]) -> Option<(Vec<u8>, String)> {
-    let [path] = paths else {
-        return None;
-    };
-    let extension = std::path::Path::new(path)
-        .extension()?
-        .to_str()?
-        .to_ascii_lowercase();
-    if !matches!(extension.as_str(), "gif" | "png" | "jpg" | "jpeg" | "webp" | "bmp") {
-        return None;
-    }
-    let size = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?.len();
-    if size == 0 || size > MAX_CAPTURE_IMAGE_BYTES as u64 {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    let extension = crate::database::image_extension_from_magic(&bytes)?.to_string();
-    Some((bytes, extension))
+fn has_image_extension(path: &std::path::Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
+        matches!(ext.to_ascii_lowercase().as_str(), "gif" | "png" | "jpg" | "jpeg" | "webp" | "bmp" | "heic" | "heif"))
+}
+
+fn single_image_file(paths: &[String]) -> Option<()> {
+    use std::io::Read;
+    let [path] = paths else { return None };
+    if !has_image_extension(std::path::Path::new(path)) { return None; }
+    if !std::fs::metadata(path).ok()?.is_file() { return None; }
+    let file = std::fs::File::open(path).ok()?;
+    let mut header = Vec::new();
+    file.take(256).read_to_end(&mut header).ok()?;
+    crate::database::image_extension_from_magic(&header).map(|_| ())
 }
 
 #[cfg(target_os = "macos")]
@@ -117,13 +113,13 @@ impl CaptureSnapshot {
             if self.capture_files {
                 return Some(ClipboardData::Files(files));
             }
-            let (bytes, extension) = single_image_file(&files)?;
-            return Some(ClipboardData::Image { bytes, extension });
+            single_image_file(&files)?;
+            return Some(ClipboardData::Files(files));
         }
 
         let image = self.image.take().and_then(|(bytes, extension)| {
-            if extension == "tiff" {
-                native::encode_clipboard_tiff(&bytes, MAX_CAPTURE_IMAGE_PIXELS)
+            if matches!(extension, "tiff" | "heic") {
+                native::encode_clipboard_png(&bytes, MAX_CAPTURE_IMAGE_PIXELS)
                     .map(|png| (png, "png"))
             } else {
                 Some((bytes, extension))
@@ -154,41 +150,15 @@ impl CaptureSnapshot {
             &self.source_app,
             self.source_app_path.as_deref(),
         )?;
-        let Some(mut html) = payload.html.filter(|html| !html.trim().is_empty()) else {
+        let Some(html) = payload.html.filter(|html| !html.trim().is_empty()) else {
             return Some(ClipboardData::Text(payload.text));
         };
 
-        if let Some((bytes, extension)) = image {
-            if utils::should_attach_rich_image_fallback_on_capture(
-                &self.source_app,
-                self.source_app_path.as_deref(),
-            ) {
-                let mime = if extension == "jpg" {
-                    "jpeg"
-                } else {
-                    extension
-                };
-                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-                html = utils::attach_rich_image_fallback(
-                    &html,
-                    &format!("data:image/{mime};base64,{encoded}"),
-                );
-            }
-        }
-        if let Some(rtf) = self.rtf.take() {
-            html = utils::attach_rich_named_formats(
-                &html,
-                &[
-                    crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat {
-                        name: "Rich Text Format".to_string(),
-                        data: rtf,
-                    },
-                ],
-            );
-        }
         Some(ClipboardData::RichText {
             text: payload.text,
             html,
+            fallback: image,
+            rtf: self.rtf.take(),
         })
     }
 }
@@ -231,17 +201,6 @@ pub fn start_clipboard_monitor(app: AppHandle) {
 
 
 
-pub fn capture_preserved_named_formats_from_clipboard(
-    _source_snapshot: Option<&crate::infrastructure::windows_api::window_tracker::ActiveAppInfo>,
-) -> Vec<crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat> {
-    vec![]
-}
-
-
-pub fn clipboard_image_fallback_data_url() -> Option<String> {
-    None
-}
-
 pub use pipeline::{ClipboardData, ClipboardPipeline, PipelineContext};
 pub(crate) use utils::{file_names, file_names_match, truncate_entry_for_ui};
 pub use utils::{
@@ -255,7 +214,7 @@ pub use utils::{
     normalize_plain_text_for_clipboard_paste, parse_cf_html, plain_text_from_tabular_html,
     plain_text_requires_exact_paste, repair_html_fragment, rich_paste_needs_exact_text,
     rtf_bytes_from_named_formats,
-    sanitize_tabular_html_for_paste, should_attach_rich_image_fallback_on_capture,
+    sanitize_tabular_html_for_paste,
     split_rich_html_and_image_fallback,
     split_rich_html_and_named_formats, truncate_html_for_preview,
 };
@@ -266,7 +225,7 @@ const MAX_PIPELINE_HTML_BYTES: usize = 16 * 1024 * 1024;
 fn payload_within_limits(data: &ClipboardData) -> bool {
     let within_limits = match data {
         ClipboardData::Text(text) => text.len() <= MAX_PIPELINE_TEXT_BYTES,
-        ClipboardData::RichText { text, html } => {
+        ClipboardData::RichText { text, html, .. } => {
             text.len() <= MAX_PIPELINE_TEXT_BYTES && html.len() <= MAX_PIPELINE_HTML_BYTES
         }
         _ => true,
@@ -282,17 +241,59 @@ fn payload_within_limits(data: &ClipboardData) -> bool {
 }
 
 
-#[cfg(all(test, target_os = "windows"))]
-mod named_format_tests {
-    use super::is_ignored_named_clipboard_format;
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
 
     #[test]
-    fn ole_link_formats_are_not_read() {
-        for name in ["Link Source", "ObjectLink", "OwnerLink", "Native", "Embed Source", "Link Source Descriptor"] {
-            assert!(is_ignored_named_clipboard_format(name), "{name}");
-        }
-        for name in ["Rich Text Format", "XML Spreadsheet", "Biff12", "Csv", "Kingsoft Data Descriptor"] {
-            assert!(!is_ignored_named_clipboard_format(name), "{name}");
-        }
+    fn large_rtf_and_html_are_checked_independently_without_an_image() {
+        let mut snapshot = CaptureSnapshot {
+            captured_at: std::time::Instant::now(), files: None, text: Some("Notes".into()),
+            html: Some(format!("<b>Notes</b><!--{}-->", " ".repeat(3 * 1024 * 1024))),
+            rtf: Some(format!("{{\\rtf1 {} }}", "A".repeat(MAX_PIPELINE_TEXT_BYTES - 16)).into_bytes()),
+            image: None, source_app: "TextEdit".into(), source_app_path: None,
+            timestamp: 0, capture_files: true, capture_rich_text: true, persistent: true,
+        };
+        let data = snapshot.into_data().unwrap();
+        assert!(matches!(&data, ClipboardData::RichText { rtf: Some(_), .. }));
+        assert!(payload_within_limits(&data));
+    }
+
+    #[test]
+    fn rich_capture_accepts_large_png_and_rtf_representations() {
+        let mut state = 1u32;
+        let pixels = image::RgbImage::from_fn(2560, 2048, |_, _| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let [r, g, b, _] = state.to_le_bytes();
+            image::Rgb([r, g, b])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut snapshot = CaptureSnapshot {
+            captured_at: std::time::Instant::now(), files: None,
+            text: Some("Slide notes".into()), html: Some("<b>Slide notes</b>".into()),
+            rtf: Some(format!("{{\\rtf1 {} }}", "Slide notes ".repeat(500_000)).into_bytes()),
+            image: Some((png.into_inner(), "png")), source_app: "Keynote".into(),
+            source_app_path: None, timestamp: 0, capture_files: true, capture_rich_text: true, persistent: true,
+        };
+        let mut data = snapshot.into_data().unwrap();
+        assert!(payload_within_limits(&data));
+        let ClipboardData::RichText { html, fallback, rtf, .. } = &data else { panic!("expected rich text") };
+        let html = html.clone();
+        let png_size = fallback.as_ref().unwrap().0.len();
+        assert!(png_size > 15 * 1024 * 1024);
+        let rtf = rtf.clone().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut pending = crate::database::PendingAttachments::default();
+        let stored = pipeline::prepare_capture_html(&html, root.path(), true, &mut pending, &mut data).unwrap();
+        let (stored, formats) = utils::split_rich_html_and_named_formats(&stored);
+        assert_eq!(utils::rtf_bytes_from_named_formats(&formats).unwrap(), rtf);
+        let (body, fallback) = utils::split_rich_html_and_image_fallback(&stored);
+        assert_eq!(body, html);
+        let backup = std::path::PathBuf::from(fallback.unwrap());
+        assert_eq!(pending.paths(), [backup.as_path()]);
+        assert_eq!(backup.metadata().unwrap().len(), png_size as u64);
     }
 }

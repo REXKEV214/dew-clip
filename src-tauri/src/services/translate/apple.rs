@@ -25,7 +25,8 @@ extern "C" {
     );
 }
 
-// Swift expires requests after 60 seconds and owns the context until it replies.
+// Swift owns the callback until it replies. Allow for availability, download and translation.
+const DOWNLOAD_AND_TRANSLATION_TIMEOUT: Duration = Duration::from_secs(33 * 60);
 const SWIFT_REPLY_TIMEOUT: Duration = Duration::from_secs(65);
 type Reply = (i32, String);
 
@@ -49,11 +50,12 @@ fn wait_for_reply(receiver: mpsc::Receiver<Reply>, timeout: Duration) -> Result<
 }
 
 async fn call_swift(
+    timeout: Duration,
     start: impl FnOnce(mpsc::Sender<Reply>) -> Result<(), String>,
 ) -> Result<Reply, String> {
     let (sender, receiver) = mpsc::channel::<Reply>();
     start(sender)?;
-    tauri::async_runtime::spawn_blocking(move || wait_for_reply(receiver, SWIFT_REPLY_TIMEOUT))
+    tauri::async_runtime::spawn_blocking(move || wait_for_reply(receiver, timeout))
         .await
         .map_err(|_| "no_reply".to_string())?
 }
@@ -65,7 +67,7 @@ pub fn supported() -> bool {
 pub async fn status(source: &str, target: &str) -> Result<String, String> {
     let source = CString::new(source).unwrap();
     let target = CString::new(target).unwrap();
-    let (code, text) = call_swift(move |sender| {
+    let (code, text) = call_swift(SWIFT_REPLY_TIMEOUT, move |sender| {
         unsafe {
             dewclip_translation_status(
                 source.as_ptr(),
@@ -100,7 +102,7 @@ pub async fn translate(
     let window = app.get_webview_window("main").ok_or("no_window")?;
     // with_webview runs on the main thread. Swift resolves the attached window
     // before returning, while the platform webview handle is still valid.
-    let (code, reply) = call_swift(move |sender| {
+    let (code, reply) = call_swift(DOWNLOAD_AND_TRANSLATION_TIMEOUT, move |sender| {
         window
             .with_webview(move |view| unsafe {
                 dewclip_translate(

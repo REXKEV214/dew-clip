@@ -17,6 +17,7 @@ const decodeUriComponentSafely = (value: string, rounds = 2): string => {
 
 /** Absolute filesystem path for a local image reference, or null for data:, http:, etc. */
 export const toLocalFilePath = (rawSrc: string): string | null => {
+  if (rawSrc?.startsWith("/")) return rawSrc;
   let value = (rawSrc || "").trim();
   if (!value) return null;
 
@@ -25,7 +26,7 @@ export const toLocalFilePath = (rawSrc: string): string | null => {
     return null;
   }
 
-  value = decodeUriComponentSafely(value, 2);
+  value = decodeUriComponentSafely(value, /^file:/i.test(value) ? 1 : 2);
 
   if (/^file:/i.test(value)) {
     // Only the scheme and the empty host go: "file:///Users/x" keeps its root
@@ -51,7 +52,8 @@ export const toLocalFilePath = (rawSrc: string): string | null => {
 export const assetUrlToFilePath = (src: string): string | null => {
   const match = /^(?:asset:\/\/localhost|https?:\/\/asset\.localhost)\/(.+)$/i.exec((src || "").trim());
   if (!match) return toLocalFilePath(src);
-  const path = decodeUriComponentSafely(match[1].split(/[?#]/)[0], 2);
+  const once = decodeUriComponentSafely(match[1].split(/[?#]/)[0], 1);
+  const path = /^(?:\/|[a-zA-Z]:[\\/])/.test(once) ? once : decodeUriComponentSafely(once, 1);
   // Unix paths are encoded with their leading "/" ("%2FUsers/..."), Windows
   // paths start with the drive letter.
   return /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("/") ? path : `/${path}`;

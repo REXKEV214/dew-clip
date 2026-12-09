@@ -617,6 +617,45 @@ fn storage_totals_ignore_symlinks_and_clearing_only_removes_thumbnail_caches() {
 }
 
 #[test]
+fn reconciliation_and_storage_limit_count_only_referenced_image_backups() {
+    let dir = TestDirectory::new();
+    let db = dir.database();
+    let repo = SqliteClipboardRepository::new(db.clone());
+    let conn = db.lock().unwrap();
+    let folder = dir.0.join("attachments");
+    let kept = folder.join("img_0123456789abcdef/photo.png");
+    let orphan = folder.join("img_fedcba9876543210/photo.png");
+    let fresh = folder.join("img_0123456789abcdef/new.png");
+    let deep = folder.join("img_0123456789abcdef/deeper/photo.png");
+    let unmanaged = folder.join("img_wrong/photo.png");
+    let outside = dir.0.join("elsewhere/photo.png");
+    for path in [&kept, &orphan, &deep, &unmanaged, &outside] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"backup").unwrap();
+        fs::File::open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(2 * 86400)).unwrap();
+    }
+    fs::write(&fresh, b"new").unwrap();
+    symlink(outside.parent().unwrap(), folder.join("img_1111111111111111")).unwrap();
+    let link = kept.with_file_name("link.png");
+    symlink(&outside, &link).unwrap();
+    conn.execute("INSERT INTO clipboard_history (content_type, content, preview, timestamp, source_app, is_pinned)
+        VALUES ('image', ?1, '', 1, 'Finder', 1)", [kept.to_str().unwrap()]).unwrap();
+
+    let candidates = repo.disk_reconciliation_candidates(&conn, &dir.0).unwrap();
+    assert_eq!(candidates.iter().collect::<std::collections::HashSet<_>>(),
+               std::collections::HashSet::from([&kept, &orphan]));
+    assert_eq!(history_used_bytes(&repo, &conn, &dir.0).unwrap(), database_used_bytes(&conn).unwrap() + 6);
+    let protected = repo.protected_history_bytes(&conn, &folder, u64::MAX).unwrap();
+    repo.sweep_attachment_deletions(&conn, &dir.0, candidates, std::iter::empty()).unwrap();
+    assert!(!orphan.parent().unwrap().exists());
+    for path in [&kept, &fresh, &deep, &unmanaged, &outside, &link] {
+        assert!(path.exists(), "{}", path.display());
+    }
+    fs::write(&kept, b"").unwrap();
+    assert_eq!(repo.protected_history_bytes(&conn, &folder, u64::MAX).unwrap() + 6, protected);
+}
+
+#[test]
 fn disk_reconciliation_respects_new_files_writers_and_deferred_deletions() {
     let dir = TestDirectory::new();
     let db = dir.database();

@@ -1,4 +1,11 @@
+import dataDirectoryMessages from "./shared/dataDirectoryMessages.json";
+
 const zh = {
+  ...dataDirectoryMessages.zh,
+  paste_copied_only: "已复制到剪贴板。请按 ⌘V 粘贴。",
+  hotkey_invalid_format: "快捷键格式不正确，请重新设置。",
+  hotkey_modifier_required: "快捷键需要包含 Control、Option 或 Command。",
+  hotkey_in_use: "该快捷键已被其他程序占用。",
   // Header
   close_window: "关闭窗口",
   close_window_tip: "关闭窗口 · Esc / ⌘W",
@@ -92,6 +99,12 @@ const zh = {
   add_favorite_file: "添加为常用文件",
   batch_paste: "批量操作",
   paste_as_text: "粘贴为文字",
+  attachment_copy_failed: "无法保存图片附件。",
+  clipboard_write_failed: "无法写入剪贴板。",
+  ocr_busy: "图片文字识别队列已满，请稍后重试。",
+  ocr_unavailable: "图片文字识别暂时不可用。",
+  ocr_invalid_image: "无法读取图片内容。",
+  ocr_image_too_large: "图片超过 64 MiB，无法识别文字。",
   ocr_no_text: "图片里没有识别到文字",
   add_favorite_ok: "已添加成功",
   update_favorite_ok: "已更新常用语",
@@ -478,6 +491,11 @@ const zh = {
 export type TranslationKey = keyof typeof zh;
 
 const en: Record<TranslationKey, string> = {
+  ...dataDirectoryMessages.en,
+  paste_copied_only: "Copied to the clipboard. Press ⌘V to paste.",
+  hotkey_invalid_format: "Choose a valid keyboard shortcut.",
+  hotkey_modifier_required: "Include Control, Option or Command in the shortcut.",
+  hotkey_in_use: "Another app is using this shortcut.",
   close_window: "Close window",
   close_window_tip: "Close window · Esc / ⌘W",
   close_unsaved_title: "Discard unsaved changes?",
@@ -567,6 +585,12 @@ const en: Record<TranslationKey, string> = {
   add_favorite_file: "Add File to Favorites",
   batch_paste: "Batch Actions",
   paste_as_text: "Paste as Text",
+  attachment_copy_failed: "Could not save the image attachment.",
+  clipboard_write_failed: "Could not write to the clipboard.",
+  ocr_busy: "The text recognition queue is full. Try again shortly.",
+  ocr_unavailable: "Image text recognition is unavailable.",
+  ocr_invalid_image: "Could not read the image.",
+  ocr_image_too_large: "The image exceeds the 64 MiB limit for text recognition.",
   ocr_no_text: "No text found in this image",
   add_favorite_ok: "Added",
   update_favorite_ok: "Favorite updated",

@@ -1,5 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedClipboardFormat {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ClipboardEntry {
     pub id: i64,
@@ -71,7 +77,7 @@ impl EntryIdentity {
 }
 
 /// The content a background job read, independent of pinning and paste order.
-#[derive(Clone)]
+#[derive(Clone, Hash, Eq, PartialEq)]
 pub(crate) struct EntryVersion {
     pub id: i64,
     created_at: i64,

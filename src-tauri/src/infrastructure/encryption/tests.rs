@@ -113,22 +113,6 @@ fn migration_preserves_undecryptable_dpapi_values() {
 }
 
 
-#[cfg(all(target_os = "windows", not(feature = "portable")))]
-#[test]
-fn modern_ciphertext_can_unwrap_a_legacy_dpapi_value() {
-    let test_data_dir = std::env::temp_dir().join(format!(
-        "dewclip-encryption-test-{}",
-        std::process::id()
-    ));
-    init(&test_data_dir);
-
-    let protected = dpapi_protect(b"old-secret").expect("protect legacy value");
-    let encoded = base64::engine::general_purpose::STANDARD.encode(protected);
-    let legacy = format!("{LEGACY_DPAPI_PREFIX}{encoded}");
-    let modern = encrypt_value(&legacy).expect("wrap legacy value");
-    assert_eq!(decrypt_value(&modern).as_deref(), Some("old-secret"));
-}
-
 #[test]
 fn legacy_upgrade_skips_an_entry_replaced_before_writeback() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();

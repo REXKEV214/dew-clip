@@ -11,7 +11,7 @@ use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::macos_api::{clipboard as native, permissions, window};
 use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, PasteHistoryChange};
-use crate::services::clipboard_ops::{self, PasteTarget, PASTE_LOCK};
+use crate::services::clipboard_ops::{self, PasteMode, PasteTarget, PASTE_LOCK};
 use crate::services::recording_pause::wall_clock_ms;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -21,7 +21,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 const IDLE_TIMEOUT_MS: i64 = 15 * 60 * 1000;
 const IDLE_CHECK_INTERVAL_MS: i64 = 30_000;
-const MODIFIER_WAIT: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +324,7 @@ pub async fn start_sequential_from_entries(
     if entries.is_empty() {
         return Ok(());
     }
+    let generation = window::panel_generation();
     let _guard = PASTE_LOCK.lock().await;
     let entries = entries
         .into_iter()
@@ -339,7 +339,7 @@ pub async fn start_sequential_from_entries(
         .ok_or_else(|| AppError::Validation("clipboard_snapshot_failed".into()))?;
 
     if !crate::WINDOW_PINNED.load(Ordering::Relaxed) {
-        clipboard_ops::handle_window_focus_for_paste(&app).await?;
+        clipboard_ops::handle_window_focus_for_paste(&app, generation).await?;
         crate::NAVIGATION_ENABLED.store(false, Ordering::Relaxed);
     }
     update(&app, |queue| {
@@ -539,23 +539,12 @@ pub fn on_captured(
     false
 }
 
-async fn wait_for_modifiers() -> AppResult<()> {
-    let deadline = Instant::now() + MODIFIER_WAIT;
-    while !permissions::are_paste_modifiers_released() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(AppError::Validation("sequential_release_modifiers".into()));
-        }
-        tokio::time::sleep(remaining.min(Duration::from_millis(15))).await;
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn paste_next_step(app: AppHandle) -> AppResult<()> {
+    let generation = window::panel_generation();
     let target = PasteTarget::for_sequential_paste();
     let _guard = PASTE_LOCK.lock().await;
-    let result = paste_next(&app, target).await;
+    let result = paste_next(&app, target, generation).await;
     if let Err(error) = &result {
         let reason = match error {
             AppError::Validation(reason) if reason == "accessibility_permission_required" => {
@@ -569,7 +558,7 @@ pub async fn paste_next_step(app: AppHandle) -> AppResult<()> {
     result
 }
 
-async fn paste_next(app: &AppHandle, target: PasteTarget) -> AppResult<()> {
+async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> AppResult<()> {
     let state = app.state::<PasteQueue>();
     let Some(source) = state
         .0
@@ -590,8 +579,8 @@ async fn paste_next(app: &AppHandle, target: PasteTarget) -> AppResult<()> {
         return Err(error);
     }
 
-    if let Some(after) = prepare_queued_paste(app, &state, source, target).await? {
-        return paste_prepared_queue_item(target, after, async {
+    if let Some(after) = prepare_queued_paste(app, &state, source, target, generation).await? {
+        return clipboard_ops::paste_to_target_and_then(target, after, PasteMode::Sequential, async {
             finish_queue_step(app, &state, source, Some(Instant::now())).await
         }).await;
     }
@@ -599,7 +588,7 @@ async fn paste_next(app: &AppHandle, target: PasteTarget) -> AppResult<()> {
 }
 
 async fn prepare_queued_paste(
-    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, target: PasteTarget,
+    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, target: PasteTarget, generation: u64,
 ) -> AppResult<Option<isize>> {
     let Some(entry) = get_entry(app, source)? else { return Ok(None) };
     let content = &entry.content;
@@ -608,10 +597,10 @@ async fn prepare_queued_paste(
         return Ok(None);
     }
     if matches!(target, PasteTarget::PreviousApp(_)) {
-        clipboard_ops::handle_window_focus_for_paste(app).await?;
+        clipboard_ops::handle_window_focus_for_paste(app, generation).await?;
     }
     clipboard_ops::ensure_paste_target_frontmost(target).await?;
-    wait_for_modifiers().await?;
+    PasteMode::Sequential.wait_for_modifiers().await?;
     let before = native::change_count();
     let html = entry.html_content.as_deref();
     let prepared = clipboard_ops::prepare_clipboard_payload(
@@ -632,27 +621,6 @@ async fn prepare_queued_paste(
         Err(error) if clipboard_ops::check_payload_files(content, kind).is_ok() => Err(error),
         Err(_) => Ok(None),
     }
-}
-
-async fn paste_prepared_queue_item(
-    target: PasteTarget, after_write: isize,
-    on_pasted: impl std::future::Future<Output = AppResult<()>>,
-) -> AppResult<()> {
-    clipboard_ops::paste_and_then(
-        clipboard_ops::ensure_paste_target_frontmost(target),
-        || {
-            if !permissions::are_paste_modifiers_released() {
-                return Err(AppError::Validation("sequential_release_modifiers".into()));
-            }
-            if native::change_count() != after_write || !native::is_own_change(after_write) {
-                return Err(AppError::Validation(
-                    "clipboard_changed_during_paste".into(),
-                ));
-            }
-            clipboard_ops::send_paste_keystroke()
-        },
-        on_pasted,
-    ).await
 }
 
 async fn finish_queue_step(

@@ -30,6 +30,24 @@ fn thousands_of_attachment_names_match_literal_url_and_html_forms() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn batched_attachment_names_distinguish_image_backup_directories() {
+    let paths: Vec<_> = (0..132).map(|n| {
+        PathBuf::from(format!("attachments/img_{n:016x}/原图 & copy.png"))
+    }).collect();
+    let names = AttachmentNames::new(&paths).unwrap();
+    let mut found = HashSet::new();
+    for (index, value) in [
+        (2, "img_0000000000000002/原图 & copy.png"),
+        (65, "img_0000000000000041/%E5%8E%9F%E5%9B%BE%20%26%20copy.png"),
+        (130, "img_0000000000000082/原图 &amp; copy.png"),
+    ] {
+        names.references(value, &mut found);
+        assert_eq!(found, HashSet::from([index]));
+        found.clear();
+    }
+}
+
 fn search_repository(fixture: &str) -> SqliteClipboardRepository {
     let conn = Connection::open_in_memory().expect("open database");
     run_migrations(&conn).expect("migrate database");
@@ -772,6 +790,35 @@ fn clear_history_keeps_files_when_a_deleted_row_cannot_be_read() {
     assert!(image.exists());
     assert_eq!(conn.query_row("SELECT count(*) FROM clipboard_history", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn named_finder_backups_survive_relocation_and_are_swept_independently() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("attachments");
+    let source = root.path().join("Photo.png");
+    let repo = search_repository("");
+    let conn = repo.conn.lock().unwrap();
+    let mut paths = Vec::new();
+    for size in [8, 16] {
+        image::RgbImage::new(size, size).save(&source).unwrap();
+        let (path, hash) = crate::database::copy_named_image(&source, &dir, None).unwrap();
+        conn.execute("INSERT INTO clipboard_history (content_type, content, content_hash, timestamp, source_app, preview, is_external)
+            VALUES ('image', ?, ?, 1, 'Finder', '', 1)", params![path.to_str().unwrap(), hash]).unwrap();
+        let old_path = root.path().join("old").join(path.strip_prefix(root.path()).unwrap());
+        assert_eq!(crate::database::resolve_entry_file_path(old_path.to_str().unwrap(), root.path()).as_ref(), Some(&path));
+        paths.push(path);
+    }
+    let renamed = root.path().join("Second name.png");
+    std::fs::copy(&source, &renamed).unwrap();
+    let (same_pixels, hash) = crate::database::copy_named_image(&renamed, &dir, None).unwrap();
+    assert_eq!(repo.find_image_capture_candidate(&conn, same_pixels.to_str().unwrap(), Some(hash)).unwrap(), None);
+    assert_eq!(repo.find_image_capture_candidate(&conn, paths[1].to_str().unwrap(), Some(hash)).unwrap(), Some(2));
+    repo.delete_with_conn(&conn, 1, Some(root.path())).unwrap();
+    repo.sweep_attachment_deletions(&conn, root.path(), Vec::new(), std::iter::empty()).unwrap();
+    assert!(!paths[0].exists());
+    assert!(paths[1].is_file());
+    assert!(source.is_file());
 }
 
 #[test]
