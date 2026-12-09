@@ -36,26 +36,38 @@ fn decode_for_cleanup(value: &str) -> Result<std::borrow::Cow<'_, str>, String> 
     Ok(std::borrow::Cow::Borrowed(value))
 }
 
-pub struct AttachmentNames(regex::RegexSet);
+pub struct AttachmentNames(Vec<(usize, regex::RegexSet)>);
 
 impl AttachmentNames {
-    pub fn new(paths: &[PathBuf]) -> Option<Self> {
-        let patterns = paths.iter().map(|path| {
-            let name = path.file_name()?.to_str()?;
-            let encoded = urlencoding::encode(name);
-            let escaped = name.replace('&', "&amp;");
-            Some(format!("{}|{}|{}", regex::escape(name), regex::escape(&encoded), regex::escape(&escaped)))
-        }).collect::<Option<Vec<_>>>()?;
-        regex::RegexSet::new(patterns).ok().map(Self)
+    pub fn new(paths: &[PathBuf]) -> Result<Self, String> {
+        const CHUNK_SIZE: usize = 64;
+        let mut sets = Vec::new();
+        for (index, chunk) in paths.chunks(CHUNK_SIZE).enumerate() {
+            let mut patterns = Vec::with_capacity(chunk.len());
+            for path in chunk {
+                let name = path.file_name().and_then(|s| s.to_str()).ok_or("invalid_attachment_name")?;
+                let mut alternatives = vec![regex::escape(name)];
+                let encoded = urlencoding::encode(name);
+                if encoded != name {
+                    alternatives.push(regex::escape(&encoded));
+                }
+                if name.contains('&') {
+                    alternatives.push(regex::escape(&name.replace('&', "&amp;")));
+                }
+                patterns.push(alternatives.join("|"));
+            }
+            let regex = regex::RegexSet::new(patterns).map_err(|e| e.to_string())?;
+            sets.push((index * CHUNK_SIZE, regex));
+        }
+        Ok(Self(sets))
     }
 
     pub fn references(&self, value: &str, found: &mut HashSet<usize>) {
-        found.extend(self.0.matches(value));
-        if value.contains('%') {
-            if let Ok(decoded) = decode(value) {
-                if let std::borrow::Cow::Owned(decoded) = decoded {
-                    found.extend(self.0.matches(&decoded));
-                }
+        let decoded = value.contains('%').then(|| decode(value).ok()).flatten();
+        for (offset, regex) in &self.0 {
+            found.extend(regex.matches(value).into_iter().map(|i| offset + i));
+            if let Some(std::borrow::Cow::Owned(text)) = &decoded {
+                found.extend(regex.matches(text).into_iter().map(|i| offset + i));
             }
         }
     }
@@ -750,6 +762,9 @@ impl SqliteClipboardRepository {
         if entry.id > 0 { self.validate_entry_with_conn(conn, entry.id)?; }
         let stored = self.prepare_capture(entry, data_dir, precomputed_content_hash)?;
         let transaction = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        if entry.id > 0 {
+            self.queue_replaced_attachments(&transaction, entry.id, data_dir, &stored.content, stored.html_content.as_deref())?;
+        }
         let id = Self::write_capture_row(&transaction, entry, &stored)?;
         self.sync_entry_tags_with_conn(&transaction, id, &stored.tags)?;
         transaction.commit().map_err(|e| e.to_string())?;
@@ -1129,6 +1144,27 @@ impl SqliteClipboardRepository {
         Ok(deleted)
     }
 
+    fn queue_replaced_attachments(
+        &self, conn: &Connection, id: i64, data_dir: Option<&std::path::Path>,
+        new_content: &str, new_html: Option<&str>,
+    ) -> Result<(), String> {
+        let root = data_dir.or_else(|| conn.path().and_then(|p| std::path::Path::new(p).parent()));
+        let Some(root) = root else { return Ok(()); };
+        let (content, html, external) = conn.query_row(
+            "SELECT CASE WHEN content IS NOT ?2 THEN content ELSE '' END,
+                    CASE WHEN html_content IS NOT ?3 THEN html_content END,
+                    content IS NOT ?2 AND (is_external = 1 OR content_type IN ('image', 'video', 'file', 'audio'))
+             FROM clipboard_history WHERE id = ?1",
+            params![id, new_content, new_html],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?)),
+        ).map_err(|e| e.to_string())?;
+        if external || html.is_some() {
+            let paths = self.collect_attachment_paths_for_cleanup(&content, html.as_deref(), external, &root.join("attachments"))?;
+            Self::queue_attachment_deletions(conn, &paths, now_ms())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn queue_attachment_deletions(
         conn: &Connection,
         files: &[PathBuf],
@@ -1166,6 +1202,57 @@ impl SqliteClipboardRepository {
         Ok(())
     }
 
+    fn disk_attachments(data_dir: &std::path::Path) -> std::io::Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        let folder = data_dir.join("attachments");
+        match folder.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            let metadata = path.symlink_metadata()?;
+            if metadata.is_file() && path.to_str().is_some() {
+                files.push((path, metadata));
+            }
+        }
+        Ok(files)
+    }
+
+    pub(crate) fn referenced_attachment_bytes(
+        &self, conn: &Connection, data_dir: &std::path::Path,
+    ) -> crate::error::AppResult<u64> {
+        let files = Self::disk_attachments(data_dir)?;
+        if files.is_empty() { return Ok(0); }
+        let paths: Vec<_> = files.iter().map(|(path, _)| path.clone()).collect();
+        let patterns = AttachmentNames::new(&paths)?;
+        let (referenced, _) = self.stored_attachment_references(conn, &patterns, files.len())?;
+        Ok(referenced.into_iter().map(|index| files[index].1.len()).sum())
+    }
+
+    pub(crate) fn disk_reconciliation_candidates(
+        &self, conn: &Connection, data_dir: &std::path::Path,
+    ) -> Result<Vec<PathBuf>, String> {
+        let mut stmt = conn.prepare("SELECT path FROM pending_attachment_deletions")
+            .map_err(|e| e.to_string())?;
+        let queued = stmt.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
+            .map_err(|e| e.to_string())?.collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(|e| e.to_string())?;
+        let mut candidates = Vec::new();
+        for (path, metadata) in Self::disk_attachments(data_dir).map_err(|e| e.to_string())? {
+            if queued.contains(&path) {
+                continue;
+            }
+            let modified = metadata.modified().map_err(|e| e.to_string())?;
+            if modified.elapsed().is_ok_and(|age| age >= std::time::Duration::from_secs(86400)) {
+                candidates.push(path);
+            }
+        }
+        Ok(candidates)
+    }
+
     pub fn sweep_attachment_deletions<'a>(
         &self,
         conn: &Connection,
@@ -1191,17 +1278,35 @@ impl SqliteClipboardRepository {
                 .collect()
         };
         session_files.extend(pending.iter().cloned());
-        let Some((unused, session_references)) =
-            self.unreferenced_files(conn, &session_files, session)
-        else {
+        if session_files.is_empty() {
             return Ok(());
-        };
-        for path in session_files {
+        }
+        let patterns = AttachmentNames::new(&session_files)?;
+        let mut session_references = HashSet::new();
+        for entry in session {
+            patterns.references(&entry.content, &mut session_references);
+            if let Some(html) = &entry.html_content {
+                patterns.references(html, &mut session_references);
+            }
+        }
+        if session_references.len() == session_files.len() {
+            return Ok(());
+        }
+        let (stored, unknown) = self.stored_attachment_references(conn, &patterns, session_files.len())
+            .map_err(|error| error.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (index, path) in session_files.into_iter().enumerate() {
             // A file a capture has not committed yet stays queued for the next sweep.
-            if crate::database::is_attachment_pending(&path) {
+            if crate::database::is_attachment_pending(&path) || session_references.contains(&index) {
                 continue;
             }
-            if unused.contains(&path) {
+            if !stored.contains(&index) {
+                if unknown {
+                    if pending.contains(&path) {
+                        Self::queue_attachment_deletions(&tx, &[path], now_ms() + 86_400_000)?;
+                    }
+                    continue;
+                }
                 crate::app::commands::thumbnail_cmd::remove_cached_thumbnails(&path);
                 match std::fs::remove_file(&path) {
                     Ok(()) => {}
@@ -1211,88 +1316,64 @@ impl SqliteClipboardRepository {
             }
             // A remaining persistent owner will enqueue this file when it
             // leaves, while a session reference may disappear from memory.
-            if pending.contains(&path) && !session_references.contains(&path) {
-                conn.execute(
+            if pending.contains(&path) {
+                tx.execute(
                     "DELETE FROM pending_attachment_deletions WHERE path = ?",
                     [path.to_string_lossy()],
                 )
                 .map_err(|e| e.to_string())?;
             }
         }
-        Ok(())
+        tx.commit().map_err(|e| e.to_string())
     }
 
-    fn unreferenced_files<'a>(
-        &self,
-        conn: &Connection,
-        candidates: &[PathBuf],
-        session: impl Iterator<Item = &'a ClipboardEntry>,
-    ) -> Option<(HashSet<PathBuf>, HashSet<PathBuf>)> {
+    fn stored_attachment_references(
+        &self, conn: &Connection, patterns: &AttachmentNames, count: usize,
+    ) -> rusqlite::Result<(HashSet<usize>, bool)> {
         let mut referenced = HashSet::new();
-        let mut referenced_by_session = HashSet::new();
-        if !candidates.is_empty() {
-            let patterns = AttachmentNames::new(candidates)?;
-            for entry in session {
-                patterns.references(&entry.content, &mut referenced_by_session);
-                if let Some(html) = &entry.html_content {
-                    patterns.references(html, &mut referenced_by_session);
+        let mut unknown = false;
+        let mut stmt = conn.prepare(
+            "SELECT content, html_content, preview, 1, 0,
+                    CASE WHEN content_type IN ('text', 'code', 'url', 'rich_text') THEN content_hash END FROM clipboard_history
+             UNION ALL SELECT content, html_content, preview, is_encrypted,
+                    content_type IN ('image', 'video', 'file'), NULL FROM favorites",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let content = row.get_ref(0)?.as_str()?;
+            let html = row.get_ref(1)?.as_str_or_null()?;
+            let envelope: bool = row.get(3)?;
+            let favorite_media: bool = row.get(4)?;
+            let decode = |value| if envelope { decode_for_cleanup(value) } else { Ok(std::borrow::Cow::Borrowed(value)) };
+            let content = match decode(content) {
+                Ok(content) => Some(content),
+                Err(_) => {
+                    let preview = row.get_ref(2)?.as_str()?;
+                    let hash: Option<i64> = row.get(5)?;
+                    // 预览可能被截断，只有与完整正文的哈希一致时才能代替正文。
+                    decode(preview).ok().filter(|text| Some(calc_text_hash(text) as i64) == hash)
                 }
-            }
-            referenced.extend(&referenced_by_session);
-            if referenced.len() == candidates.len() {
-                return Some((HashSet::new(), candidates.iter().cloned().collect()));
-            }
-            let mut stmt = conn
-                .prepare(
-                    "SELECT content, html_content, preview, 1, 0 FROM clipboard_history
-                 UNION ALL SELECT content, html_content, preview, is_encrypted,
-                    content_type IN ('image', 'video', 'file') FROM favorites",
-                )
-                .ok()?;
-            let mut rows = stmt.query([]).ok()?;
-            while let Some(row) = rows.next().ok()? {
-                let content: &str = row.get_ref(0).ok()?.as_str().ok()?;
-                let html: Option<&str> = row.get_ref(1).ok()?.as_str_or_null().ok()?;
-                let preview: &str = row.get_ref(2).ok()?.as_str().ok()?;
-                let has_envelope = row.get::<_, bool>(3).ok()?;
-                let (content, html) = if has_envelope {
-                    decode_for_cleanup(preview).ok()?;
-                    (
-                        decode_for_cleanup(content).ok()?,
-                        html.map(decode_for_cleanup).transpose().ok()?,
-                    )
-                } else {
-                    (content.into(), html.map(Into::into))
-                };
-                if row.get::<_, bool>(4).ok()? {
-                    // Copied favorite media uses relative paths under favorites/.
-                    for path in content.lines().filter(|path| {
-                        path.starts_with("file://") || std::path::Path::new(path).is_absolute()
-                    }) {
+            };
+            if let Some(content) = content {
+                if favorite_media {
+                    for path in content.lines().filter(|p| p.starts_with("file://") || std::path::Path::new(p).is_absolute()) {
                         patterns.references(path, &mut referenced);
                     }
                 } else {
                     patterns.references(&content, &mut referenced);
                 }
-                if let Some(html) = html {
-                    patterns.references(&html, &mut referenced);
-                }
-                if referenced.len() == candidates.len() {
-                    break;
+            } else {
+                unknown = true;
+            }
+            if let Some(html) = html {
+                match decode(html) {
+                    Ok(html) => patterns.references(&html, &mut referenced),
+                    Err(_) => unknown = true,
                 }
             }
+            if referenced.len() == count { break; }
         }
-        let unused = candidates
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !referenced.contains(i))
-            .map(|(_, path)| path.clone())
-            .collect();
-        let session_paths = referenced_by_session
-            .into_iter()
-            .map(|index| candidates[index].clone())
-            .collect();
-        Some((unused, session_paths))
+        Ok((referenced, unknown))
     }
 
     pub fn delete_metadata_with_conn(&self, conn: &Connection, id: i64) -> Result<(), String> {
@@ -1362,6 +1443,7 @@ impl SqliteClipboardRepository {
         version: &crate::domain::models::EntryVersion,
         original: &str,
         html: String,
+        data_dir: Option<&std::path::Path>,
     ) -> Result<Option<ClipboardEntry>, String> {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let Some(mut entry) = self.get_entry_by_id_with_conn(&tx, version.id)? else {
@@ -1375,6 +1457,7 @@ impl SqliteClipboardRepository {
         } else {
             encryption::encode_plain_for_storage(&html)
         };
+        self.queue_replaced_attachments(&tx, entry.id, data_dir, &entry.content, Some(&stored))?;
         tx.execute(
             "UPDATE clipboard_history SET html_content = ?1 WHERE id = ?2",
             params![stored, entry.id],
@@ -1704,7 +1787,13 @@ impl SqliteClipboardRepository {
         id: i64,
         content: &str,
         preview: &str,
+        data_dir: Option<&std::path::Path>,
     ) -> Result<(), String> {
+        if conn.is_autocommit() {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            self.update_entry_content_with_conn(&tx, id, content, preview, data_dir)?;
+            return tx.commit().map_err(|e| e.to_string());
+        }
         self.validate_entry_with_conn(conn, id)?;
         let (old_content_raw, content_type, tags_json, has_html) = conn
             .query_row(
@@ -1727,6 +1816,7 @@ impl SqliteClipboardRepository {
             return Ok(());
         }
 
+        self.queue_replaced_attachments(conn, id, data_dir, content, None)?;
         let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
         let should_encrypt = has_sensitive_tag(&tags);
 
@@ -1785,10 +1875,11 @@ impl SqliteClipboardRepository {
 
     pub fn update_entry_content_if_current(
         &self, id: i64, created_at: i64, content: &str, preview: &str,
+        data_dir: Option<&std::path::Path>,
     ) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         Ok(Self::mutate_if_current(&conn, EntryIdentity { id, created_at }, |tx| {
-            self.update_entry_content_with_conn(tx, id, content, preview)
+            self.update_entry_content_with_conn(tx, id, content, preview, data_dir)
         })?.is_some())
     }
 
@@ -2024,7 +2115,7 @@ impl ClipboardRepository for SqliteClipboardRepository {
 
     fn update_entry_content(&self, id: i64, content: &str, preview: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        self.update_entry_content_with_conn(&conn, id, content, preview)
+        self.update_entry_content_with_conn(&conn, id, content, preview, None)
     }
 
     fn update_entry_note(&self, id: i64, note: &str) -> Result<(), String> {

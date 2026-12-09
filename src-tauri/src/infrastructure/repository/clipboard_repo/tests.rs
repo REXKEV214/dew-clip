@@ -2,6 +2,34 @@ use super::*;
 use crate::database::ENCRYPT_PREFIX;
 use crate::infrastructure::repository::migrations::run_migrations;
 
+#[test]
+fn thousands_of_attachment_names_match_literal_url_and_html_forms() {
+    let root = std::env::temp_dir().join(format!("dewclip-attachments-{}", uuid::Uuid::new_v4()));
+    let folder = root.join("attachments");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut paths: Vec<_> = (0_u64..8192)
+        .map(|n| folder.join(format!("img_{:016x}.png", crate::database::stable_bytes_hash(&n.to_le_bytes()))))
+        .collect();
+    paths.extend(["first & second.png", "photo & cover.png"].map(|name| folder.join(name)));
+    for path in &paths {
+        std::fs::File::create(path).unwrap();
+    }
+    let repo = search_repository("");
+    let conn = repo.conn.lock().unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    tx.execute("INSERT INTO clipboard_history (content_type, content, html_content, timestamp, source_app, preview)
+        VALUES ('rich_text', ?1, ?2, 1, 'Notes', '')",
+        params![paths[8191].to_str().unwrap(), "<img src='first%20%26%20second.png'><img src='photo &amp; cover.png'>"],
+    ).unwrap();
+    SqliteClipboardRepository::queue_attachment_deletions(&tx, &paths, 0).unwrap();
+    tx.commit().unwrap();
+    repo.sweep_attachment_deletions(&conn, &root, Vec::new(), std::iter::empty()).unwrap();
+    let remaining: HashSet<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(remaining, paths[8191..].iter().cloned().collect());
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM pending_attachment_deletions", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn search_repository(fixture: &str) -> SqliteClipboardRepository {
     let conn = Connection::open_in_memory().expect("open database");
     run_migrations(&conn).expect("migrate database");
@@ -67,7 +95,7 @@ fn captured_and_edited_text_keep_literal_storage_prefixes() {
                 .content,
             value
         );
-        repo.update_entry_content_with_conn(&conn, id, "dpapi:edit", "plain:preview")
+        repo.update_entry_content_with_conn(&conn, id, "dpapi:edit", "plain:preview", None)
             .unwrap();
         let edited = repo.get_entry_by_id_with_conn(&conn, id).unwrap().unwrap();
         assert_eq!(edited.content, "dpapi:edit");
@@ -154,7 +182,7 @@ fn ocr_writeback_rejects_a_reused_id_and_an_edited_image() {
     let conn = repo.conn.lock().unwrap();
     let version =
         EntryVersion::from_entry(&repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap());
-    repo.update_entry_content_with_conn(&conn, 1, "/after.png", "")
+    repo.update_entry_content_with_conn(&conn, 1, "/after.png", "", None)
         .unwrap();
     assert_eq!(repo.get_ocr_text_with_conn(&conn, 1).unwrap(), None);
     assert!(!repo
@@ -188,7 +216,7 @@ fn remote_image_writeback_updates_only_the_original_html() {
     let version = EntryVersion::from_entry(&entry);
     let html = entry.html_content.unwrap();
     let updated = repo
-        .store_capture_html(&conn, &version, &html, r#"<img src="local.png">"#.into())
+        .store_capture_html(&conn, &version, &html, r#"<img src="local.png">"#.into(), None)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -197,13 +225,13 @@ fn remote_image_writeback_updates_only_the_original_html() {
     );
     assert_eq!(updated.content, "caption");
     assert!(repo
-        .store_capture_html(&conn, &version, &html, "obsolete".into())
+        .store_capture_html(&conn, &version, &html, "obsolete".into(), None)
         .unwrap()
         .is_none());
-    repo.update_entry_content_with_conn(&conn, 1, "edited", "edited")
+    repo.update_entry_content_with_conn(&conn, 1, "edited", "edited", None)
         .unwrap();
     assert!(repo
-        .store_capture_html(&conn, &version, &html, "obsolete".into())
+        .store_capture_html(&conn, &version, &html, "obsolete".into(), None)
         .unwrap()
         .is_none());
 }
@@ -313,7 +341,7 @@ fn an_edited_image_is_not_found_as_its_original() {
     let conn = repo.conn.lock().unwrap();
     let id = repo.save_with_conn(&conn, &entry, None, None).unwrap();
 
-    repo.update_entry_content_with_conn(&conn, id, &edited, "").unwrap();
+    repo.update_entry_content_with_conn(&conn, id, &edited, "", None).unwrap();
 
     assert_eq!(repo.find_by_content_with_conn(&conn, &original, Some("image")).unwrap(), None);
     assert_eq!(repo.find_by_content_with_conn(&conn, &edited, Some("image")).unwrap(), Some(id));
@@ -607,11 +635,11 @@ fn conditional_writebacks_reject_a_reused_id_and_image_edits_clear_ocr() {
                  (id, content_type, content, source_app, timestamp, created_at, preview, ocr_text)
              VALUES (1, 'image', '/tmp/before.png', 'Preview', 20, 20, 'before', 'old image text');",
     );
-    assert!(!repo.update_entry_content_if_current(1, 10, "/tmp/other.png", "stale").unwrap());
+    assert!(!repo.update_entry_content_if_current(1, 10, "/tmp/other.png", "stale", None).unwrap());
     assert!(!repo.set_ocr_text_if_current(1, 10, "stale").unwrap());
     assert_eq!(repo.get_entry_content(1).unwrap().as_deref(), Some("/tmp/before.png"));
     assert_eq!(repo.get_ocr_text(1).unwrap().as_deref(), Some("old image text"));
-    assert!(repo.update_entry_content_if_current(1, 20, "/tmp/after.png", "current").unwrap());
+    assert!(repo.update_entry_content_if_current(1, 20, "/tmp/after.png", "current", None).unwrap());
     assert_eq!(repo.get_ocr_text(1).unwrap(), None);
     assert!(repo.set_ocr_text_if_current(1, 20, "updated text").unwrap());
     assert_eq!(repo.get_ocr_text(1).unwrap().as_deref(), Some("updated text"));
@@ -763,10 +791,10 @@ fn delayed_editor_save_keeps_a_replacement_unchanged() {
         "INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, created_at, preview)
              VALUES (1, 'text', 'new copy', 'Notes', 20, 20, 'new copy');",
     );
-    assert!(!repo.update_entry_content_if_current(1, 10, "old editor text", "old editor text").unwrap());
+    assert!(!repo.update_entry_content_if_current(1, 10, "old editor text", "old editor text", None).unwrap());
     assert_eq!(repo.get_entry_content(1).unwrap().as_deref(), Some("new copy"));
     assert_eq!(repo.get_entry_content_at(1, Some(10)).unwrap(), None);
-    assert!(repo.update_entry_content_if_current(1, 20, "edited text", "edited text").unwrap());
+    assert!(repo.update_entry_content_if_current(1, 20, "edited text", "edited text", None).unwrap());
     assert_eq!(repo.get_entry_content_at(1, Some(20)).unwrap().as_deref(), Some("edited text"));
 }
 

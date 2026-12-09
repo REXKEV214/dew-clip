@@ -735,6 +735,7 @@ fn update_database_with_changes(
         return Ok(None);
     }
     if id > 0 {
+        let data_dir = app_data_dir(&watch.app);
         let state = watch.app.state::<DbState>();
         let conn = state.conn.lock().unwrap();
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -746,7 +747,7 @@ fn update_database_with_changes(
         }
         state
             .repo
-            .update_entry_content_with_conn(&tx, id, &new_content, preview)?;
+            .update_entry_content_with_conn(&tx, id, &new_content, preview, data_dir.as_deref())?;
         let entry = state.repo.get_entry_by_id_with_conn(&tx, id)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(entry)
@@ -847,6 +848,7 @@ fn store_edited_image(
     };
     let ext = crate::database::attachment_extension(&bytes, "png");
     let hash = crate::database::stable_bytes_hash(&bytes);
+    let _writer = crate::database::ATTACHMENT_WRITERS.read().unwrap();
     let path = pending
         .write(&root.join("attachments"), &bytes, ext, hash)
         .ok_or("could not save edited image")?;

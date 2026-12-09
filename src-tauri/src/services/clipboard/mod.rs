@@ -1,4 +1,5 @@
 mod pipeline;
+pub(crate) use pipeline::sweep_files;
 pub use pipeline::{start_session_file_sweeper, sweep_session_files};
 mod utils;
 

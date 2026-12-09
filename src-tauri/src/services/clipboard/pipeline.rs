@@ -607,7 +607,7 @@ fn complete_remote_images(job: RemoteImagesJob) {
         let db = job.app.state::<DbState>();
         let conn = db.conn.lock().unwrap();
         let stored = if changed {
-            db.repo.store_capture_html(&conn, &job.version, &job.html, html)
+            db.repo.store_capture_html(&conn, &job.version, &job.html, html, job.root.as_deref())
         } else {
             Ok(None)
         };
@@ -650,9 +650,13 @@ use crate::app::data_directory::session_storage_root;
 /// 500-item cap, paste-and-delete); sweeping by reference catches all of them.
 /// Run right after user deletes, and every 30 s by start_session_file_sweeper.
 pub fn sweep_session_files(app: &tauri::AppHandle) {
+    sweep_files(app, false);
+}
+
+pub(crate) fn sweep_files(app: &tauri::AppHandle, reconcile: bool) -> bool {
     crate::app::commands::thumbnail_cmd::sweep_session_previews(app, false);
     let Ok(_attachments) = crate::database::ATTACHMENT_WRITERS.try_write() else {
-        return;
+        return false;
     };
     let data_dir = app.state::<AppDataDir>().0.lock().unwrap().clone();
     let session = app.state::<SessionHistory>();
@@ -671,9 +675,17 @@ pub fn sweep_session_files(app: &tauri::AppHandle) {
             }).map(|file| file.path()));
         }
     }
-    if let Err(error) = db.repo.sweep_attachment_deletions(&conn, &data_dir, candidates, session.iter()) {
+    let result = (|| {
+        if reconcile {
+            candidates.extend(db.repo.disk_reconciliation_candidates(&conn, &data_dir)?);
+        }
+        db.repo.sweep_attachment_deletions(&conn, &data_dir, candidates, session.iter())
+    })();
+    if let Err(error) = result {
         crate::error!(">>> [ATTACHMENTS] {error}");
+        return false;
     }
+    true
 }
 
 /// Startup: the previous run's session images are unreachable now; delete

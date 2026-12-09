@@ -282,7 +282,7 @@ fn size_cleanup_stops_at_the_limit_on_a_database_without_auto_vacuum() {
 }
 
 #[test]
-fn a_size_batch_with_no_space_reduction_stops_cleanup() {
+fn orphan_bytes_do_not_trigger_history_deletion() {
     let dir = TestDirectory::new();
     let database = dir.database();
     let repo = SqliteClipboardRepository::new(database.clone());
@@ -298,7 +298,6 @@ fn a_size_batch_with_no_space_reduction_stops_cleanup() {
              INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, preview, sort_at)
              SELECT id, 'text', 'x', 'Notes', id, 'x', id FROM entries;",
     ).unwrap();
-    let before = history_used_bytes(&conn, &dir.0).unwrap();
     let mut deleted = HashSet::new();
     assert!(!apply_batch(
         CleanupRule::Size(BYTES_PER_MB),
@@ -309,8 +308,89 @@ fn a_size_batch_with_no_space_reduction_stops_cleanup() {
         &mut deleted
     )
     .unwrap());
-    assert_eq!(history_used_bytes(&conn, &dir.0).unwrap(), before);
-    assert_eq!(deleted.len(), 50);
+    assert!(deleted.is_empty());
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM clipboard_history", [], |row| row.get::<_, u64>(0)).unwrap(), 60);
+}
+
+#[test]
+fn corrupt_content_preserves_the_verified_preview_reference() {
+    let dir = TestDirectory::new();
+    let db = dir.database();
+    let repo = SqliteClipboardRepository::new(db.clone());
+    let conn = db.lock().unwrap();
+    let folder = dir.0.join("attachments");
+    fs::create_dir(&folder).unwrap();
+    let kept = folder.join("shared file.png");
+    let unused = folder.join("unused.png");
+    for path in [&kept, &unused] {
+        fs::write(path, b"image").unwrap();
+    }
+    let preview = "file://shared%20file.png";
+    conn.execute(
+        "INSERT INTO clipboard_history (content_type, content, preview, content_hash, source_app, timestamp)
+         VALUES ('text', ?1, ?1, ?2, 'Notes', 1)",
+        params![preview, crate::database::calc_text_hash(preview) as i64],
+    ).unwrap();
+    repo.encrypt_entry_with_conn(&conn, 1).unwrap();
+    conn.execute("UPDATE clipboard_history SET content = substr(content, 1, length(content) - 4)", []).unwrap();
+    assert!(repo.get_entry_by_id_with_conn(&conn, 1).is_err());
+    SqliteClipboardRepository::queue_attachment_deletions(&conn, &[kept.clone(), unused.clone()], 0).unwrap();
+    repo.sweep_attachment_deletions(&conn, &dir.0, Vec::new(), std::iter::empty()).unwrap();
+    assert!(kept.exists());
+    assert!(!unused.exists());
+}
+
+#[test]
+fn truncated_preview_keeps_uncertain_files_and_defers_the_next_scan() {
+    let dir = TestDirectory::new();
+    let db = dir.database();
+    let repo = SqliteClipboardRepository::new(db.clone());
+    let conn = db.lock().unwrap();
+    let folder = dir.0.join("attachments");
+    fs::create_dir(&folder).unwrap();
+    let attachment = folder.join("after-preview.png");
+    fs::write(&attachment, b"image").unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_history (content_type, content, preview, content_hash, source_app, timestamp)
+         VALUES ('text', 'dpapi:unreadable', 'See ...', ?1, 'Notes', 1)",
+        [crate::database::calc_text_hash(attachment.to_str().unwrap()) as i64],
+    ).unwrap();
+    SqliteClipboardRepository::queue_attachment_deletions(&conn, std::slice::from_ref(&attachment), 0).unwrap();
+    repo.sweep_attachment_deletions(&conn, &dir.0, Vec::new(), std::iter::empty()).unwrap();
+    assert!(attachment.exists());
+    assert!(conn.query_row("SELECT delete_after FROM pending_attachment_deletions", [], |r| r.get::<_, i64>(0)).unwrap()
+        > chrono::Utc::now().timestamp_millis() + 30_000);
+}
+
+#[test]
+fn editing_an_image_queues_its_previous_image_and_html_in_the_same_transaction() {
+    let dir = TestDirectory::new();
+    let db = dir.database();
+    let repo = SqliteClipboardRepository::new(db.clone());
+    let conn = db.lock().unwrap();
+    let folder = dir.0.join("attachments");
+    fs::create_dir(&folder).unwrap();
+    let old = folder.join("original.png");
+    let inline = folder.join("inline.png");
+    let new = folder.join("edited.png");
+    for path in [&old, &inline, &new] {
+        fs::write(path, b"image").unwrap();
+    }
+    conn.execute(
+        "INSERT INTO clipboard_history (id, content_type, content, html_content, preview, timestamp, source_app)
+         VALUES (1, 'image', ?1, ?2, '', 1, 'Preview')",
+        params![old.to_str().unwrap(), format!("<img src=\"file://{}\">", inline.display())],
+    ).unwrap();
+    {
+        let tx = conn.unchecked_transaction().unwrap();
+        repo.update_entry_content_with_conn(&tx, 1, new.to_str().unwrap(), "", Some(&dir.0)).unwrap();
+        assert_eq!(tx.query_row("SELECT COUNT(*) FROM pending_attachment_deletions", [], |r| r.get::<_, u64>(0)).unwrap(), 2);
+    }
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM pending_attachment_deletions", [], |r| r.get::<_, u64>(0)).unwrap(), 0);
+    repo.update_entry_content_with_conn(&conn, 1, new.to_str().unwrap(), "", Some(&dir.0)).unwrap();
+    repo.sweep_attachment_deletions(&conn, &dir.0, Vec::new(), std::iter::empty()).unwrap();
+    assert!(new.exists());
+    assert!(!old.exists() && !inline.exists());
 }
 
 #[test]
@@ -408,4 +488,34 @@ fn storage_totals_ignore_symlinks_and_clearing_only_removes_thumbnail_caches() {
         0
     );
     drop(database);
+}
+
+#[test]
+fn disk_reconciliation_respects_new_files_writers_and_deferred_deletions() {
+    let dir = TestDirectory::new();
+    let db = dir.database();
+    let repo = SqliteClipboardRepository::new(db.clone());
+    let conn = db.lock().unwrap();
+    let folder = dir.0.join("attachments");
+    fs::create_dir(&folder).unwrap();
+    let old = folder.join("orphan.png");
+    let fresh = folder.join("fresh.png");
+    let pending = folder.join("writing.png");
+    let pasted = folder.join("pasted.png");
+    let referenced = folder.join("referenced.png");
+    for path in [&old, &pending, &pasted, &referenced] {
+        fs::File::create(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(2 * 86400)).unwrap();
+    }
+    fs::write(&fresh, b"fresh").unwrap();
+    let mut writer = crate::database::PendingAttachments::default();
+    writer.protect(&pending);
+    SqliteClipboardRepository::queue_attachment_deletions(&conn, std::slice::from_ref(&pasted), i64::MAX).unwrap();
+    conn.execute("INSERT INTO clipboard_history (content_type, content, preview, timestamp, source_app)
+        VALUES ('image', ?1, '', 1, '')", [referenced.to_str().unwrap()]).unwrap();
+    let candidates = repo.disk_reconciliation_candidates(&conn, &dir.0).unwrap();
+    repo.sweep_attachment_deletions(&conn, &dir.0, candidates, std::iter::empty()).unwrap();
+    assert!(!old.exists());
+    for path in [fresh, pending, pasted, referenced] {
+        assert!(path.exists(), "{}", path.display());
+    }
 }

@@ -217,7 +217,8 @@ pub async fn update_item_content(
 ) -> AppResult<()> {
     let preview = truncate_chars_with_suffix(&new_content, 500, "...");
     let identity = EntryIdentity { id, created_at };
-    if id > 0 && !state.repo.update_entry_content_if_current(id, created_at, &new_content, &preview)? {
+    let data_dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
+    if id > 0 && !state.repo.update_entry_content_if_current(id, created_at, &new_content, &preview, Some(&data_dir))? {
         return Err(AppError::Validation(SELECTION_CHANGED.into()));
     }
 
