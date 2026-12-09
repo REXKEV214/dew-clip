@@ -312,9 +312,8 @@ impl SqliteClipboardRepository {
     }
 
     pub(crate) fn with_reader(conn: Arc<Mutex<Connection>>, path: &std::path::Path) -> rusqlite::Result<Self> {
-        let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        reader.busy_timeout(crate::database::DB_BUSY_TIMEOUT)?;
-        reader.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456")?;
+        let reader = crate::database::open_read_only(path)?;
+        reader.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456")?;
         register_history_functions(&reader)?;
         register_history_functions(&conn.lock().unwrap())?;
         Ok(Self { conn, reader: Arc::new(Mutex::new(reader)), history_functions_registered: ().into() })
@@ -483,15 +482,30 @@ impl SqliteClipboardRepository {
         is_external: bool,
         attachments_dir: &std::path::Path,
     ) -> Result<Vec<PathBuf>, String> {
+        Self::attachment_paths(content_raw, html_raw, is_external, |path| {
+            crate::database::managed_attachment(path, attachments_dir)
+        })
+    }
+
+    pub(crate) fn attachment_paths(
+        content_raw: &str,
+        html_raw: Option<&str>,
+        is_external: bool,
+        owned: impl Fn(&std::path::Path) -> bool,
+    ) -> Result<Vec<PathBuf>, String> {
         let mut paths = HashSet::new();
 
         let content = decode_for_cleanup(content_raw)?;
-        if is_external && crate::database::managed_attachment(std::path::Path::new(content.as_ref()), attachments_dir) {
+        // A Finder image can have a newline in its basename. A file list has
+        // another absolute path after the line break.
+        if is_external && owned(std::path::Path::new(content.as_ref()))
+            && !content.lines().skip(1).any(|line| std::path::Path::new(line.trim()).is_absolute())
+        {
             paths.insert(PathBuf::from(content.as_ref()));
         } else if is_external {
             for line in content.lines() {
                 let path = PathBuf::from(line.trim());
-                if crate::database::managed_attachment(&path, attachments_dir) {
+                if owned(&path) {
                     paths.insert(path);
                 }
             }
@@ -501,7 +515,7 @@ impl SqliteClipboardRepository {
             let html = decode_for_cleanup(html_raw_value)?;
             if let Some(payload) = Self::extract_rich_image_fallback_payload(&html) {
                 if let Some(path) = Self::fallback_payload_to_path(&payload) {
-                    if crate::database::managed_attachment(&path, attachments_dir) {
+                    if owned(&path) {
                         paths.insert(path);
                     }
                 }
@@ -521,7 +535,7 @@ impl SqliteClipboardRepository {
                     .build().convert(&html).map_err(|e| e.to_string())?;
                 for source in attributes.lock().unwrap().iter() {
                     if let Some(path) = Self::fallback_payload_to_path(source) {
-                        if crate::database::managed_attachment(&path, attachments_dir) {
+                        if owned(&path) {
                             paths.insert(path);
                         }
                     }

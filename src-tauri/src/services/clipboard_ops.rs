@@ -347,10 +347,14 @@ pub async fn paste_stored_content(
     content: &str,
     content_type: &str,
     html: Option<&str>,
+    copy_only: bool,
     generation: u64,
 ) -> AppResult<()> {
     let _paste_guard = PASTE_LOCK.lock().await;
     prepare_clipboard_payload(content, content_type, html, html.is_some()).await?;
+    if copy_only {
+        return Ok(());
+    }
     perform_paste_action(app_handle, state, None, false, Some(false), generation).await
 }
 

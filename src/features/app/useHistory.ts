@@ -140,7 +140,7 @@ export const useHistory = (
     optimisticDeletes.current += 1;
     removeItems([identity]);
     try {
-      await invoke("delete_clipboard_entry", { ...identity });
+      await invoke("delete_clipboard_entry", { ...identity, isPinned: item.is_pinned });
     } catch (error) {
       if (wasLoaded && queryRef.current === settledQuery) {
         if (term) {

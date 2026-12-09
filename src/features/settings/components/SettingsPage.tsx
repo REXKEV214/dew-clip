@@ -10,6 +10,7 @@ import AppSelectorModal from "./AppSelectorModal";
 import TranslationSettings from "./groups/TranslationSettings";
 import { IgnoredApps } from "./groups/IgnoredApps";
 import { StorageSettings } from "./groups/StorageSettings";
+import { BackupSettings } from "./groups/BackupSettings";
 import { HotkeyField, Row, Section, Segmented, Toggle } from "./controls";
 import { chosenApp, unchosenFallback } from "../utils/defaultApps";
 import type { AppCleanupPolicy, InstalledAppOption } from "../types";
@@ -211,7 +212,7 @@ const SettingsPage = ({
       const selected = await openDialog({ directory: true, multiple: false, title: t("change_data_path") });
       if (!selected) return;
       const newPath = selected as string;
-      const confirmed = await ask(t("data_move_confirm").replace("{path}", newPath), {
+      const confirmed = await ask(t("data_move_confirm").replace("{path}", () => newPath), {
         title: t("change_data_path"),
         kind: "warning",
         okLabel: t("confirm"),
@@ -500,6 +501,7 @@ const SettingsPage = ({
           />
         </Row>
         <StorageSettings settings={settings} pushToast={pushToast} openConfirm={openConfirm} closeConfirm={closeConfirm} />
+        <BackupSettings t={t} pushToast={pushToast} />
         <Row label={t("data_path")} column>
           <code className="path-text">{dataPath}</code>
           <div className="inline-actions">

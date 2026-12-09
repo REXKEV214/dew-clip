@@ -33,7 +33,9 @@ fn main() -> AppResult<()> {
     }
 
     let builder = tauri::Builder::default()
+        .manage(app::backup::RestoreState::default())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -78,6 +80,10 @@ fn main() -> AppResult<()> {
                 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                 for window in app.webview_windows().values() {
                     let _ = window.hide();
+                }
+                if error.is::<app::storage_recovery::StorageError>() {
+                    app::storage_recovery::choose(app.handle().clone());
+                    return Ok(());
                 }
                 let chinese = setup::system_language_is_chinese();
                 let title = if chinese { "DewClip 启动失败" } else { "DewClip couldn’t start" };
@@ -172,6 +178,10 @@ fn main() -> AppResult<()> {
             app::commands::canonicalize_app_paths,
             app::commands::get_executable_icon,
             app::commands::get_file_icon,
+            app::backup::export_backup,
+            app::backup::inspect_backup,
+            app::backup::cancel_backup_restore,
+            app::backup::restore_backup,
             app::commands::open_folder,
             app::commands::set_data_path,
             app::commands::toggle_autostart,
@@ -191,6 +201,10 @@ fn main() -> AppResult<()> {
             app::commands::get_image_thumbnail,
             app::commands::get_video_thumbnail,
             app::commands::list_favorites,
+            app::commands::rename_favorite_tag,
+            app::commands::get_image_preview_text,
+            app::commands::save_history_image,
+            app::commands::reveal_local_files,
             app::commands::prepare_favorite_from_entry,
             app::commands::add_favorite_from_entry,
             app::commands::add_favorite_text,
@@ -227,8 +241,8 @@ fn main() -> AppResult<()> {
                 if matches!(event, tauri::RunEvent::Exit) {
                     use tauri::Manager;
                     app::commands::thumbnail_cmd::sweep_session_previews(app_handle, true);
-                    if let Err(error) = app_handle.state::<app::window_positions::WindowPositions>().flush() {
-                        error!("Flushing window settings: {error}");
+                    if let Some(positions) = app_handle.try_state::<app::window_positions::WindowPositions>() {
+                        if let Err(error) = positions.flush() { error!("Flushing window settings: {error}"); }
                     }
                     crate::logger::flush();
                 }

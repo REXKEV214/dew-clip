@@ -8,7 +8,7 @@
   border-radius: var(--window-radius);
   overflow: hidden;
   /* Stands in for the native tint on systems before Liquid Glass. */
-  background: rgba(255, 255, 255, var(--frosted-tint, 0));
+  background: rgba(var(--frosted-tint-rgb), var(--frosted-tint, 0));
 }
 
 .app-main {

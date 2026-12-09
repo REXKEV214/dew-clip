@@ -87,6 +87,9 @@ fn validate_move_target(source: &Path, target: &Path) -> Result<PathBuf, String>
     }
     for entry in std::fs::read_dir(&target).map_err(|e| error("检查目标目录", e))? {
         let entry = entry.map_err(|e| error("检查目标目录", e))?;
+        if entry.file_name() == ".DS_Store" && entry.file_type().map_err(|e| error("Finder", e))?.is_file() {
+            continue;
+        }
         if entry.file_name() != OWNER
             || !entry
                 .file_type()
@@ -103,7 +106,7 @@ fn validate_move_target(source: &Path, target: &Path) -> Result<PathBuf, String>
     Ok(target)
 }
 
-fn atomic_write(path: &Path, value: &[u8]) -> std::io::Result<()> {
+pub(super) fn atomic_write(path: &Path, value: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
@@ -214,12 +217,25 @@ fn publish_move(config: &Path, source: &Path, request: &RequestedMove) -> Result
             if validate_move_target(source, target)? != *target {
                 return Err("data_directory_changed".into());
             }
-            // An empty destination directory is replaced atomically. A
-            // marker-only destination has no application data to replace.
+            // Keep Finder metadata when replacing the validated destination.
             if old_marker.is_some() {
                 std::fs::remove_file(&marker).map_err(|e| error("更新目录标记", e))?;
             }
+            let finder = target.join(".DS_Store");
+            let moved_finder = match std::fs::rename(&finder, stage.join(".DS_Store")) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    if let Some(bytes) = &old_marker {
+                        std::fs::write(&marker, bytes).map_err(|e| error("恢复目录标记", e))?;
+                    }
+                    return Err(error("Finder", e));
+                }
+            };
             if let Err(e) = std::fs::rename(&stage, target) {
+                if moved_finder {
+                    std::fs::rename(stage.join(".DS_Store"), &finder).map_err(|e| error("Finder", e))?;
+                }
                 if let Some(bytes) = &old_marker {
                     std::fs::write(&marker, bytes).map_err(|e| error("恢复目录标记", e))?;
                 }
@@ -244,6 +260,9 @@ fn publish_move(config: &Path, source: &Path, request: &RequestedMove) -> Result
         // Restore an empty destination while keeping the original database in use.
         std::fs::rename(target, &stage).map_err(|e| error("撤销目录切换", e))?;
         std::fs::create_dir(target).map_err(|e| error("恢复目标空目录", e))?;
+        if stage.join(".DS_Store").is_file() {
+            std::fs::rename(stage.join(".DS_Store"), target.join(".DS_Store")).map_err(|e| error("Finder", e))?;
+        }
         std::fs::set_permissions(target, old_permissions)
             .map_err(|e| error("恢复目标目录权限", e))?;
         if let Some(bytes) = &old_marker {
@@ -420,7 +439,7 @@ where
     Ok(rewrite(value))
 }
 
-fn rewrite_database<D, E>(
+pub(super) fn rewrite_database<D, E>(
     path: &Path,
     source: &Path,
     destination: &Path,

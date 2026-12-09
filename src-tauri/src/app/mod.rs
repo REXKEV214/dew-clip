@@ -1,4 +1,6 @@
 pub mod appearance;
+pub(crate) mod backup;
+pub(crate) mod storage_recovery;
 pub mod capsule;
 pub mod commands;
 pub(crate) mod data_directory;

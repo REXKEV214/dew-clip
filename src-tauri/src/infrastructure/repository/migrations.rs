@@ -2,6 +2,11 @@ use crate::database::AUTOSTART_FIRST_RUN_KEY;
 use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
+    migrate_storage(conn)?;
+    super::history_search_index::ensure_schema(conn)
+}
+
+pub(crate) fn migrate_storage(conn: &Connection) -> Result<()> {
     run_versioned_migrations(conn)?;
     ensure_application_schema(conn)
 }
@@ -525,7 +530,7 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
          DELETE FROM favorite_meta WHERE NOT EXISTS (SELECT 1 FROM favorites f
              WHERE f.id=favorite_id AND f.created_at=favorite_created_at);",
     )?;
-    super::history_search_index::ensure_schema(conn)
+    Ok(())
 }
 
 fn has_column(conn: &Connection, table_name: &str, column_name: &str) -> Result<bool> {

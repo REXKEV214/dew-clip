@@ -190,7 +190,12 @@ fn launch_after_exit(pid: u32, replacement: &std::path::Path) -> std::process::C
 #[tauri::command(async)]
 pub fn relaunch(app: AppHandle) -> AppResult<()> {
     launch_after_exit(std::process::id(), &std::env::current_exe()?).spawn()?;
-    crate::app::system::request_app_exit(&app);
+    if app.try_state::<crate::database::DbState>().is_some() {
+        crate::app::system::request_app_exit(&app);
+    } else {
+        crate::app::system::ALLOW_APP_EXIT.store(true, std::sync::atomic::Ordering::SeqCst);
+        app.exit(0);
+    }
     Ok(())
 }
 

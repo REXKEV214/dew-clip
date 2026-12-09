@@ -1,0 +1,18 @@
+{
+  "en": {
+    "unavailable": "DewClip couldn’t open its data folder or database. Reconnect the drive and retry, choose an empty folder or an existing DewClip folder, or switch to the default location. Your original data stays in place.",
+    "retry": "Retry",
+    "choose": "Choose Folder…",
+    "useDefault": "Use Default Location",
+    "restoreFailed": "The backup could not be restored. DewClip kept your original data.",
+    "restored": "Backup restored. Your previous data is saved at:\n{path}"
+  },
+  "zh": {
+    "unavailable": "DewClip 无法打开数据目录或数据库。可以接回外接盘后重试，选择空文件夹或已有的 DewClip 数据目录，也可以改用默认位置。原有数据会留在原处。",
+    "retry": "重试",
+    "choose": "选择文件夹…",
+    "useDefault": "改用默认位置",
+    "restoreFailed": "恢复备份失败，已保留原有数据。",
+    "restored": "备份已恢复。原有数据保存在：\n{path}"
+  }
+}

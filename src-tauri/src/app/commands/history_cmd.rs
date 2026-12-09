@@ -319,6 +319,7 @@ pub async fn delete_clipboard_entry(
     app_handle: AppHandle,
     id: i64,
     created_at: i64,
+    is_pinned: Option<bool>,
 ) -> AppResult<()> {
     let _guard = PASTE_LOCK.lock().await;
     let identity = EntryIdentity { id, created_at };
@@ -327,20 +328,20 @@ pub async fn delete_clipboard_entry(
         let state = handle.state::<DbState>();
         let session = handle.state::<SessionHistory>();
         let app_data = handle.state::<AppDataDir>();
-        if id > 0 {
-            let data_dir = app_data.0.lock().unwrap().clone();
-            if !state.repo.delete_if_current(identity, Some(&data_dir))? {
+        let data_dir = app_data.0.lock().unwrap().clone();
+        if let Some(is_pinned) = is_pinned {
+            let item = ConfirmedEntry { id, created_at, is_pinned };
+            delete_selection(&state.repo, &mut session.0.write().unwrap(), &[item], &data_dir)?;
+        } else {
+            if id > 0 && !state.repo.delete_if_current(identity, Some(&data_dir))? {
                 return Err(AppError::Validation(SELECTION_CHANGED.into()));
             }
-        }
-        let removed_session = {
             let mut items = session.0.write().unwrap();
             let before = items.len();
             items.retain(|item| !identity.matches(item));
-            items.len() != before
-        };
-        if id <= 0 && !removed_session {
-            return Err(AppError::Validation(SELECTION_CHANGED.into()));
+            if id <= 0 && items.len() == before {
+                return Err(AppError::Validation(SELECTION_CHANGED.into()));
+            }
         }
         Ok(())
     }).await.map_err(|error| AppError::Internal(error.to_string()))??;

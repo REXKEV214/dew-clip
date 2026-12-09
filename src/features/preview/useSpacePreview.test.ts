@@ -5,11 +5,12 @@ import { canPreview, entryIdFromCard, panelAfterPreview } from "./useSpacePrevie
 const entry = (content_type: string) => ({ content_type }) as ClipboardEntry;
 
 describe("space preview", () => {
-  it("previews everything but files", () => {
+  it("previews media, text and file lists with paths", () => {
     for (const type of ["text", "rich_text", "code", "url", "image", "video"]) {
       expect(canPreview(entry(type))).toBe(true);
     }
-    expect(canPreview(entry("file"))).toBe(false);
+    expect(canPreview({ ...entry("file"), content: "" })).toBe(false);
+    expect(canPreview({ ...entry("file"), content: "/tmp/a\n/tmp/b" })).toBe(true);
   });
 
   it("reads the entry id from a card", () => {

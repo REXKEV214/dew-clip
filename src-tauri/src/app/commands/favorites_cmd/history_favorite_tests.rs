@@ -6,6 +6,28 @@ fn state() -> DbState {
     state_with_connection(Connection::open_in_memory().unwrap())
 }
 
+#[test]
+fn deleting_a_favorite_rechecks_its_identity_before_removing_files() {
+    let state = state();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("photo.png");
+    std::fs::write(&source, b"replacement").unwrap();
+    let favorites = dir.path().join(FAVORITES_DIR);
+    let stored = store_files(&favorites, &[source]).unwrap();
+    let media = favorites.join(&stored);
+    let favorite = repo::insert(&state.conn.lock().unwrap(), &NewFavorite {
+        content_type: "image", content: &stored, html_content: None,
+        preview: "photo", source_app: "Finder",
+    }, 12).unwrap();
+    let delete = |time| delete_matching_favorite(&state, dir.path(), favorite.id, Some(time));
+    assert_eq!(delete(11).unwrap_err().to_string(), favorite_changed().to_string());
+    assert_eq!(std::fs::read(&media).unwrap(), b"replacement");
+    assert!(repo::get(&state.conn.lock().unwrap(), favorite.id).unwrap().is_some());
+    delete(12).unwrap();
+    assert!(!media.exists());
+    assert!(repo::get(&state.conn.lock().unwrap(), favorite.id).unwrap().is_none());
+}
+
 fn state_with_connection(conn: Connection) -> DbState {
     migrations::run_migrations(&conn).unwrap();
     let conn = Arc::new(Mutex::new(conn));

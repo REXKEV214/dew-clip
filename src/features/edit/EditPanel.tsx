@@ -2,6 +2,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import { invoke } from "@tauri-apps/api/core";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import { entryKey } from "../../shared/lib/clipboardTypes";
+import { useSubmission } from "../../shared/hooks/useSubmission";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
 import type { UnsavedChangesHandle } from "../app/useWindowClose";
 
@@ -69,7 +70,8 @@ const EditPanel = ({
   const fail = (error: unknown) => pushToast(t("save_failed") + String(error), 3000);
   const save = () => invoke("update_item_content", { id, createdAt, newContent: text ?? "" });
 
-  const empty = !text || !text.trim();
+  const { submitting, submit } = useSubmission();
+  const disabled = submitting || !text?.trim();
 
   return (
     <div className="side-panel-body">
@@ -80,7 +82,7 @@ const EditPanel = ({
         <textarea
           className={`glass-field edit-textarea${entry.content_type === "code" ? " is-code" : ""}`}
           value={text ?? ""}
-          disabled={text === null}
+          disabled={text === null || submitting}
           spellCheck={false}
           onChange={(event) => setText(event.target.value)}
         />
@@ -89,8 +91,8 @@ const EditPanel = ({
         <button
           type="button"
           className="glass-button is-primary"
-          disabled={empty}
-          onClick={() => {
+          disabled={disabled}
+          onClick={() => void submit(() =>
             save()
               .then(() =>
                 invoke("paste_text", {
@@ -102,34 +104,32 @@ const EditPanel = ({
                   .catch(onPasteFailed)
                   .finally(onClose)
               )
-              .catch(fail);
-          }}
+              .catch(fail)
+          )}
         >
           {t("edit_save_and_paste")}
         </button>
         <button
           type="button"
           className="glass-button"
-          disabled={empty}
-          onClick={() => {
-            save().then(onClose).catch(fail);
-          }}
+          disabled={disabled}
+          onClick={() => void submit(() => save().then(onClose).catch(fail))}
         >
           {t("edit_save")}
         </button>
         <button
           type="button"
           className="glass-button"
-          disabled={empty}
-          onClick={() => {
+          disabled={disabled}
+          onClick={() => void submit(() => {
             const contentType = entry.content_type === "rich_text" ? "text" : entry.content_type;
-            invoke("add_manual_item", { content: text, contentType, tags: [] })
+            return invoke("add_manual_item", { content: text, contentType, tags: [] })
               .then(() => {
                 pushToast(t("edit_saved_as"));
                 onClose();
               })
               .catch(fail);
-          }}
+          })}
         >
           {t("edit_save_as")}
         </button>

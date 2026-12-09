@@ -47,6 +47,9 @@ afterEach(() => {
 });
 
 test("Command+F chooses the search in the focused panel and selects its term", () => {
+  expect(document.activeElement).toBe(host.querySelector(".favorites-panel"));
+  expect(press("f", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(favoriteSearch());
   const tab = host.querySelector<HTMLButtonElement>(".favorite-tabs button")!;
   edit(favoriteSearch(), "Report");
   act(() => tab.focus());

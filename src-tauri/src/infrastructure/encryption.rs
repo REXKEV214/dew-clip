@@ -616,7 +616,7 @@ fn backup_before_migration(conn: &rusqlite::Connection) -> Result<(), Box<dyn st
 
 /// A plain envelope around a reserved prefix is escaped literal user text
 /// (see encode_plain_for_storage), not a legacy value: keep it as stored.
-fn is_escaped_literal(value: &str) -> bool {
+pub(crate) fn is_escaped_literal(value: &str) -> bool {
     value
         .strip_prefix(LEGACY_PLAIN_PREFIX)
         .is_some_and(is_encrypted_value)

@@ -108,7 +108,7 @@ export const capsuleSubtitle = (
   switch (notice?.kind) {
     case "pasted": {
       const next = payload.preview.trim() || t[`type_${payload.kind}` as TranslationKey];
-      return next ? t.sequential_next_preview.replace("{preview}", next) : "";
+      return next ? t.sequential_next_preview.replace("{preview}", () => next) : "";
     }
     case "done": return notice.total === 1 ? t.sequential_done_one : t.sequential_done_total.replace("{total}", String(notice.total));
     case "round_done": return t.sequential_round_again;
@@ -117,7 +117,7 @@ export const capsuleSubtitle = (
       const hotkey = getHotkeyDisplayTokens(notice.hotkey ?? undefined, { preferMacSymbols: true })
         .map(({ label }) => label).join("");
       return hotkey
-        ? t.sequential_skip_retry.replace("{hotkey}", hotkey)
+        ? t.sequential_skip_retry.replace("{hotkey}", () => hotkey)
         : t.sequential_status_count.replace("{count}", String(notice.remaining));
     }
     case "failed": {
@@ -129,5 +129,5 @@ export const capsuleSubtitle = (
   if (payload.kind === "sample") return SAMPLE_SUBTITLE[locale];
   if (payload.preview.trim()) return payload.preview.trim();
   const app = knownAppName(payload.appName);
-  return app ? FROM[locale].replace("{app}", app) : "";
+  return app ? FROM[locale].replace("{app}", () => app) : "";
 };

@@ -5,8 +5,8 @@ import { formatError } from "../../shared/lib/errorMessage";
 const CLOSED: ConfirmDialogState = { show: false, title: "", message: "", onConfirm: () => {} };
 
 let nextToastId = 1;
-/** Every toast stays half as long as its caller asks: they lingered. */
-const TOAST_DURATION_SCALE = 0.5;
+export const toastDuration = (message: string, minimum = 1200) =>
+  Math.max(minimum, Math.min(8000, Array.from(message).length * 70));
 
 export const useOverlays = (t: Translate) => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -16,12 +16,13 @@ export const useOverlays = (t: Translate) => {
 
   // Every toast goes through formatError, so raw backend errors are translated,
   // stripped and shortened here.
-  const pushToast = useCallback((message: string, duration = 2400) => {
+  const pushToast = useCallback((message: string, duration?: number) => {
     const id = nextToastId++;
-    setToasts((prev) => [...prev, { id, msg: formatError(message, tRef.current) }]);
+    const msg = formatError(message, tRef.current);
+    setToasts((prev) => [...prev, { id, msg }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((toast) => toast.id !== id));
-    }, duration * TOAST_DURATION_SCALE);
+    }, toastDuration(msg, duration));
   }, []);
 
   // Any click dismisses what is showing. It runs on press, before the click

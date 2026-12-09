@@ -55,6 +55,7 @@ export interface ConfirmDialogState {
   /** The confirm button's text (清空, 恢复, 删除); 确定 when absent. */
   confirmLabel?: string;
   onConfirm: () => void;
+  onBlurGuardResult?: () => Promise<void>;
 }
 
 export type Translate = (key: string) => string;
