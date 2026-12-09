@@ -1,5 +1,67 @@
 # Changelog
 
+## 1.4.0 — 2026-12-10
+
+### New
+- **Backup export and restore**: Export your clipboard history, favorites, attachments, favorite media, and settings to a ZIP archive in **Settings → Data**, and restore from a verified backup later.
+  - Exports omit third-party translation API keys, other sensitive settings, machine-local state, encrypted/protected items (and media used only by them, showing how many protected items were skipped), caches, downloaded installers, and in-memory session items.
+  - Before restoring, DewClip verifies the archive, schema version, SQLite integrity, and media files, then atomically swaps the restored folder in on restart while keeping a complete dated copy of your previous data beside the data folder (swapping back automatically if the next launch fails).
+- **Startup recovery for unavailable data folders**: If a custom data folder is disconnected or the database cannot be opened at launch, DewClip now offers **Retry**, **Choose Folder…** (empty folder or existing DewClip data folder), or **Use Default Location** instead of quitting, leaving your original data in place.
+- **Favorites keyboard workflow, context menu & tag renaming**: Opening Favorites now moves focus into the panel and supports <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>↩</kbd>, <kbd>⇧↩</kbd>, <kbd>⌘C</kbd>, <kbd>⌘1</kbd>–<kbd>⌘9</kbd>, <kbd>⌘⌫</kbd>, and <kbd>Space</kbd> preview. Right-click any favorite for Paste, Paste as Plain Text, Copy Only, Edit, Open, Show in Finder, and Delete, or use **Rename Tag** to rename a selected tag across all favorites.
+- **Sticky Space preview, OCR text & multi-file lists**: Tap <kbd>Space</kbd> to keep the side preview open (tap <kbd>Space</kbd> again or press <kbd>Esc</kbd> to close), or hold <kbd>Space</kbd> and release to close. Image previews now display recognized OCR text (for history images), and file previews list every copied file name and path.
+- **File & image actions and delete confirmations**: Right-click history files, videos, and saved images to **Show in Finder** or **Copy Path**, and right-click images to **Save Image As…**. Deleting a pinned history item or a favorite now asks for confirmation first.
+- **In-window pause & Settings shortcuts**: Pause recording directly from the main window header, and open Settings with <kbd>⌘,</kbd> or **Settings…** in the menu bar menu.
+
+### Changed
+- **Default wake shortcut changed from <kbd>⌥Z</kbd> to <kbd>⌃Z</kbd>**: New installs and **Reset Settings** now default to <kbd>⌃Z</kbd>. Existing installs whose saved wake shortcut is still <kbd>⌥Z</kbd> migrate once to <kbd>⌃Z</kbd> on upgrade (skipped if Sequential Paste already uses <kbd>⌃Z</kbd>; custom shortcuts stay untouched). If you change it back to <kbd>⌥Z</kbd> or another shortcut in **Settings → General**, it will not be changed again. Because <kbd>⌃Z</kbd> is registered globally, terminal job suspension (`Ctrl+Z`) and other apps using `Ctrl+Z` are intercepted while it is active.
+
+### Improved
+- **Multi-word search, paging & in-memory full-text index**:
+  - History, current session, and Favorites search now match every space-separated word across fields (including source app names and OCR text) with Unicode case folding, and highlight each matched word on cards (including source app names).
+  - Search results now page like the normal history list and keep pinned matches first instead of capping at 300 results or dropping older pinned matches. Hiding the window for more than 5 minutes also clears the active search.
+  - A temporary in-memory SQLite FTS5 trigram index builds in the background after launch (encrypted and sensitive rows stay outside the index and are checked against the original record), and retention cleanup, file/video deduplication, and type-filtered search now walk indexes without temporary sorts.
+  - *Measured on a 50,000-item test history*: zero-match search P95 went from 123.67 ms to 0.29 ms; cross-field multi-word search P95 (`gamma TextEdit`) was 2.44 ms (returning 81 items where single-substring search returned 0).
+- **Database concurrency & off-main-thread commands**:
+  - History paging, single-entry reads, and Favorites lists now read through a dedicated read-only SQLite connection so background cleanup and indexing do not block list loads. Favorites lists no longer run delete writes or send unused HTML on every open, and the copy notice and menu bar read the active language from memory.
+  - Favorites, settings, history, and system commands that touch SQLite, files, Keychain, or subprocesses now run off the macOS main thread.
+  - *Measured on a 50,000-item test history with 100 favorites*: history page lock wait P95 during attachment sweeps dropped from 427.7 ms to 0.36 ms (Favorites list from 429.0 ms to 3.04 ms).
+- **On-demand copy notice, lazy panels & lower idle overhead**:
+  - The copy notice window is now created only on first use while enabled, waits for its page to render before appearing, and is destroyed when disabled; it uses CSS transitions and only its own strings instead of loading Framer Motion and the full locale table.
+  - Settings, Favorites, Edit, Translate, Batch, Sequential Queue, and Preview panels now load on demand. Collapsed Settings sections fetch data only when expanded, Accessibility permission polling stops once granted or hidden, and the copy notice duration slider saves on release.
+  - Arrow-key selection re-renders only the history list, cached thumbnails no longer render or fetch twice on remount, update checks sleep until their next scheduled deadline instead of waking every minute, and full-screen overlay reinforcement no longer spawns a thread per show.
+  - *Measured in a debug build with the copy notice disabled*: resident process count dropped from 5 to 4 (WebKit content processes from 2 to 1) with median RSS down by 49.6 MiB (266.4 MiB to 216.8 MiB); static JS dropped 43.7% for the copy notice (371.5 KB to 209.2 KB) and 10.1% for the main window initial load (601.8 KB to 540.8 KB).
+- **Rich text, Finder images, HEIC & OCR capture**:
+  - Rich text containing large preview images or large RTF is no longer dropped before externalization, and RTF is encoded once instead of twice.
+  - Images copied from Finder keep their original file name under `attachments/` and paste as both a file URL and an image. HEIC images now get dimensions, thumbnails, and OCR.
+  - OCR jobs are bounded, deduplicated, and skipped if the entry was deleted or replaced before recognition starts. Remote image capture reuses one HTTP client per copy and decodes HTML entities such as `&amp;` in signed image URLs.
+
+### Fixed
+- **Auto-paste reliability & no-Accessibility fallback**:
+  - Favorites, plain text, OCR text, Markdown, edited text, and translated text now copy to the clipboard before checking Accessibility permission, matching regular history items so you can paste manually with <kbd>⌘V</kbd> when permission is not granted.
+  - Auto-paste now resolves the <kbd>⌘V</kbd> key code from the current keyboard layout (fixing non-QWERTY layouts such as Dvorak), waits until the panel has hidden or resigned key on the main thread before posting <kbd>⌘V</kbd>, prevents a stale hide from closing a newer show, waits briefly for held <kbd>⇧</kbd>/<kbd>⌥</kbd>/<kbd>⌃</kbd> keys to release, and skips **Delete After Paste** if the target app or clipboard changed.
+  - Missing-file, shortcut, and data-folder errors now use localized messages instead of raw Chinese text in English UI.
+- **Attachment cleanup & storage limits**:
+  - A single unreadable encrypted row or a large delete batch no longer stalls attachment cleanup permanently; replacing an entry's image or rich text queues the old files for removal; a daily sweep removes unreferenced files older than 24 hours from `attachments/`.
+  - **Storage Limit** now counts only attachments still referenced by records so orphan files cannot cause valid history to be pruned.
+- **Frontend compatibility & interaction fixes**:
+  - Fixed dark mode on macOS 14–15 (systems without Liquid Glass) rendering a white tint behind light text.
+  - Hotkey recording now accepts shortcuts previously blocked as browser accelerators (such as <kbd>⌘⇧C</kbd>).
+  - Fixed IME <kbd>↩</kbd> selection in the app selector, <kbd>Tab</kbd> and <kbd>Space</kbd> interference inside side panels and on focused buttons, spinning icon loops under Reduce Motion, repeated submits in Edit and Translate, literal `$` substitution in messages, and error recovery with a **Retry** button if the first history page fails to load.
+- **Window placement, Keychain & Apple Translation**:
+  - Multi-monitor window placement now picks the display with the largest visible-frame overlap and keeps a moved or resized window when a side panel closes.
+  - Apple Translation gives offline language-pack downloads their own 30-minute timeout instead of cutting them off at 60 seconds.
+  - Keychain access runs outside the database lock and retries after temporary failures (such as a locked Keychain) without re-prompting after an explicit denial.
+  - Moving the data folder now accepts target folders containing only Finder's `.DS_Store`, and turning **Launch at Login** off twice no longer writes to the database.
+  - Updated video preview failure hints and retention hints to match actual UI actions and existing tagged history behavior.
+
+### Upgrading
+- **In-app update from 1.2.0 or 1.3.x**: DewClip 1.2.0 and 1.3.x download 1.4.0 in the background and prompt you to **Install and Reopen**. Because 1.4.0 uses the same `"DewClip Release Signing"` certificate, your Accessibility permission, clipboard history, favorites, and settings are preserved.
+- **Wake shortcut change (<kbd>⌥Z</kbd> → <kbd>⌃Z</kbd>)**: If your saved wake shortcut was the previous default <kbd>⌥Z</kbd>, 1.4.0 updates it once to <kbd>⌃Z</kbd> (unless Sequential Paste already uses <kbd>⌃Z</kbd>). Custom shortcuts stay unchanged. If you rely on <kbd>⌃Z</kbd> in Terminal or prefer <kbd>⌥Z</kbd>, change it back in **Settings → General**—DewClip will not overwrite it again.
+- **First-run orphan attachment cleanup**: On its first launch after upgrading (and daily thereafter), DewClip removes files inside `attachments/` that are older than 24 hours and no longer referenced by any history entry or favorite. Previously these files were never reconciled.
+- **Automatic database update**: The database stays on schema version 21, adds one index for file/video deduplication, removes four unused legacy indexes, and cleans stale favorite metadata. The FTS5 search index lives in memory only and does not modify the on-disk database format.
+- **Coming from 1.2.0**: Reopening also completes the **Launch at Login** migration to the user LaunchAgent for apps in `/Applications` or `~/Applications` (including subfolders); if DewClip lives elsewhere, toggle **Launch at Login** off and back on in **Settings → General**.
+- **Unchanged**: No changes to privacy guarantees, network endpoints/requests, or data location.
+
 ## 1.3.1 — 2026-12-02
 
 ### Fixed
