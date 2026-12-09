@@ -203,7 +203,10 @@ fn unavailable_saved_directory_is_rejected() {
     let default = folder.default_path();
     std::fs::create_dir(&default).unwrap();
     std::fs::write(default.join("datapath.txt"), folder.custom_path().to_str().unwrap()).unwrap();
-    assert!(startup_directory(&default).is_err());
+    let error = startup_directory(&default).unwrap_err();
+    assert_eq!(error, "data_directory_unavailable");
+    assert!(localized_directory_error(&error, false).contains("unavailable"));
+    assert!(localized_directory_error(&error, true).contains("不可用"));
     assert!(!default.join("clipboard.db").exists());
 }
 

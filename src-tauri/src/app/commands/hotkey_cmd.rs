@@ -81,14 +81,14 @@ fn register_unique_shortcut(
     registered: &mut HashSet<String>,
 ) -> AppResult<()> {
     let shortcut = parse_shortcut(hotkey).ok_or_else(|| {
-        AppError::Validation(format!("快捷键格式不正确，请重新设置。\n当前：{hotkey}"))
+        AppError::Validation(format!("hotkey_invalid_format: {hotkey}"))
     })?;
     let key = format!("{shortcut:?}");
     if registered.insert(key) {
         app_handle
             .global_shortcut()
             .register(shortcut)
-            .map_err(|e| AppError::Internal(format!("快捷键设置失败，请换一组按键。\n当前：{hotkey}\n详情：{e}")))?;
+            .map_err(|e| AppError::Internal(format!("hotkey_occupied: {hotkey} ({e})")))?;
     }
     Ok(())
 }
@@ -276,14 +276,14 @@ pub fn test_hotkey_available(
     }
     if is_typing_hotkey(&hotkey) && !(allow_typing.unwrap_or(false) && is_shift_letter_hotkey(&hotkey)) {
         return Err(AppError::Validation(
-            "快捷键需要包含 Ctrl、Option/Alt 或 Command/Win。".to_string(),
+            "hotkey_modifier_required".to_string(),
         ));
     }
 
     let normalized = hotkey.replace("Win", "Super");
     let shortcut = normalized
         .parse::<Shortcut>()
-        .map_err(|_| AppError::Validation("请重新设置快捷键组合。".to_string()))?;
+        .map_err(|_| AppError::Validation("hotkey_invalid_format".to_string()))?;
 
     let settings = app_handle.state::<SettingsState>();
     let main = settings.main_hotkey.lock().unwrap().clone();
@@ -308,9 +308,9 @@ pub fn test_hotkey_available(
         Err(e) => {
             let err_str = format!("{:?}", e);
             let user_msg = if err_str.contains("AlreadyRegistered") {
-                "该快捷键已被其他程序占用".to_string()
+                "hotkey_in_use".to_string()
             } else {
-                "快捷键不可用".to_string()
+                "hotkey_occupied".to_string()
             };
             Err(AppError::Internal(user_msg))
         }

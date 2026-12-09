@@ -10,7 +10,8 @@ fn main() {
 
 /// The native Translation and URLSession bridges share a static Swift library.
 fn build_swift_bridge() {
-    const SOURCES: [&str; 4] = [
+    const SOURCES: [&str; 5] = [
+        "swift/PasteKeyboard.swift",
         "swift/Translate.swift",
         "swift/UpdateCheck.swift",
         "swift/UpdateDownload.swift",

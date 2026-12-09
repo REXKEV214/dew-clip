@@ -246,7 +246,7 @@ pub fn check_is_admin() -> bool {
 pub fn set_data_path(app_handle: AppHandle, new_path: String) -> AppResult<()> {
     if crate::app::setup::portable_data_dir().is_some() {
         return Err(AppError::Validation(
-            "便携版的数据保存在程序旁的 data 文件夹，不能更换位置。".to_string(),
+            "data_directory_portable".to_string(),
         ));
     }
     let source = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();

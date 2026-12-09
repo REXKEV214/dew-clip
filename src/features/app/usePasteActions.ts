@@ -25,6 +25,8 @@ export const copyOnlyFailureMessage = (error: unknown, t: Translate) => {
 
 /** Error codes from a paste that stopped before anything was deleted, and their messages. */
 const STOPPED_PASTE_MESSAGES: Record<string, string> = {
+  paste_copied_only: "paste_copied_only",
+  sequential_release_modifiers: "sequential_release_modifiers",
   paste_target_unavailable: "paste_target_unavailable",
   paste_keystroke_failed: "paste_keystroke_failed",
   clipboard_snapshot_failed: "clipboard_snapshot_failed",

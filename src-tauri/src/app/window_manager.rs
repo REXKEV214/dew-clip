@@ -460,17 +460,13 @@ pub fn set_side_panel(app_handle: AppHandle, extra: Option<f64>) -> Result<f64, 
 
 /// Every way of hiding the window goes through here: side panels collapse
 /// (so an expanded width can't stick), and 上次打开 records where it was.
-pub fn before_hide(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let Some(window) = handle.get_webview_window("main") else { return };
-        remember_last_position(&handle, &window);
-        let base = BASE_FRAME.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(base) = base {
-            set_window_frame(&window, base, false);
-            let _ = handle.emit("side-panel-collapsed", ());
-        }
-    });
+fn before_hide_on_main(handle: &AppHandle, window: &WebviewWindow) {
+    remember_last_position(handle, window);
+    let base = BASE_FRAME.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some(base) = base {
+        set_window_frame(window, base, false);
+        let _ = handle.emit("side-panel-collapsed", ());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -570,16 +566,27 @@ pub fn activate_app_focus(app_handle: AppHandle) -> Result<(), String> {
 }
 
 fn hide_window(app_handle: AppHandle, restore_focus: bool) -> Result<(), String> {
-    if let Some(window) = app_handle.get_webview_window("main") {
-        before_hide(&app_handle);
-        if !crate::infrastructure::macos_api::window::hide_clipboard_panel(&app_handle) {
-            let _ = window.hide();
+    use crate::infrastructure::macos_api::window::panel_generation;
+    let generation = panel_generation();
+    let handle = app_handle.clone();
+    app_handle.run_on_main_thread(move || {
+        if panel_generation() != generation {
+            return;
+        }
+        if hide_window_on_main(&handle).is_ok() && restore_focus {
+            let _ = restore_previous_app_focus(handle);
+        }
+    }).map_err(|error| error.to_string())
+}
+
+pub(crate) fn hide_window_on_main(handle: &AppHandle) -> Result<(), String> {
+    if let Some(window) = handle.get_webview_window("main") {
+        before_hide_on_main(handle, &window);
+        if !crate::infrastructure::macos_api::window::hide_clipboard_panel_on_main(handle) {
+            window.hide().map_err(|error| error.to_string())?;
         }
         NAVIGATION_ENABLED.store(false, Ordering::SeqCst);
         NAVIGATION_MODE_ACTIVE.store(false, Ordering::SeqCst);
-        if restore_focus {
-            let _ = restore_previous_app_focus(app_handle.clone());
-        }
     }
     Ok(())
 }

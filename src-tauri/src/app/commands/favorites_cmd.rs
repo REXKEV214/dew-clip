@@ -855,6 +855,7 @@ pub async fn paste_favorite(
     state: State<'_, DbState>,
     id: i64,
 ) -> AppResult<()> {
+    let generation = crate::infrastructure::macos_api::window::panel_generation();
     let favorite = {
         let conn = state.conn.lock().unwrap();
         repo::get(&conn, id).map_err(AppError::from)?
@@ -872,6 +873,7 @@ pub async fn paste_favorite(
         &content,
         &favorite.content_type,
         favorite.html_content.as_deref(),
+        generation,
     )
     .await
 }

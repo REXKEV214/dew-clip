@@ -1,4 +1,11 @@
+import dataDirectoryMessages from "./shared/dataDirectoryMessages.json";
+
 const zh = {
+  ...dataDirectoryMessages.zh,
+  paste_copied_only: "已复制到剪贴板。请按 ⌘V 粘贴。",
+  hotkey_invalid_format: "快捷键格式不正确，请重新设置。",
+  hotkey_modifier_required: "快捷键需要包含 Control、Option 或 Command。",
+  hotkey_in_use: "该快捷键已被其他程序占用。",
   // Header
   close_window: "关闭窗口",
   close_window_tip: "关闭窗口 · Esc / ⌘W",
@@ -478,6 +485,11 @@ const zh = {
 export type TranslationKey = keyof typeof zh;
 
 const en: Record<TranslationKey, string> = {
+  ...dataDirectoryMessages.en,
+  paste_copied_only: "Copied to the clipboard. Press ⌘V to paste.",
+  hotkey_invalid_format: "Choose a valid keyboard shortcut.",
+  hotkey_modifier_required: "Include Control, Option or Command in the shortcut.",
+  hotkey_in_use: "Another app is using this shortcut.",
   close_window: "Close window",
   close_window_tip: "Close window · Esc / ⌘W",
   close_unsaved_title: "Discard unsaved changes?",

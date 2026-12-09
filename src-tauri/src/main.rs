@@ -79,9 +79,12 @@ fn main() -> AppResult<()> {
                 for window in app.webview_windows().values() {
                     let _ = window.hide();
                 }
+                let chinese = setup::system_language_is_chinese();
+                let title = if chinese { "DewClip 启动失败" } else { "DewClip couldn’t start" };
+                let message = app::data_directory::localized_directory_error(&error.to_string(), chinese);
                 app.dialog()
-                    .message(format!("无法启动 DewClip。\n\n{error}"))
-                    .title("DewClip 启动失败")
+                    .message(message)
+                    .title(title)
                     .kind(MessageDialogKind::Error)
                     .show(|_| std::process::exit(1));
             }

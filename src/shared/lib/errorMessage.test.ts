@@ -1,6 +1,19 @@
 import { describe, expect, test } from "vitest";
 import { errorToText, formatError, localizeErrorTags, tidyMessage } from "./errorMessage";
 
+import { translations, type TranslationKey } from "../../locales";
+
+test("shortcut and data directory failures use the selected language", () => {
+  for (const language of ["zh", "en"] as const) {
+    const translate = (key: string) => translations[language][key as TranslationKey] ?? key;
+    for (const code of ["hotkey_invalid_format", "data_directory_not_empty"]) {
+      const message = formatError(`[validation] ${code}`, translate);
+      expect(message).not.toContain(code);
+      expect(message).toContain(translate(code));
+    }
+  }
+});
+
 const t = (key: string) => ({ error_kind_io: "文件错误", error_kind_internal: "内部错误" } as Record<string, string>)[key] ?? key;
 
 describe("formatError", () => {

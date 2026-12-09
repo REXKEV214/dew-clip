@@ -1,0 +1,20 @@
+{
+  "zh": {
+    "data_directory_failed": "无法访问或迁移数据目录，请检查目录、可用空间和访问权限。",
+    "data_directory_not_empty": "请选择空目录，已有数据不会被覆盖。",
+    "data_directory_nested": "请选择独立的普通文件夹。",
+    "data_directory_changed": "目录位置已改变，请重新选择目标目录。",
+    "data_directory_invalid_background": "背景图片路径无效。",
+    "data_directory_unavailable": "保存的数据目录当前不可用。请恢复该目录后重新启动。",
+    "data_directory_portable": "便携版的数据保存在程序旁的 data 文件夹，无法更换位置。"
+  },
+  "en": {
+    "data_directory_failed": "Couldn’t access or move the data directory. Check the folder, available space and permissions.",
+    "data_directory_not_empty": "Choose an empty folder. Existing data will be preserved.",
+    "data_directory_nested": "Choose a separate, regular folder.",
+    "data_directory_changed": "The folder location changed. Choose the destination again.",
+    "data_directory_invalid_background": "The background image path is invalid.",
+    "data_directory_unavailable": "The saved data directory is unavailable. Restore access and restart DewClip.",
+    "data_directory_portable": "The portable edition stores data next to the app. Its data folder cannot be changed."
+  }
+}
