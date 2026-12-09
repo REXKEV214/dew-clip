@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 pub struct SettingsState {
+    pub language: Mutex<String>,
     pub persistent: AtomicBool,
     pub history_retention_days: AtomicU64,
     pub storage_limit_mb: AtomicU64,
@@ -43,6 +44,7 @@ impl SettingsState {
     /// field won't compile until it's handled here.
     pub fn take_values_from(&self, fresh: SettingsState) {
         let SettingsState {
+            language,
             persistent,
             history_retention_days,
             storage_limit_mb,
@@ -66,6 +68,7 @@ impl SettingsState {
             capsule_style,
             capsule_duration_ms,
         } = fresh;
+        *self.language.lock().unwrap() = language.into_inner().unwrap();
         self.persistent.store(persistent.into_inner(), Ordering::Relaxed);
         self.history_retention_days.store(history_retention_days.into_inner(), Ordering::Relaxed);
         self.storage_limit_mb.store(storage_limit_mb.into_inner(), Ordering::Relaxed);
@@ -133,7 +136,7 @@ pub struct OneShotClipboard {
 #[derive(Default)]
 pub struct PasteQueue(pub Mutex<PasteQueueState>);
 
-pub struct SessionHistory(pub Mutex<VecDeque<ClipboardEntry>>);
+pub struct SessionHistory(pub std::sync::RwLock<VecDeque<ClipboardEntry>>);
 
 pub struct AppDataDir(pub Mutex<std::path::PathBuf>);
 
@@ -190,7 +193,10 @@ mod tests {
         repo.clear().unwrap();
         crate::database::seed_defaults(&conn.lock().unwrap()).unwrap();
         assert_eq!(repo.get(SETTING_KEY).unwrap().as_deref(), Some("system"));
+        *running.language.lock().unwrap() = "en".into();
+        repo.set("app.language", "zh").unwrap();
         running.take_values_from(settings_state_from(&load_settings(&repo).unwrap()));
+        assert_eq!(*running.language.lock().unwrap(), "zh");
 
         assert_eq!(*running.appearance.lock().unwrap(), AppearancePreference::System);
         assert!(!running.delete_after_paste.load(Ordering::Relaxed));

@@ -11,6 +11,7 @@ pub struct Favorite {
     pub content_type: String,
     /// The text, or for media files paths relative to `<data>/favorites`.
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub html_content: Option<String>,
     pub preview: String,
     pub source_app: String,
@@ -107,12 +108,8 @@ fn decode_row(
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<Favorite>> {
-    conn.execute(
-        "DELETE FROM favorite_meta WHERE NOT EXISTS (SELECT 1 FROM favorites f
-         WHERE f.id = favorite_id AND f.created_at = favorite_created_at)",
-        [],
-    )?;
-    let sql = format!("SELECT {COLUMNS} FROM {FROM} ORDER BY f.sort_order ASC, f.id ASC");
+    let columns = COLUMNS.replace("f.html_content", "NULL");
+    let sql = format!("SELECT {columns} FROM {FROM} ORDER BY f.sort_order ASC, f.id ASC");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], from_row)?;
     rows.collect()

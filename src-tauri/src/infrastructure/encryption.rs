@@ -11,7 +11,8 @@ use base64::Engine;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 /// Current ciphertext prefix (AES-GCM).
 pub const ENCRYPT_PREFIX: &str = "enc1:";
@@ -35,9 +36,57 @@ const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
 const INVALID_STORED_VALUE: &str = "stored value cannot be decrypted; original data preserved";
 
-// Option so a failed load (e.g. user denied Keychain access) is cached and we
-// never re-prompt within the same session.
-static MASTER_KEY: OnceLock<Option<[u8; KEY_LEN]>> = OnceLock::new();
+#[cfg_attr(all(debug_assertions, not(test)), allow(dead_code))]
+enum KeyFailure {
+    Denied,
+    Authentication,
+    Missing,
+    Temporary(String),
+}
+
+impl From<String> for KeyFailure {
+    fn from(error: String) -> Self { Self::Temporary(error) }
+}
+
+#[derive(Default)]
+struct KeyCache {
+    key: OnceLock<[u8; KEY_LEN]>,
+    retry: Mutex<Option<(KeyFailure, Instant)>>,
+}
+
+impl KeyCache {
+    fn allowed(last: &Option<(KeyFailure, Instant)>, now: Instant, creating: bool) -> bool {
+        match last {
+            Some((KeyFailure::Denied, _)) => false,
+            Some((KeyFailure::Missing, _)) if creating => true,
+            Some((KeyFailure::Authentication, when)) => now.saturating_duration_since(*when) >= Duration::from_secs(600),
+            Some((_, when)) => now.saturating_duration_since(*when) >= Duration::from_secs(60),
+            None => true,
+        }
+    }
+
+    fn load(&self, now: Instant, creating: bool, read: impl FnOnce() -> Result<[u8; KEY_LEN], KeyFailure>) -> Option<&[u8; KEY_LEN]> {
+        if let Some(key) = self.key.get() { return Some(key); }
+        let mut last = self.retry.lock().unwrap();
+        if self.key.get().is_none() && Self::allowed(&last, now, creating) {
+            let started = Instant::now();
+            match read() {
+                Ok(key) => { let _ = self.key.set(key); *last = None; }
+                Err(error) => {
+                    if let KeyFailure::Temporary(message) = &error {
+                        crate::error!(">>> [ENCRYPTION] {message}");
+                    }
+                    *last = Some((error, now + started.elapsed()));
+                }
+            }
+        }
+        self.key.get()
+    }
+}
+
+static MASTER_KEY: OnceLock<KeyCache> = OnceLock::new();
+fn keys() -> &'static KeyCache { MASTER_KEY.get_or_init(KeyCache::default) }
+
 static DATA_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 pub(crate) fn fill_random(buf: &mut [u8]) -> Option<()> {
@@ -76,27 +125,77 @@ pub fn is_modern_ciphertext(value: &str) -> bool {
 
 /// Initialize encryption with the app data directory (call once at startup).
 ///
-/// The master key loads on the first encrypt or decrypt, not here: reading the
-/// Keychain at start made an ad-hoc signed build prompt after every rebuild,
-/// for a key nothing needs unless a value is actually encrypted.
+/// The storage path is finalized before the background worker checks for protected values.
 pub fn init(data_dir: &Path) {
     *DATA_DIR.write().unwrap() = Some(data_dir.to_path_buf());
 }
 
-fn get_master_key() -> Option<&'static [u8; KEY_LEN]> {
-    master_key(false)
+// When a protected row is first encountered, repeat the read after releasing
+// its database guards and obtaining the key. Never repeat a mutation this way.
+#[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
+thread_local! { static REQUESTED_BY_READ: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
+
+pub(crate) fn read_with_key<T>(mut read: impl FnMut() -> T) -> T {
+    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
+    {
+        if REQUESTED_BY_READ.get().is_some() { return read(); }
+        REQUESTED_BY_READ.set(Some(false));
+    }
+    let first = read();
+    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
+    if REQUESTED_BY_READ.replace(None) == Some(true) {
+        if keys().load(Instant::now(), false, load_key_from_keychain).is_some() {
+            return read();
+        }
+    }
+    first
 }
 
-fn master_key(create_in_portable: bool) -> Option<&'static [u8; KEY_LEN]> {
-    MASTER_KEY
-        .get_or_init(|| match load_or_create_master_key(create_in_portable) {
-            Ok(key) => Some(key),
-            Err(e) => {
-                eprintln!(">>> [ENCRYPTION] master key unavailable this session: {e}");
-                None
-            }
-        })
-        .as_ref()
+fn get_master_key() -> Option<&'static [u8; KEY_LEN]> {
+    let cache = keys();
+    if let Some(key) = cache.key.get() { return Some(key); }
+    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
+    {
+        // SQLite scalar functions and row decoders must never wait on a Keychain prompt.
+        request_key_in_background(false);
+        cache.key.get()
+    }
+    #[cfg(not(all(target_os = "macos", not(debug_assertions), not(test))))]
+    load_key_before_lock(false)
+}
+
+// Call from a worker before acquiring database or session locks.
+pub(crate) fn prepare_storage_key() {
+    if !cfg!(feature = "portable") { load_key_before_lock(false); }
+}
+
+fn load_key_before_lock(create_in_portable: bool) -> Option<&'static [u8; KEY_LEN]> {
+    keys().load(Instant::now(), create_in_portable || !cfg!(feature = "portable"),
+        || load_or_create_master_key(create_in_portable))
+}
+
+#[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
+fn request_key_in_background(existing_only: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+    if REQUESTED_BY_READ.get().is_some() {
+        REQUESTED_BY_READ.set(Some(true));
+        return;
+    }
+    let cache = keys();
+    let Ok(last) = cache.retry.try_lock() else { return };
+    let creating = !existing_only && !cfg!(feature = "portable");
+    if cache.key.get().is_some() || !KeyCache::allowed(&last, Instant::now(), creating)
+        || REQUESTED.swap(true, Ordering::AcqRel) { return; }
+    drop(last);
+    std::thread::spawn(move || {
+        if existing_only {
+            cache.load(Instant::now(), false, load_key_from_keychain);
+        } else {
+            load_key_before_lock(false);
+        }
+        REQUESTED.store(false, Ordering::Release);
+    });
 }
 
 #[allow(dead_code)]
@@ -109,7 +208,7 @@ fn data_dir() -> Option<PathBuf> {
     DATA_DIR.read().unwrap().clone()
 }
 
-fn load_or_create_master_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], String> {
+fn load_or_create_master_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], KeyFailure> {
     // 测试始终使用独立文件。macOS 调试构建也使用文件，避免重签名后反复请求钥匙串。
     #[cfg(any(
         test,
@@ -131,9 +230,9 @@ fn load_or_create_master_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], 
             // Only create a fresh key when the item truly does not exist.
             // Access-denied / user-cancel must NOT overwrite the existing key,
             // otherwise previously encrypted data becomes undecryptable.
-            Err(KeychainLoadError::NotFound) => {
+            Err(KeyFailure::Missing) => {
                 if cfg!(feature = "portable") && !create_in_portable {
-                    return Err("existing master key not found".into());
+                    return Err(KeyFailure::Missing);
                 }
                 // The key stays in the Keychain of the Mac that made it, so
                 // a data folder moved to a new Mac brings values nothing here
@@ -149,7 +248,7 @@ fn load_or_create_master_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], 
                 store_key_in_keychain(&key)?;
                 return Ok(key);
             }
-            Err(KeychainLoadError::Other(msg)) => return Err(msg),
+            Err(error) => return Err(error),
         }
     }
 }
@@ -160,6 +259,7 @@ fn ensure_no_orphaned_ciphertext() -> Result<(), String> {
     if !path.exists() { return Ok(()); }
     let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("cannot verify existing encrypted database: {e}"))?;
+    conn.busy_timeout(crate::database::DB_BUSY_TIMEOUT).map_err(|e| e.to_string())?;
     for (table, fields) in [("settings", vec!["value"]), ("clipboard_history", vec!["content", "preview", "html_content"]), ("favorites", vec!["content", "preview", "html_content"])] {
         let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| r.get(0)).map_err(|e| e.to_string())?;
         if !exists { continue; }
@@ -208,13 +308,13 @@ fn read_file_key(path: &Path) -> Result<Option<[u8; KEY_LEN]>, String> {
     not(any(target_os = "macos", target_os = "windows")),
     all(target_os = "macos", debug_assertions)
 ))]
-fn load_or_create_file_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], String> {
+fn load_or_create_file_key(create_in_portable: bool) -> Result<[u8; KEY_LEN], KeyFailure> {
     let path = key_path()?;
     if let Some(key) = read_file_key(&path)? {
         return Ok(key);
     }
     if cfg!(feature = "portable") && !create_in_portable {
-        return Err("existing master key not found".into());
+        return Err(KeyFailure::Missing);
     }
     ensure_no_orphaned_ciphertext()?;
     let key = generate_key();
@@ -237,27 +337,22 @@ fn generate_key() -> [u8; KEY_LEN] {
 }
 
 #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
-enum KeychainLoadError {
-    NotFound,
-    Other(String),
+fn keychain_error(error: security_framework::base::Error) -> KeyFailure {
+    match error.code() {
+        -25300 => KeyFailure::Missing, // errSecItemNotFound
+        -128 | -60005 => KeyFailure::Denied, // canceled or authorization denied
+        -25293 => KeyFailure::Authentication, // credentials could not be verified
+        _ => KeyFailure::Temporary(error.to_string()),
+    }
 }
 
 #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
-fn load_key_from_keychain() -> Result<[u8; KEY_LEN], KeychainLoadError> {
+fn load_key_from_keychain() -> Result<[u8; KEY_LEN], KeyFailure> {
     use security_framework::passwords::get_generic_password;
 
-    // errSecItemNotFound = -25300
-    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-
-    let bytes = get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(|e| {
-        if e.code() == ERR_SEC_ITEM_NOT_FOUND {
-            KeychainLoadError::NotFound
-        } else {
-            KeychainLoadError::Other(format!("keychain get: {e}"))
-        }
-    })?;
+    let bytes = get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(keychain_error)?;
     if bytes.len() != KEY_LEN {
-        return Err(KeychainLoadError::Other(
+        return Err(KeyFailure::Temporary(
             "invalid keychain key length".into(),
         ));
     }
@@ -267,10 +362,10 @@ fn load_key_from_keychain() -> Result<[u8; KEY_LEN], KeychainLoadError> {
 }
 
 #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
-fn store_key_in_keychain(key: &[u8; KEY_LEN]) -> Result<(), String> {
+fn store_key_in_keychain(key: &[u8; KEY_LEN]) -> Result<(), KeyFailure> {
     use security_framework::passwords::set_generic_password;
     set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, key)
-        .map_err(|e| format!("keychain set: {e}"))
+        .map_err(keychain_error)
 }
 
 
@@ -327,7 +422,7 @@ fn seal_value(key: &[u8; KEY_LEN], plain: &str) -> Option<String> {
 
 /// Translation credentials require encryption even in portable builds.
 pub fn encrypt_translation_key(value: &str) -> Result<String, String> {
-    master_key(true)
+    load_key_before_lock(true)
         .and_then(|key| seal_value(key, value))
         .ok_or_else(|| "encryption unavailable; value was not saved".into())
 }
@@ -343,35 +438,37 @@ pub fn decrypt_stored_value(value: &str) -> Result<String, String> {
     decrypt_value(value).ok_or_else(|| INVALID_STORED_VALUE.into())
 }
 
-/// 预检不创建密钥，也不把加载失败写入常规密钥缓存。
+/// Preflight can read an existing key, but never creates a new one.
 #[derive(Default)]
-pub(crate) struct ReadOnlyDecryption(OnceLock<Result<[u8; KEY_LEN], String>>);
+pub(crate) struct ReadOnlyDecryption(
+    #[cfg(not(all(target_os = "macos", not(debug_assertions), not(test))))]
+    OnceLock<Result<[u8; KEY_LEN], String>>,
+);
 
 impl ReadOnlyDecryption {
     pub(crate) fn decrypt(&self, value: &str) -> Result<String, String> {
-        decrypt_value_inner(value, || match MASTER_KEY.get() {
-            Some(key) => (*key).ok_or_else(|| "master key unavailable this session".into()),
-            None => self.0.get_or_init(load_existing_master_key).clone(),
+        decrypt_value_inner(value, || {
+            let cache = keys();
+            if let Some(key) = cache.key.get() { return Ok(*key); }
+            #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
+            {
+                request_key_in_background(true);
+                cache.key.get().copied().ok_or_else(|| INVALID_STORED_VALUE.into())
+            }
+            #[cfg(not(all(target_os = "macos", not(debug_assertions), not(test))))]
+            {
+                if !cache.retry.try_lock().is_ok_and(|last| KeyCache::allowed(&last, Instant::now(), false)) {
+                    return Err("master key unavailable this session".into());
+                }
+                self.0.get_or_init(load_existing_master_key).clone()
+            }
         })
     }
 }
 
+#[cfg(not(all(target_os = "macos", not(debug_assertions), not(test))))]
 fn load_existing_master_key() -> Result<[u8; KEY_LEN], String> {
-    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
-    {
-        load_key_from_keychain().map_err(|error| match error {
-            KeychainLoadError::NotFound => "existing master key not found".into(),
-            KeychainLoadError::Other(message) => message,
-        })
-    }
-    #[cfg(any(
-        test,
-        not(any(target_os = "macos", target_os = "windows")),
-        all(target_os = "macos", debug_assertions)
-    ))]
-    {
-        read_file_key(&key_path()?)?.ok_or_else(|| "existing master key not found".into())
-    }
+    read_file_key(&key_path()?)?.ok_or_else(|| "existing master key not found".into())
 }
 
 pub(crate) fn encode_plain_for_storage(value: &str) -> String {

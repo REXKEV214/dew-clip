@@ -24,9 +24,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::app::appearance::{self, EffectiveTheme};
 use crate::app_state::SettingsState;
-use crate::database::DbState;
 use crate::domain::models::ClipboardEntry;
-use crate::infrastructure::repository::settings_repo::SettingsRepository;
 
 pub const LABEL: &str = "capsule";
 pub const ENABLED_KEY: &str = "app.capsule_enabled";
@@ -298,12 +296,7 @@ fn payload_for(app: &AppHandle, entry: &ClipboardEntry) -> CapsulePayload {
 }
 
 fn language(app: &AppHandle) -> String {
-    app.state::<DbState>()
-        .settings_repo
-        .get("app.language")
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    app.state::<SettingsState>().language.lock().unwrap().clone()
 }
 
 /// Called for every recorded copy (pipeline `DistributionStage`).

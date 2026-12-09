@@ -295,6 +295,7 @@ pub trait ClipboardRepository {
 
 pub struct SqliteClipboardRepository {
     conn: Arc<Mutex<Connection>>,
+    pub(crate) reader: Arc<Mutex<Connection>>,
     history_functions_registered: std::sync::OnceLock<()>,
 }
 
@@ -302,7 +303,16 @@ pub struct SqliteClipboardRepository {
 
 impl SqliteClipboardRepository {
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn, history_functions_registered: std::sync::OnceLock::new() }
+        Self { reader: conn.clone(), conn, history_functions_registered: std::sync::OnceLock::new() }
+    }
+
+    pub(crate) fn with_reader(conn: Arc<Mutex<Connection>>, path: &std::path::Path) -> rusqlite::Result<Self> {
+        let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        reader.busy_timeout(crate::database::DB_BUSY_TIMEOUT)?;
+        reader.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456")?;
+        register_history_functions(&reader)?;
+        register_history_functions(&conn.lock().unwrap())?;
+        Ok(Self { conn, reader: Arc::new(Mutex::new(reader)), history_functions_registered: ().into() })
     }
 
     pub fn encrypt_entry_with_conn(&self, conn: &Connection, id: i64) -> Result<(), String> {
@@ -595,7 +605,8 @@ impl SqliteClipboardRepository {
         kind: Option<&str>,
         mode: ClipboardSortMode,
     ) -> Result<Vec<ClipboardEntry>, String> {
-        let conn = self.history_connection()?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
+        self.ensure_history_functions(&conn)?;
         Self::fetch_history(&conn, since, limit.max(0), offset.max(0), kind, mode)
             .map_err(|e| e.to_string())
     }
@@ -611,7 +622,7 @@ impl SqliteClipboardRepository {
         if limit <= 0 {
             return Ok(Vec::new());
         }
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.history_with_session_from(&conn, session, limit, offset, kind, mode)
     }
 
@@ -627,6 +638,9 @@ impl SqliteClipboardRepository {
         self.ensure_history_functions(conn)?;
         let offset = offset.max(0);
         let result = (|| -> rusqlite::Result<Vec<ClipboardEntry>> {
+            // Ranking and fetching must see the same committed rows.
+            let snapshot = conn.unchecked_transaction()?;
+            let conn = &snapshot;
             session.retain(|entry| matches_type(entry, kind));
             if !session.is_empty() {
                 // A legacy positive ID can also be present in memory. The
@@ -1010,8 +1024,9 @@ impl SqliteClipboardRepository {
     /// What a selection refers to now: ID, capture time and pin state of the
     /// rows that still exist.
     pub fn entry_states(&self, ids: &[i64]) -> Result<Vec<ConfirmedEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
+        let snapshot = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut stmt = snapshot
             .prepare_cached("SELECT created_at, is_pinned FROM clipboard_history WHERE id = ?")
             .map_err(|e| e.to_string())?;
         let mut states = Vec::new();
@@ -1899,7 +1914,7 @@ impl SqliteClipboardRepository {
     }
 
     pub(crate) fn get_entry_content_at(&self, id: i64, created_at: Option<i64>) -> Result<Option<String>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         let stored = conn.query_row(
             "SELECT content FROM clipboard_history WHERE id = ?1 AND (?2 IS NULL OR created_at = ?2)",
             params![id, created_at],
@@ -2066,7 +2081,7 @@ impl ClipboardRepository for SqliteClipboardRepository {
     }
 
     fn get_entry_by_id(&self, id: i64) -> Result<Option<ClipboardEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.get_entry_by_id_with_conn(&conn, id)
     }
 
@@ -2075,7 +2090,7 @@ impl ClipboardRepository for SqliteClipboardRepository {
         content: &str,
         content_type: Option<&str>,
     ) -> Result<Option<i64>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.find_by_content_with_conn(&conn, content, content_type)
     }
 
@@ -2101,12 +2116,12 @@ impl ClipboardRepository for SqliteClipboardRepository {
     }
 
     fn get_entry_content_full(&self, id: i64) -> Result<Option<(String, String)>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.get_entry_content_full_with_conn(&conn, id)
     }
 
     fn get_ocr_text(&self, id: i64) -> Result<Option<String>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.reader.lock().unwrap();
         self.get_ocr_text_with_conn(&conn, id)
     }
 
@@ -2114,7 +2129,7 @@ impl ClipboardRepository for SqliteClipboardRepository {
         &self,
         id: i64,
     ) -> Result<Option<(String, String, Option<String>, i64)>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.get_entry_content_with_html_with_conn(&conn, id)
     }
 }

@@ -332,7 +332,7 @@ fn entry_full(
     let entry = if id > 0 {
         state.repo.get_entry_content_with_html(id)?
     } else {
-        let items = session.0.lock().unwrap();
+        let items = session.0.read().unwrap();
         items
             .iter()
             .find(|item| item.id == id)
@@ -1098,7 +1098,7 @@ pub(super) fn record_paste_history(
         state.repo.apply_paste_history(source, delete_after_use, should_move_to_top, data_dir.as_deref())?
     } else {
         let session = app_handle.state::<SessionHistory>();
-        let mut items = session.0.lock().unwrap();
+        let mut items = session.0.write().unwrap();
         if let Some(position) = items.iter().position(|entry| source.matches(entry)) {
             let entry = &mut items[position];
             if delete_after_use && !entry.is_pinned && entry.tags.is_empty() {

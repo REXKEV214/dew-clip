@@ -191,19 +191,22 @@ fn now_ms() -> i64 {
 }
 
 #[tauri::command]
-pub fn list_favorites(app_handle: AppHandle, state: State<'_, DbState>) -> AppResult<Vec<FavoriteView>> {
-    let favorites = {
-        let conn = state.conn.lock().unwrap();
-        repo::list(&conn).map_err(AppError::from)?
-    };
-    let dir = favorites_dir(&app_handle);
-    Ok(favorites
-        .into_iter()
-        .map(|favorite| {
-            let paths = absolute_paths(&dir, &favorite);
-            FavoriteView { favorite, paths }
-        })
-        .collect())
+pub async fn list_favorites(app_handle: AppHandle) -> AppResult<Vec<FavoriteView>> {
+    super::blocking(move || {
+        let state = app_handle.state::<DbState>();
+        let favorites = encryption::read_with_key(|| {
+            let conn = state.repo.reader.lock().unwrap();
+            repo::list(&conn)
+        })?;
+        let dir = favorites_dir(&app_handle);
+        Ok(favorites
+            .into_iter()
+            .map(|favorite| {
+                let paths = absolute_paths(&dir, &favorite);
+                FavoriteView { favorite, paths }
+            })
+            .collect())
+    }).await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,25 +369,31 @@ fn prepare(
     })
 }
 
-#[tauri::command(async)]
-pub fn prepare_favorite_from_entry(
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
+#[tauri::command]
+pub async fn prepare_favorite_from_entry(
+    app: AppHandle,
     id: i64,
     created_at: i64,
 ) -> AppResult<PreparedFavoriteEntry> {
-    let items = session.0.lock().unwrap();
-    let conn = state.conn.lock().unwrap();
-    let decryption = encryption::ReadOnlyDecryption::default();
-    let (entry, _) = find_source(
-        &state.repo,
-        &conn,
-        &items,
-        id,
-        Some(created_at),
-        Some(&decryption),
-    )?;
-    prepare(&conn, &entry, &decryption)
+    super::blocking(move || {
+        let state = app.state::<DbState>();
+        let session = app.state::<SessionHistory>();
+        encryption::read_with_key(|| {
+            let items = session.0.read().unwrap();
+            let reader = state.repo.reader.lock().unwrap();
+            let conn = reader.unchecked_transaction()?;
+            let decryption = encryption::ReadOnlyDecryption::default();
+            let (entry, _) = find_source(
+                &state.repo,
+                &conn,
+                &items,
+                id,
+                Some(created_at),
+                Some(&decryption),
+            )?;
+            prepare(&conn, &entry, &decryption)
+        })
+    }).await
 }
 
 struct FavoriteEntryDraft<'a> {
@@ -552,7 +561,7 @@ fn save_text_or_prepare_media(
     now: i64,
 ) -> AppResult<EntrySave> {
     let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
-    let items = session.0.lock().unwrap();
+    let items = session.0.read().unwrap();
     let mut conn = state.conn.lock().unwrap();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (entry, protected) = find_source(&state.repo, &tx, &items, id, created_at, None)?;
@@ -605,7 +614,7 @@ fn save_copied_media(
     stored: &str,
 ) -> AppResult<SavedFavorite> {
     let saved = (|| {
-        let items = session.0.lock().unwrap();
+        let items = session.0.read().unwrap();
         let conn = state.conn.lock().unwrap();
         let tx = conn.unchecked_transaction()?;
         let (entry, protected) = find_source(
@@ -640,8 +649,6 @@ fn save_copied_media(
 #[tauri::command]
 pub async fn add_favorite_from_entry(
     app_handle: AppHandle,
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
     id: i64,
     created_at: Option<i64>,
     title: Option<String>,
@@ -649,31 +656,29 @@ pub async fn add_favorite_from_entry(
     update_existing: Option<bool>,
     version: Option<FavoriteEntryVersion>,
 ) -> AppResult<AddedFavoriteEntry> {
-    let draft = FavoriteEntryDraft {
-        title: title.as_deref(),
-        tags: tags.as_deref(),
-        update_existing: update_existing.unwrap_or(false),
-        version: version.as_ref(),
-    };
-    let (entry, protected) =
-        match save_text_or_prepare_media(&state, &session, id, created_at, &draft, now_ms())? {
-            EntrySave::Saved(saved) => return Ok(added_entry(&app_handle, saved)),
-            EntrySave::CopyMedia { entry, protected } => (entry, protected),
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<DbState>();
+        let session = app_handle.state::<SessionHistory>();
+        let draft = FavoriteEntryDraft {
+            title: title.as_deref(),
+            tags: tags.as_deref(),
+            update_existing: update_existing.unwrap_or(false),
+            version: version.as_ref(),
         };
+        let (entry, protected) =
+            match save_text_or_prepare_media(&state, &session, id, created_at, &draft, now_ms())? {
+                EntrySave::Saved(saved) => return Ok(added_entry(&app_handle, saved)),
+                EntrySave::CopyMedia { entry, protected } => (entry, protected),
+            };
 
-    let data_dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
-    let target = data_dir.join(FAVORITES_DIR);
-    let copy_target = target.clone();
-    let copy_entry = entry.clone();
-    let stored = tauri::async_runtime::spawn_blocking(move || {
-        copy_media(&copy_entry, &data_dir, &copy_target)
-    })
-    .await
-    .map_err(|error| AppError::Internal(error.to_string()))??;
-    let saved = save_copied_media(
-        &state, &session, &entry, protected, &draft, &target, &stored,
-    )?;
-    Ok(added_entry(&app_handle, saved))
+        let data_dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
+        let target = data_dir.join(FAVORITES_DIR);
+        let stored = copy_media(&entry, &data_dir, &target)?;
+        let saved = save_copied_media(
+            &state, &session, &entry, protected, &draft, &target, &stored,
+        )?;
+        Ok(added_entry(&app_handle, saved))
+    }).await.map_err(|error| AppError::Internal(error.to_string()))?
 }
 
 fn added_entry(app: &AppHandle, saved: SavedFavorite) -> AddedFavoriteEntry {
@@ -759,7 +764,7 @@ fn edit_meta(conn: &Connection, id: i64, title: &str, tags: &[String], now: i64)
 }
 
 /// 常用 panel › 手动添加. Only text can be typed in; the same text twice is refused.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_favorite_text(
     app_handle: AppHandle,
     state: State<'_, DbState>,
@@ -781,7 +786,7 @@ pub fn add_favorite_text(
     Ok(view(&app_handle, favorite))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_favorite_text(
     app_handle: AppHandle,
     state: State<'_, DbState>,
@@ -805,7 +810,7 @@ pub fn update_favorite_text(
 }
 
 /// Title and tags only: the content, format and files stay as they are.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_favorite_meta(
     app_handle: AppHandle,
     state: State<'_, DbState>,
@@ -822,27 +827,30 @@ pub fn update_favorite_meta(
 }
 
 #[tauri::command]
-pub fn delete_favorite(app_handle: AppHandle, state: State<'_, DbState>, id: i64) -> AppResult<()> {
-    let dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
-    let favorite = {
-        let conn = state.conn.lock().unwrap();
-        let tx = conn.unchecked_transaction()?;
-        let favorite = repo::get(&tx, id)?;
-        if let Some(favorite) = &favorite {
-            state.repo.queue_favorite_attachment_deletions(&tx, &dir, favorite.html_content.as_deref())?;
+pub async fn delete_favorite(app_handle: AppHandle, id: i64) -> AppResult<()> {
+    super::blocking(move || {
+        let state = app_handle.state::<DbState>();
+        let dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
+        let favorite = {
+            let conn = state.conn.lock().unwrap();
+            let tx = conn.unchecked_transaction()?;
+            let favorite = repo::get(&tx, id)?;
+            if let Some(favorite) = &favorite {
+                state.repo.queue_favorite_attachment_deletions(&tx, &dir, favorite.html_content.as_deref())?;
+            }
+            repo::delete(&tx, id)?;
+            tx.commit()?;
+            favorite
+        };
+        if let Some(favorite) = favorite {
+            remove_files(&dir.join(FAVORITES_DIR), &favorite);
         }
-        repo::delete(&tx, id)?;
-        tx.commit()?;
-        favorite
-    };
-    if let Some(favorite) = favorite {
-        remove_files(&dir.join(FAVORITES_DIR), &favorite);
-    }
-    notify(&app_handle);
-    Ok(())
+        notify(&app_handle);
+        Ok(())
+    }).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reorder_favorites(state: State<'_, DbState>, ids: Vec<i64>) -> AppResult<()> {
     let mut conn = state.conn.lock().unwrap();
     repo::reorder(&mut conn, &ids).map_err(AppError::from)
@@ -855,10 +863,12 @@ pub async fn paste_favorite(
     state: State<'_, DbState>,
     id: i64,
 ) -> AppResult<()> {
-    let favorite = {
-        let conn = state.conn.lock().unwrap();
-        repo::get(&conn, id).map_err(AppError::from)?
-    }
+    let handle = app_handle.clone();
+    let favorite = tauri::async_runtime::spawn_blocking(move || encryption::read_with_key(|| {
+        let state = handle.state::<DbState>();
+        let conn = state.repo.reader.lock().unwrap();
+        repo::get(&conn, id)
+    })).await.map_err(|e| AppError::Internal(e.to_string()))??
     .ok_or_else(|| AppError::Validation("Item not found".to_string()))?;
 
     let content = if is_media(&favorite.content_type) {

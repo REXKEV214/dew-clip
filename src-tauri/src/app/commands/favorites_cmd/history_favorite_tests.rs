@@ -326,7 +326,7 @@ fn text_save_checks_persisted_content_and_sensitivity_from_another_connection() 
         .unwrap();
         prepare(&conn, &entry, &key).unwrap()
     };
-    let session = SessionHistory(Mutex::new(VecDeque::new()));
+    let session = SessionHistory(std::sync::RwLock::new(VecDeque::new()));
     let original = preflight();
     writer
         .execute(
@@ -571,7 +571,7 @@ fn copied_media_has_metadata_and_honors_a_new_sensitive_tag() {
     let prepared = preflight(&state.conn.lock().unwrap(), &original);
     let mut sensitive = original.clone();
     sensitive.tags.push("sensitive".into());
-    let session = SessionHistory(Mutex::new(VecDeque::from([sensitive])));
+    let session = SessionHistory(std::sync::RwLock::new(VecDeque::from([sensitive])));
     let saved = save_copied_media(
         &state,
         &session,
@@ -597,7 +597,7 @@ fn media_cleanup_preserves_the_source_when_it_changes_or_writing_meta_fails() {
     let prepared = preflight(&state.conn.lock().unwrap(), &original);
     let tags = tags(&["Media"]);
     let draft = draft("Video", &tags, &prepared);
-    let session = SessionHistory(Mutex::new(VecDeque::new()));
+    let session = SessionHistory(std::sync::RwLock::new(VecDeque::new()));
     let stored = copy_media(&original, &files.dir, &target).unwrap();
     let error = save_copied_media(&state, &session, &original, false, &draft, &target, &stored)
         .err()
@@ -606,15 +606,15 @@ fn media_cleanup_preserves_the_source_when_it_changes_or_writing_meta_fails() {
 
     let mut changed = original.clone();
     changed.content.push_str(".different");
-    session.0.lock().unwrap().push_back(changed);
+    session.0.write().unwrap().push_back(changed);
     let stored = copy_media(&original, &files.dir, &target).unwrap();
     let error = save_copied_media(&state, &session, &original, false, &draft, &target, &stored)
         .err()
         .unwrap();
     assert!(error.to_string().contains("favorite_entry_missing"));
 
-    session.0.lock().unwrap().clear();
-    session.0.lock().unwrap().push_back(original.clone());
+    session.0.write().unwrap().clear();
+    session.0.write().unwrap().push_back(original.clone());
     state.conn.lock().unwrap().execute_batch(
         "CREATE TRIGGER fail_meta BEFORE INSERT ON favorite_meta BEGIN SELECT RAISE(ABORT, 'metadata write failed'); END;",
     ).unwrap();

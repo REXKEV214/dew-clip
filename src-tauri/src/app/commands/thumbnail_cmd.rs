@@ -50,7 +50,7 @@ impl SessionPreviews {
         let ended = self.ended.read().unwrap();
         let root = crate::app::data_directory::session_storage_root(data);
         if *ended || !crate::app::data_directory::owns_session(&root)
-            || !history.0.lock().unwrap().iter().any(|entry| owner.matches(entry)) {
+            || !history.0.read().unwrap().iter().any(|entry| owner.matches(entry)) {
             return Err(AppError::Validation("content_unavailable".into()));
         }
         let cache = root.join("thumbnails").join(format!("entry-{}-{}", owner.id, owner.created_at));
@@ -64,7 +64,7 @@ impl SessionPreviews {
         if !crate::app::data_directory::owns_session(root) || !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
             return Ok(());
         }
-        let live: std::collections::HashSet<_> = history.0.lock().unwrap().iter()
+        let live: std::collections::HashSet<_> = history.0.read().unwrap().iter()
             .map(|entry| format!("entry-{}-{}", entry.id, entry.created_at)).collect();
         for file in fs::read_dir(dir)? {
             let file = file?;
@@ -794,7 +794,7 @@ mod tests {
         let first = EntryIdentity::from_entry(&entry);
         let second = ClipboardEntry { id: -2, ..entry.clone() };
         let other = EntryIdentity::from_entry(&second);
-        let history = SessionHistory(Mutex::new([entry, second].into()));
+        let history = SessionHistory(std::sync::RwLock::new([entry, second].into()));
         let previews = SessionPreviews::default();
         let build = |owner| previews.build_for_entry(&data, &history, Some(owner), || Ok(root.join("cache")),
             |cache| build_thumbnail(source.to_str().unwrap(), cache)).map(PathBuf::from);
@@ -802,7 +802,7 @@ mod tests {
         let b = build(other).unwrap();
         assert!(a.starts_with(session.join("thumbnails")) && b.starts_with(session.join("thumbnails")));
         assert_eq!(image::image_dimensions(&a).unwrap(), (800, 400));
-        history.0.lock().unwrap().pop_front();
+        history.0.write().unwrap().pop_front();
         previews.sweep(&session, &history, false).unwrap();
         assert!(!a.exists() && b.is_file() && build(first).is_err());
         previews.sweep(&session, &history, true).unwrap();

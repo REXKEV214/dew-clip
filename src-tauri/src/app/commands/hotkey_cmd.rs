@@ -148,6 +148,20 @@ fn apply_registered_hotkeys(app_handle: &AppHandle, main_hotkey: &str, sequentia
     first_error.map_or(Ok(()), Err)
 }
 
+pub(super) fn run_shortcut_action(
+    app: &AppHandle, action: impl FnOnce(&AppHandle) -> AppResult<()> + Send + 'static,
+) -> AppResult<()> {
+    let (reply, result) = std::sync::mpsc::sync_channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || { let _ = reply.send(action(&handle)); })?;
+    result.recv().map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+fn apply_shortcuts_on_main(app: &AppHandle, main: &str, sequential: &str) -> AppResult<()> {
+    let (main, sequential) = (main.to_owned(), sequential.to_owned());
+    run_shortcut_action(app, move |app| apply_registered_hotkeys(app, &main, &sequential))
+}
+
 /// `sync_registered_hotkeys` for background threads. The shortcut plugin
 /// holds its lock while it waits for the main thread, and the main thread
 /// takes that lock to deliver a hotkey press, so a press at the wrong moment
@@ -159,14 +173,18 @@ pub fn sync_registered_hotkeys_on_main_thread(app_handle: &AppHandle) {
     });
 }
 
-#[tauri::command]
+// Serialize registration, persistence and rollback across the two shortcuts.
+static SHORTCUT_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[tauri::command(async)]
 pub fn register_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult<()> {
+    let _write = SHORTCUT_WRITES.lock().unwrap();
     validate_close_window_shortcut(&hotkey)?;
     let settings = app_handle.state::<SettingsState>();
     let previous = settings.main_hotkey.lock().unwrap().clone();
     let sequential = settings.sequential_paste_hotkey.lock().unwrap().clone();
     validate_distinct_hotkeys(&hotkey, &sequential)?;
-    let result = apply_registered_hotkeys(&app_handle, &hotkey, &sequential).and_then(|()| {
+    let result = apply_shortcuts_on_main(&app_handle, &hotkey, &sequential).and_then(|()| {
         app_handle
             .state::<DbState>()
             .settings_repo
@@ -174,7 +192,7 @@ pub fn register_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult<()> {
             .map_err(AppError::from)
     });
     if let Err(error) = result {
-        if let Err(restore_error) = apply_registered_hotkeys(&app_handle, &previous, &sequential) {
+        if let Err(restore_error) = apply_shortcuts_on_main(&app_handle, &previous, &sequential) {
             return Err(AppError::Internal(format!("{error}\n{restore_error}")));
         }
         crate::app::hooks::update_recording_flags(false);
@@ -187,8 +205,9 @@ pub fn register_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_sequential_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult<()> {
+    let _write = SHORTCUT_WRITES.lock().unwrap();
     validate_close_window_shortcut(&hotkey)?;
     let settings = app_handle.state::<SettingsState>();
     let main = settings.main_hotkey.lock().unwrap().clone();
@@ -199,11 +218,11 @@ pub fn set_sequential_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult
 
     let previous = settings.sequential_paste_hotkey.lock().unwrap().clone();
     let recording = IS_RECORDING.load(Ordering::SeqCst);
-    let result = (if recording { Ok(()) } else { apply_registered_hotkeys(&app_handle, &main, &hotkey) })
+    let result = (if recording { Ok(()) } else { apply_shortcuts_on_main(&app_handle, &main, &hotkey) })
         .and_then(|()| app_handle.state::<DbState>().settings_repo.set("app.sequential_hotkey", &hotkey).map_err(AppError::from));
     if let Err(error) = result {
         if !recording {
-            apply_registered_hotkeys(&app_handle, &main, &previous)?;
+            apply_shortcuts_on_main(&app_handle, &main, &previous)?;
         }
         return Err(error);
     }

@@ -440,6 +440,9 @@ impl PipelineStage for PersistenceStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let entry = ctx.entry.as_mut().unwrap();
         if ctx.persistent {
+            if crate::database::has_sensitive_tag(&entry.tags) && !cfg!(feature = "portable") {
+                crate::infrastructure::encryption::prepare_storage_key();
+            }
             let db = ctx.app_handle.state::<DbState>();
             let conn = db.conn.lock().unwrap();
             deduplicate_persistent(&db, &conn, entry, ctx.content_hash, ctx.formats_cleared);
@@ -457,7 +460,7 @@ impl PipelineStage for PersistenceStage {
             ctx.pending_attachments = PendingAttachments::default();
             drop(conn);
             let session = ctx.app_handle.state::<SessionHistory>();
-            session.0.lock().unwrap().retain(|item| {
+            session.0.write().unwrap().retain(|item| {
                 let duplicate = matches_capture(entry, item, ctx.formats_cleared);
                 if duplicate {
                     ctx.pending_removals.push(EntryIdentity::from_entry(item));
@@ -466,7 +469,7 @@ impl PipelineStage for PersistenceStage {
             });
         } else {
             let session = ctx.app_handle.state::<SessionHistory>();
-            let mut session = session.0.lock().unwrap();
+            let mut session = session.0.write().unwrap();
             if let Some(index) = session
                 .iter()
                 .rposition(|item| matches_capture(entry, item, ctx.formats_cleared))
@@ -631,7 +634,7 @@ fn complete_remote_images(job: RemoteImagesJob) {
         }
     } else if changed {
         let session = job.app.state::<SessionHistory>();
-        let mut session = session.0.lock().unwrap();
+        let mut session = session.0.write().unwrap();
         if let Some(entry) = session.iter_mut().find(|entry| {
             job.version.matches(entry) && entry.html_content.as_deref() == Some(&job.html)
         }) {
@@ -660,7 +663,7 @@ pub(crate) fn sweep_files(app: &tauri::AppHandle, reconcile: bool) -> bool {
     };
     let data_dir = app.state::<AppDataDir>().0.lock().unwrap().clone();
     let session = app.state::<SessionHistory>();
-    let session = session.0.lock().unwrap();
+    let session = session.0.read().unwrap();
     let db = app.state::<DbState>();
     let conn = db.conn.lock().unwrap();
     let root = session_storage_root(&data_dir);

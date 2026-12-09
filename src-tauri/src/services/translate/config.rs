@@ -279,7 +279,7 @@ fn request_key(
             drop(conn);
             Ok(stored
                 .map(|value| {
-                    SqliteSettingsRepository::decode_value(key_name, value)
+                    crate::infrastructure::encryption::read_with_key(|| SqliteSettingsRepository::decode_value(key_name, value.clone()))
                         .map_err(|_| "secret_storage_unavailable".to_string())
                 })
                 .transpose()?

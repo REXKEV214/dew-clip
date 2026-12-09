@@ -135,7 +135,8 @@ fn schema_21_favorites_survive_the_meta_table_and_list_without_titles() {
         assert!(favorite.tags.is_empty());
     }
     assert_eq!(listed[6].content, "enc1:looks-encrypted");
-    assert_eq!(listed[2].html_content.as_deref(), Some("<b>bold</b><img src=\"/x/attachments/a.png\">"));
+    assert!(listed[2].html_content.is_none());
+    assert_eq!(favorites_repo::get(&conn, 3).unwrap().unwrap().html_content.as_deref(), Some("<b>bold</b><img src=\"/x/attachments/a.png\">"));
     assert_eq!(rows(&conn), before, "listing writes nothing to favorites");
     conn.execute("UPDATE favorites SET is_encrypted = 1 WHERE id = 7", []).unwrap();
     run_migrations(&conn).unwrap();

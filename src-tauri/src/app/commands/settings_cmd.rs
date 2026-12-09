@@ -10,13 +10,13 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
-pub fn save_setting(
-    app_handle: AppHandle,
-    db_state: State<'_, DbState>,
-    settings_state: State<'_, crate::app_state::SettingsState>,
-    key: String,
-    value: String,
-) -> AppResult<()> {
+pub async fn save_setting(app_handle: AppHandle, key: String, value: String) -> AppResult<()> {
+    super::blocking(move || save_setting_on_worker(&app_handle, key, value)).await
+}
+
+fn save_setting_on_worker(app_handle: &AppHandle, key: String, value: String) -> AppResult<()> {
+    let db_state = app_handle.state::<DbState>();
+    let settings_state = app_handle.state::<SettingsState>();
     validate_setting_key(&key)?;
     if key == updater::ENABLED_KEY {
         return updater::set_enabled(&app_handle, value == "true");
@@ -30,16 +30,24 @@ pub fn save_setting(
     match key.as_str() {
         "app.cleanup_rules" => return set_cleanup_rules(settings_state, db_state, value),
         "app.app_cleanup_policies" => return set_app_cleanup_policies(settings_state, db_state, value),
-        appearance::SETTING_KEY => return appearance::set_appearance(app_handle, AppearancePreference::from_setting(&value)),
-        "app.hotkey" => return super::hotkey_cmd::register_hotkey(app_handle, value),
-        "app.sequential_hotkey" => return super::hotkey_cmd::set_sequential_hotkey(app_handle, value),
+        appearance::SETTING_KEY => return appearance::set_appearance(app_handle.clone(), AppearancePreference::from_setting(&value)),
+        "app.hotkey" => return super::hotkey_cmd::register_hotkey(app_handle.clone(), value),
+        "app.sequential_hotkey" => return super::hotkey_cmd::set_sequential_hotkey(app_handle.clone(), value),
         "app.window_position_mode" => {
             app_handle.state::<crate::app::window_positions::WindowPositions>().save_mode(&value)?;
             *settings_state.window_position_mode.lock().unwrap() =
                 crate::app::window_manager::normalize_position_mode(&value).to_string();
             return Ok(());
         }
-        PIN_MODE_KEY => return set_window_pin_mode(app_handle, WindowPinMode::from_setting(&value)),
+        PIN_MODE_KEY => return set_window_pin_mode(app_handle.clone(), WindowPinMode::from_setting(&value)),
+        "app.language" => {
+            static LANGUAGE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _write = LANGUAGE_WRITES.lock().unwrap();
+            db_state.settings_repo.set(&key, &value)?;
+            *settings_state.language.lock().unwrap() = value;
+            crate::app::tray::refresh_tray(&app_handle);
+            return Ok(());
+        }
         _ => apply_cached_setting(&app_handle, &settings_state, &key, &value),
     }
 
@@ -47,9 +55,6 @@ pub fn save_setting(
         .settings_repo
         .set(&key, &value)
         .map_err(AppError::from)?;
-    if key == "app.language" {
-        crate::app::tray::refresh_tray(&app_handle);
-    }
     Ok(())
 }
 
@@ -175,7 +180,7 @@ pub fn set_pinned_state(app_handle: &AppHandle, pinned: bool) {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_window_pin_mode(app_handle: AppHandle, mode: WindowPinMode) -> AppResult<()> {
     let settings = app_handle.state::<SettingsState>();
     {
@@ -198,12 +203,14 @@ pub fn get_settings(
 ) -> AppResult<std::collections::HashMap<String, String>> {
     #[cfg(debug_assertions)]
     let measured = crate::app::history_diagnostics::with_measured_db_lock(
-        &_app, &state.conn, "get_settings",
+        &_app, &state.repo.reader, "get_settings",
         crate::infrastructure::repository::settings_repo::SqliteSettingsRepository::all_from,
     );
     #[cfg(not(debug_assertions))]
     let measured = None;
-    let mut settings = measured.unwrap_or_else(|| state.settings_repo.get_all())?;
+    let mut settings = measured.unwrap_or_else(|| crate::infrastructure::encryption::read_with_key(|| {
+        SqliteSettingsRepository::all_from(&state.repo.reader.lock().unwrap())
+    }))?;
     settings.retain(|key, _| {
         !updater::is_internal_setting(key) && !crate::database::is_internal_autostart_setting(key)
     });
@@ -215,7 +222,7 @@ pub fn get_settings(
 
 
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_persistence(
     state: State<'_, crate::app_state::SettingsState>,
     db_state: State<'_, DbState>,
@@ -232,7 +239,7 @@ pub fn set_persistence(
 
 
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_silent_start(
     state: State<'_, crate::app_state::SettingsState>,
     db_state: State<'_, DbState>,
@@ -245,7 +252,7 @@ pub fn set_silent_start(
         .map_err(AppError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_delete_after_paste(
     state: State<'_, crate::app_state::SettingsState>,
     db_state: State<'_, DbState>,
@@ -261,7 +268,7 @@ pub fn set_delete_after_paste(
 
 
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_cleanup_rules(
     state: State<'_, crate::app_state::SettingsState>,
     db_state: State<'_, DbState>,
@@ -273,7 +280,7 @@ pub fn set_cleanup_rules(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_app_cleanup_policies(
     state: State<'_, crate::app_state::SettingsState>,
     db_state: State<'_, DbState>,
@@ -296,14 +303,13 @@ pub fn set_app_cleanup_policies(
 
 
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reset_settings(
     app: AppHandle,
     state: State<'_, DbState>,
     settings_state: State<'_, crate::app_state::SettingsState>,
 ) -> AppResult<()> {
-    // Both reset and window geometry run on the main thread. Drain older saves
-    // before the transaction, then reload what actually committed.
+    // Drain previously queued geometry writes before resetting the stored settings.
     let positions = app.state::<crate::app::window_positions::WindowPositions>();
     positions.flush()?;
     let reset = updater::reset_settings(&app);
@@ -321,10 +327,10 @@ pub fn reset_settings(
     let _ = set_tray_visible(app.clone(), app.state(), !fresh.hide_tray_icon);
     let _ = set_dock_visible(app.clone(), app.state(), !fresh.hide_dock_icon);
 
-    sync_registered_hotkeys(&app)
+    super::hotkey_cmd::run_shortcut_action(&app, sync_registered_hotkeys)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_tray_visible(
     app_handle: AppHandle,
     state: State<'_, crate::app_state::SettingsState>,
@@ -341,7 +347,7 @@ pub fn set_tray_visible(
         .map_err(AppError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_dock_visible(
     app_handle: AppHandle,
     state: State<'_, crate::app_state::SettingsState>,

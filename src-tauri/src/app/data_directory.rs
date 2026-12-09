@@ -248,6 +248,7 @@ fn copy_data_snapshot(source: &Path, target: &Path, stage: &Path) -> Result<(), 
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(|e| error("打开原数据库", e))?;
+    database.busy_timeout(crate::database::DB_BUSY_TIMEOUT).map_err(|e| error("打开原数据库", e))?;
     database
         .backup(rusqlite::DatabaseName::Main, &db_path, None)
         .map_err(|e| error("复制数据库快照", e))?;
@@ -323,6 +324,7 @@ fn copy_owned_path(source: &Path, destination: &Path) -> std::io::Result<()> {
 fn check_database(path: &Path) -> Result<(), String> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| error("读取原数据库", e))?;
+    conn.busy_timeout(crate::database::DB_BUSY_TIMEOUT).map_err(|e| error("读取原数据库", e))?;
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |r| r.get(0))
         .map_err(|e| error("检查数据库", e))?;

@@ -96,7 +96,15 @@ fn settings_read_and_late_startup_observe_the_completed_turn_off() {
         toggle.join().unwrap().unwrap();
         assert!(!read.join().unwrap().unwrap());
     });
-    access.with_items(&dir.0, DEV_BUNDLE_ID, |_, _, _| Ok(())).unwrap();
+    let version = || shared_db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = version();
+    access.with_items(&dir.0, DEV_BUNDLE_ID, |conn, home, identity| {
+        assert_eq!(conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, u64>(0))?, 5000);
+        let items = LoginItems::new(home, identity, &BundledAgent::NotApplicable);
+        assert!(!items.enabled(conn)?);
+        items.turn_off(conn)
+    }).unwrap();
+    assert_eq!(version(), before);
     assert!(!plist.exists());
     assert!(!has_setting(&shared_db, AUTOSTART_OFF_PENDING_KEY).unwrap());
 }

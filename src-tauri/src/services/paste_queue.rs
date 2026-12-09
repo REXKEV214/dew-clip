@@ -282,7 +282,7 @@ fn get_entry(app: &AppHandle, identity: EntryIdentity) -> AppResult<Option<Clipb
     let entry = if identity.id < 0 {
         app.state::<SessionHistory>()
             .0
-            .lock()
+            .read()
             .unwrap()
             .iter()
             .find(|entry| identity.matches(entry))

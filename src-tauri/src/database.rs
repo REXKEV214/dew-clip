@@ -242,8 +242,11 @@ fn hash_image_file(path: &std::path::Path) -> Option<i64> {
     (read == size).then(|| hasher.finish() as i64)
 }
 
+pub(crate) const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub fn init_db(path: &str) -> Result<Connection> {
     let mut conn = Connection::open(path)?;
+    conn.busy_timeout(DB_BUSY_TIMEOUT)?;
 
     // Performance and space pragmas
     conn.execute_batch(
@@ -251,7 +254,6 @@ pub fn init_db(path: &str) -> Result<Connection> {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA auto_vacuum = FULL;
-        PRAGMA busy_timeout = 5000;
         PRAGMA mmap_size = 268435456;
         PRAGMA temp_store = MEMORY;
         PRAGMA cache_size = -64000;

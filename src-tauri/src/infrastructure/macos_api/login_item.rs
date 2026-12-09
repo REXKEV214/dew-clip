@@ -192,6 +192,7 @@ impl LoginItemAccess {
             Some(conn) => conn,
             None => {
                 let mut conn = Connection::open_with_flags(&self.db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                conn.busy_timeout(crate::database::DB_BUSY_TIMEOUT)?;
                 if let Err(error) = reconcile_on_start(&mut conn, home, identifier, self.identity) {
                     crate::error!("[autostart] Could not reconcile login items: {error}");
                 }
@@ -475,7 +476,8 @@ fn clear_setting(conn: &Connection, key: &str) -> rusqlite::Result<()> {
 fn record_turning_off(conn: &mut Connection) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     tx.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'true')",
+        "INSERT INTO settings (key, value) VALUES (?1, 'true')
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
         [AUTOSTART_OFF_PENDING_KEY],
     )?;
     clear_setting(&tx, AUTOSTART_FIRST_RUN_KEY)?;
@@ -642,6 +644,14 @@ impl<'a> LoginItems<'a> {
     }
 
     fn turn_off(&self, conn: &mut Connection) -> AppResult<()> {
+        if !has_setting(conn, AUTOSTART_OFF_PENDING_KEY)?
+            && !has_setting(conn, AUTOSTART_FIRST_RUN_KEY)?
+            && matches!(PlainAgent::read(&self.path, self.identity.bundle_id()), PlainAgent::Missing)
+            && self.system.plain_status(&self.path) == ServiceStatus::NotRegistered
+            && self.system.bundled_status() == ServiceStatus::NotRegistered
+        {
+            return Ok(());
+        }
         record_turning_off(conn)?;
         self.finish_turning_off(conn)
     }

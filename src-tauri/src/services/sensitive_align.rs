@@ -12,7 +12,26 @@ pub fn spawn_sensitive_alignment(app_handle: AppHandle) {
     }
     std::thread::spawn(move || {
         let state = app_handle.state::<DbState>();
+        let needs_key = {
+            let conn = state.conn.lock().unwrap();
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE value GLOB 'enc1:*' OR value GLOB 'plain:*')
+                OR EXISTS(SELECT 1 FROM favorites WHERE is_encrypted=1)
+                OR EXISTS(SELECT 1 FROM entry_tags WHERE tag COLLATE NOCASE IN ('sensitive','密码','password'))
+                OR EXISTS(SELECT 1 FROM clipboard_history WHERE content GLOB 'enc1:*' OR preview GLOB 'enc1:*'
+                    OR html_content GLOB 'enc1:*' OR content GLOB 'plain:*' OR preview GLOB 'plain:*' OR html_content GLOB 'plain:*')",
+                [], |row| row.get::<_, bool>(0))
+        };
+        match needs_key {
+            Ok(true) => { crate::infrastructure::encryption::prepare_storage_key(); }
+            Ok(false) => {}
+            Err(error) => { crate::error!(">>> [ENCRYPTION] {error}"); return; }
+        }
         let conn = state.conn.lock().unwrap();
+        match crate::infrastructure::encryption::migrate_legacy_ciphertexts(&conn) {
+            Ok(n) if n > 0 => crate::info!(">>> [STARTUP] Migrated {n} legacy cipher fields"),
+            Ok(_) => {}
+            Err(error) => crate::error!(">>> [ENCRYPTION] Legacy migration: {error}"),
+        }
         if let Err(error) = favorites_repo::repair_sensitive_favorites(&conn) {
             crate::error!(">>> [ENCRYPTION] Favorite repair: {error}");
             return;

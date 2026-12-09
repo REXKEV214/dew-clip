@@ -104,7 +104,7 @@ fn store_result(
         file_matches() && db.repo.store_ocr_for_version(&conn, version, text)?
     } else {
         let session = app.state::<SessionHistory>();
-        let mut items = session.0.lock().unwrap();
+        let mut items = session.0.write().unwrap();
         if let Some(item) = items
             .iter_mut()
             .find(|item| version.matches(item) && file_matches())
@@ -182,7 +182,7 @@ pub async fn text_for_entry(
         let stored = state.repo.get_ocr_text_with_conn(&conn, id)?;
         (stored, entry.as_ref().map(EntryVersion::from_entry))
     } else {
-        let items = session.0.lock().unwrap();
+        let items = session.0.read().unwrap();
         let item = items.iter().find(|item| item.id == id);
         (
             item.and_then(|item| item.ocr_text.clone()),

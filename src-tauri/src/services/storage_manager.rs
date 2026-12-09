@@ -279,7 +279,7 @@ fn run_maintenance(app: &AppHandle, wait: bool) -> AppResult<(usize, bool)> {
                 };
                 let root = app.state::<AppDataDir>().0.lock().unwrap().clone();
                 let session = app.state::<SessionHistory>();
-                let session = session.0.lock().unwrap();
+                let session = session.0.read().unwrap();
                 let db = app.state::<DbState>();
                 let conn = db.conn.lock().unwrap();
                 // A settings reset or a looser limit can arrive between batches.

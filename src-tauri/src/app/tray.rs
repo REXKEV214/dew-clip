@@ -1,6 +1,4 @@
 use crate::app_state::{PasteQueue, SequentialSessionKind};
-use crate::database::DbState;
-use crate::infrastructure::repository::settings_repo::SettingsRepository;
 use crate::services::recording_pause::{self, RecordingPauseStatus};
 use crate::services::updater::UpdateState;
 use serde::Deserialize;
@@ -92,14 +90,11 @@ fn labels(english: bool) -> &'static Labels {
 }
 
 fn resolve_tray_english(app: &AppHandle) -> tauri::Result<bool> {
-    let saved = app
-        .state::<DbState>()
-        .settings_repo
-        .get("app.language")
-        .map_err(|error| tauri::Error::Anyhow(error.into()))?;
-    Ok(match saved.as_deref() {
-        Some("en") => true,
-        Some("zh") => false,
+    let settings = app.state::<crate::app_state::SettingsState>();
+    let saved = settings.language.lock().unwrap();
+    Ok(match saved.as_str() {
+        "en" => true,
+        "zh" => false,
         _ => {
             #[cfg(target_os = "macos")]
             return Ok(!objc2_foundation::NSLocale::preferredLanguages()

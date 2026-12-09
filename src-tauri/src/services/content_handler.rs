@@ -67,7 +67,7 @@ fn session_entry<T>(
 ) -> Result<T, AppError> {
     session
         .0
-        .lock()
+        .read()
         .unwrap()
         .iter()
         .find(|item| item.id == id)
@@ -620,7 +620,7 @@ fn touch_external_file_preview(
         Ok(Some(entry))
     } else {
         let session = watch.app.state::<crate::app_state::SessionHistory>();
-        let mut history = session.0.lock().unwrap();
+        let mut history = session.0.write().unwrap();
         if let Some(entry) = history
             .iter_mut()
             .find(|entry| watch.version.matches(entry))
@@ -753,7 +753,7 @@ fn update_database_with_changes(
         Ok(entry)
     } else {
         let session = watch.app.state::<crate::app_state::SessionHistory>();
-        let mut history = session.0.lock().unwrap();
+        let mut history = session.0.write().unwrap();
         let Some(entry) = history
             .iter_mut()
             .find(|entry| watch.version.matches(entry))
@@ -900,7 +900,7 @@ mod tests {
             Some("<b>full body</b>")
         );
         entry.id = -1;
-        let session = SessionHistory(Mutex::new([entry].into()));
+        let session = SessionHistory(std::sync::RwLock::new([entry].into()));
         assert_eq!(session_entry(&session, -1, |item| item.content.clone()).unwrap(), "full body");
         assert!(matches!(session_entry(&session, -2, |_| ()), Err(AppError::Validation(_))));
     }

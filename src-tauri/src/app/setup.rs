@@ -133,7 +133,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // 5. App State Management
     crate::app::commands::thumbnail_cmd::init_thumbnail_cache(app.handle());
     crate::app::data_directory::prepare_session(&app_dir)?;
-    setup_state(app, conn_arc.clone(), &settings, app_dir.clone());
+    setup_state(app, conn_arc.clone(), &settings, app_dir.clone())?;
     crate::infrastructure::repository::history_search_index::start(conn_arc.clone());
     #[cfg(target_os = "macos")]
     app.manage(LoginItemAccess::new(
@@ -243,14 +243,6 @@ fn open_history_database(
         conn
     };
 
-    #[cfg(not(feature = "portable"))]
-    {
-        match crate::infrastructure::encryption::migrate_legacy_ciphertexts(&conn) {
-            Ok(n) if n > 0 => info!(">>> [STARTUP] Migrated {} legacy cipher fields", n),
-            Ok(_) => {}
-            Err(e) => eprintln!(">>> [STARTUP] Legacy encryption migration warning: {}", e),
-        }
-    }
     Ok(conn)
 }
 
@@ -381,6 +373,7 @@ pub(crate) fn portable_data_dir() -> Option<std::path::PathBuf> {
 
 
 pub struct StartupSettings {
+    pub language: String,
     pub persistent: bool,
     pub history_retention_days: u64,
     pub storage_limit_mb: u64,
@@ -429,6 +422,7 @@ pub(crate) fn load_settings(repo: &SqliteSettingsRepository) -> rusqlite::Result
             .filter(|v| v.is_finite() && *v > 0.0)
     };
     Ok(StartupSettings {
+        language: get("app.language", ""),
         persistent: get("app.persistent", "true") != "false",
         history_retention_days: get("app.history_retention_days", "0").parse().unwrap_or(0),
         storage_limit_mb: get("app.storage_limit_mb", "0").parse().unwrap_or(0),
@@ -478,8 +472,8 @@ fn setup_state(
     conn_arc: std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
     s: &StartupSettings,
     app_dir: std::path::PathBuf,
-) {
-    let repo = SqliteClipboardRepository::new(conn_arc.clone());
+) -> rusqlite::Result<()> {
+    let repo = SqliteClipboardRepository::with_reader(conn_arc.clone(), &app_dir.join("clipboard.db"))?;
     let settings_repo = SqliteSettingsRepository::new(conn_arc.clone());
     let tag_repo = SqliteTagRepository::new(conn_arc.clone());
     app.manage(crate::app::window_positions::WindowPositions::new(
@@ -494,11 +488,12 @@ fn setup_state(
 
     app.manage(settings_state_from(s));
 
-    app.manage(SessionHistory(std::sync::Mutex::new(
+    app.manage(SessionHistory(std::sync::RwLock::new(
         std::collections::VecDeque::new(),
     )));
     app.manage(AppDataDir(std::sync::Mutex::new(app_dir)));
     app.manage(PasteQueue::default());
+    Ok(())
 }
 
 pub(crate) fn settings_state_from(s: &StartupSettings) -> SettingsState {
@@ -506,6 +501,7 @@ pub(crate) fn settings_state_from(s: &StartupSettings) -> SettingsState {
     cleanup.set_global(&s.cleanup_rules);
     cleanup.set_apps(&s.app_cleanup_policies);
     SettingsState {
+        language: std::sync::Mutex::new(s.language.clone()),
         persistent: AtomicBool::new(s.persistent),
         history_retention_days: AtomicU64::new(s.history_retention_days),
         storage_limit_mb: AtomicU64::new(s.storage_limit_mb),

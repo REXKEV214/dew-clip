@@ -120,7 +120,13 @@ fn stale_rows_are_ignored_and_deleted_and_deletes_cascade() {
         [favorite.id],
     )
     .unwrap();
+    conn.execute_batch("PRAGMA query_only=ON").unwrap();
     let listed = repo::list(&conn).unwrap();
+    assert!(listed[0].html_content.is_none());
+    assert!(repo::get(&conn, favorite.id).unwrap().unwrap().html_content.is_some());
+    conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+    assert_eq!(meta_rows(&conn), 1);
+    crate::infrastructure::repository::migrations::run_migrations(&conn).unwrap();
     assert_eq!((listed[0].title.as_str(), listed[0].tags.len()), ("", 0));
     assert_eq!(meta_rows(&conn), 0);
 

@@ -521,7 +521,9 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
              title TEXT NOT NULL DEFAULT '',
              tags TEXT NOT NULL DEFAULT '[]',
              updated_at INTEGER NOT NULL
-         );",
+         );
+         DELETE FROM favorite_meta WHERE NOT EXISTS (SELECT 1 FROM favorites f
+             WHERE f.id=favorite_id AND f.created_at=favorite_created_at);",
     )?;
     super::history_search_index::ensure_schema(conn)
 }

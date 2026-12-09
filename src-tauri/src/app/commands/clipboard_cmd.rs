@@ -35,7 +35,7 @@ pub async fn toggle_clipboard_pin(
     let data_dir = app_data_dir.0.lock().unwrap().clone();
     let (mut entry, persisted) = {
         let _attachments = database::ATTACHMENT_WRITERS.read().unwrap();
-        let mut session_items = session.0.lock().unwrap();
+        let mut session_items = session.0.write().unwrap();
         let conn = state.conn.lock().unwrap();
         if id > 0 {
             if !state.repo.set_pin_if_current_with_conn(&conn, identity, is_pinned)? {
@@ -223,7 +223,7 @@ pub async fn update_item_content(
     }
 
     {
-        let mut session_items = session.inner().0.lock().unwrap();
+        let mut session_items = session.inner().0.write().unwrap();
         if let Some(item) = session_items.iter_mut().find(|item| identity.matches(item)) {
             item.content = new_content.clone();
             item.preview = preview.clone();
