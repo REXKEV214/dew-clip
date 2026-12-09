@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { ImageOff } from "lucide-react";
-import type { ClipboardEntry, Translate } from "../../shared/types";
+import type { Translate } from "../../shared/types";
+import type { PreviewEntry } from "./useSpacePreview";
+import { fileName } from "../clipboard/searchHighlight";
 import { originalImageSrc } from "../../shared/hooks/useImageThumbnail";
 import { toLocalFilePath } from "../../shared/lib/localImageSrc";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
@@ -10,7 +12,7 @@ import { previewContentRequest } from "./previewContentRequest";
 
 interface PreviewPanelProps {
   t: Translate;
-  entry: ClipboardEntry;
+  entry: PreviewEntry;
 }
 
 const ImagePreview = ({ t, entry }: PreviewPanelProps) => {
@@ -32,6 +34,19 @@ const ImagePreview = ({ t, entry }: PreviewPanelProps) => {
       onError={() => setFailed(true)}
     />
   );
+};
+
+const ImageText = ({ t, entry }: PreviewPanelProps) => {
+  const [text, setText] = useState("");
+  const { id, createdAt } = entryKey(entry);
+  useEffect(() => {
+    let active = true;
+    invoke<string | null>("get_image_preview_text", { id, createdAt }).then(value => {
+      if (active && value) setText(value);
+    }).catch(console.error);
+    return () => { active = false; };
+  }, [id, createdAt]);
+  return text && <section aria-label={t("preview_image_text")}><h3>{t("preview_image_text")}</h3><div className="preview-text">{text}</div></section>;
 };
 
 const VideoPreview = ({ t, entry }: PreviewPanelProps) => {
@@ -96,7 +111,15 @@ const PreviewPanel = ({ t, entry }: PreviewPanelProps) => (
     <div className="panel-scroll">
       {entry.content_type === "image" && <ImagePreview t={t} entry={entry} />}
       {entry.content_type === "video" && <VideoPreview t={t} entry={entry} />}
-      {entry.content_type !== "image" && entry.content_type !== "video" && <TextPreview t={t} entry={entry} />}
+      {entry.content_type === "image" && !entry.favorite && <ImageText t={t} entry={entry} />}
+      {entry.content_type === "file" && <ul className="preview-files">
+        {entry.content.split("\n").filter(Boolean).map((path, index) =>
+          <li key={index}><strong>{fileName(path)}</strong><div>{path}</div></li>
+        )}
+      </ul>}
+      {!["file", "image", "video"].includes(entry.content_type) && (entry.favorite
+        ? <div className={`preview-text${entry.content_type === "code" ? " is-code" : ""}`}>{entry.content}</div>
+        : <TextPreview t={t} entry={entry} />)}
     </div>
   </div>
 );

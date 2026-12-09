@@ -1,5 +1,8 @@
 import { useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
+import { withNativeDialog } from "../../shared/lib/focus";
+import { fileName } from "../clipboard/searchHighlight";
 import { entryKey, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import type { ClipboardEntry, Translate } from "../../shared/types";
@@ -75,6 +78,36 @@ export const useCardContextMenu = ({
         menu = [favorite("add_favorite_video"), batch];
       } else {
         menu = [favorite("add_favorite_file"), batch];
+      }
+      const paths = ["file", "video", "image"].includes(item.content_type)
+        ? item.content.split("\n").filter(Boolean) : [];
+      const fileMedia = paths.length > 0 && paths.every(path => path.startsWith("/"));
+      if (fileMedia) {
+        menu.push({
+          text: t("reveal_files"),
+          action: () => void invoke("reveal_local_files", { paths }).catch(error =>
+            pushToast(t(String(error).includes("file_missing") ? "file_missing" : "reveal_failed"), 3000)),
+        }, {
+          text: t("copy_paths"),
+          action: () => void invoke("copy_to_clipboard", {
+            id: 0, content: paths.join("\n"), contentType: "text", paste: false, deleteAfterUse: false,
+          }).then(() => pushToast(t("copied_to_clipboard"))).catch(error => pushToast(t("copy_only_failed") + String(error), 3000)),
+        });
+      }
+      if (item.content_type === "image") {
+        menu.push({
+          text: t("save_image_as"),
+          modalAction: handoff => {
+            void withNativeDialog(async () => {
+              const extension = /^data:image\/(\w+)/i.exec(item.content)?.[1] ?? "png";
+              const defaultPath = fileMedia ? fileName(item.content) : `DewClip.${extension}`;
+              const target = await save({ title: t("save_image_as"), defaultPath });
+              if (target) await invoke("save_history_image", { ...entryKey(item), target });
+            }).finally(() => handoff?.release()).catch(error =>
+              pushToast(t(String(error).includes("file_missing") ? "file_missing" : "image_export_failed"), 3000));
+            return true;
+          },
+        });
       }
       if (sequentialActive) {
         menu.push({

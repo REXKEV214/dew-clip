@@ -350,23 +350,24 @@ pub async fn delete_clipboard_entry(
     app_data: State<'_, AppDataDir>,
     id: i64,
     created_at: i64,
+    is_pinned: Option<bool>,
 ) -> AppResult<()> {
     let _guard = PASTE_LOCK.lock().await;
     let identity = EntryIdentity { id, created_at };
-    if id > 0 {
-        let data_dir = app_data.0.lock().unwrap().clone();
-        if !state.repo.delete_if_current(identity, Some(&data_dir))? {
+    let data_dir = app_data.0.lock().unwrap().clone();
+    if let Some(is_pinned) = is_pinned {
+        let item = ConfirmedEntry { id, created_at, is_pinned };
+        delete_selection(&state.repo, &mut session.0.lock().unwrap(), &[item], &data_dir)?;
+    } else {
+        if id > 0 && !state.repo.delete_if_current(identity, Some(&data_dir))? {
             return Err(AppError::Validation(SELECTION_CHANGED.into()));
         }
-    }
-    let removed_session = {
         let mut items = session.0.lock().unwrap();
         let before = items.len();
         items.retain(|item| !identity.matches(item));
-        items.len() != before
-    };
-    if id <= 0 && !removed_session {
-        return Err(AppError::Validation(SELECTION_CHANGED.into()));
+        if id <= 0 && items.len() == before {
+            return Err(AppError::Validation(SELECTION_CHANGED.into()));
+        }
     }
     paste_queue::remove_deleted_items(&app_handle, |queued| queued == identity).await;
     crate::services::clipboard::sweep_session_files(&app_handle);

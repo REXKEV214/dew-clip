@@ -34,6 +34,7 @@ fn main() -> AppResult<()> {
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -188,6 +189,10 @@ fn main() -> AppResult<()> {
             app::commands::get_image_thumbnail,
             app::commands::get_video_thumbnail,
             app::commands::list_favorites,
+            app::commands::rename_favorite_tag,
+            app::commands::get_image_preview_text,
+            app::commands::save_history_image,
+            app::commands::reveal_local_files,
             app::commands::prepare_favorite_from_entry,
             app::commands::add_favorite_from_entry,
             app::commands::add_favorite_text,

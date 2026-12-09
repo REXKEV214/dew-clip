@@ -29,6 +29,8 @@ arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
 tokio = { version = "1", features = ["time", "sync"] }
 tauri-plugin-dialog = "2.7"
+tauri-plugin-fs = "2"
+tempfile = "3"
 tauri-plugin-global-shortcut = "2.3.1"
 window-vibrancy = "0.8"
 

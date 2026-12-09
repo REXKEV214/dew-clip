@@ -18,6 +18,7 @@ interface KeyboardOptions {
   copy: (entry: ClipboardEntry) => void;
   remove: (entry: ClipboardEntry) => void;
   focusSearch: () => void;
+  openSettings?: () => void;
   searchPending: () => boolean;
   flushSearch: () => void;
   isSearchComposing: (inSearch: boolean) => boolean;
@@ -61,10 +62,17 @@ export const useKeyboard = (options: KeyboardOptions) => {
       if ((event.key === "Enter" || event.key === " ") && event.target instanceof Element &&
           event.target.closest(".window-close")) return;
       const inSearch = event.target instanceof HTMLElement && event.target.classList.contains("searchbox-input");
-      if (event.keyCode === 229 || current.isSearchComposing(inSearch) || current.isComposing()) return;
+      if (event.isComposing || event.keyCode === 229 || current.isSearchComposing(inSearch) || current.isComposing()) return;
       if (event.key === "Tab" && !inSearch && event.target instanceof Element &&
           event.target !== document.body && event.target !== document.documentElement &&
           !event.target.closest(".list-area")) return;
+      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "," &&
+          current.openSettings && !hasOpenDialog() && !isRecordingHotkey()) {
+        event.preventDefault();
+        current.openSettings();
+        return;
+      }
+      const inFavorite = event.target instanceof Element && Boolean(event.target.closest(".favorites-panel"));
       const action = resolveKey(event, {
         dialogOpen: hasOpenDialog(),
         recordingHotkey: isRecordingHotkey(),
@@ -73,7 +81,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
         inField: isField(event.target),
         panel: current.panel,
         blocked: current.blocked,
-        listKeys: current.enabled,
+        listKeys: current.enabled && !inFavorite,
         itemCount: current.items.length,
         selectedIndex: current.selectedIndex,
         batchCount: current.batchCount,

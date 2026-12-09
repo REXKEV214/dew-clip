@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useRef, type ComponentProps } from "react";
+import { act, useRef, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
@@ -50,12 +50,14 @@ const Harness = ({
     search.clear();
     clearSelection();
   };
+  const [previewOpen, setPreviewOpen] = useState(false);
   const cancelPreview = useSpacePreview({
+    open: previewOpen,
     enabled: true,
     items: rows,
     selectedIndex,
-    onOpen: () => used.push("preview opened"),
-    onClose: () => used.push("panel restored"),
+    onOpen: () => { setPreviewOpen(true); used.push("preview opened"); },
+    onClose: () => { setPreviewOpen(false); used.push("panel restored"); },
   });
   const windowClose = useWindowClose({
     t, openConfirm, closeConfirm,
@@ -78,6 +80,7 @@ const Harness = ({
     copy: (entry) => used.push(`copy ${entry.id}`),
     remove: noAction,
     focusSearch: () => field.current?.focus(),
+    openSettings: () => used.push("settings opened"),
     searchPending: () => search.getDraft().trim() !== search.search || !settled,
     flushSearch: () => search.flush(search.getDraft()),
     isSearchComposing: search.isComposing,
@@ -187,6 +190,16 @@ afterEach(() => {
 });
 
 describe("the WebView keyboard listeners", () => {
+  test("Command+comma opens Settings and leaves composition and open dialogs alone", () => {
+    mount();
+    key(",", { metaKey: true, isComposing: true });
+    expect(used).toEqual([]);
+    expect(key(",", { metaKey: true }).defaultPrevented).toBe(true);
+    mount({ dialogOpen: true });
+    key(",", { metaKey: true });
+    expect(used).toEqual(["settings opened"]);
+  });
+
   test("Command+F focuses and selects the search term while WebView accelerators stay blocked", () => {
     mount();
     edit("existing");
@@ -311,6 +324,22 @@ describe("the WebView keyboard listeners", () => {
     expect(key("w", { metaKey: true }).defaultPrevented).toBe(true);
     expect(document.querySelector('[aria-modal="true"]')).toBeNull();
     expect(used).toEqual([]);
+  });
+
+  test("tapping Space keeps the preview open until tapped again, holding it closes on release", () => {
+    mount();
+    key("ArrowDown");
+    const down = () => key(" ", { code: "Space" });
+    const up = () => key(" ", { code: "Space" }, window, "keyup");
+    down(); advance(100); up();
+    expect(used).toEqual(["preview opened"]);
+    advance(400);
+    down(); up();
+    expect(used).toEqual(["preview opened", "panel restored"]);
+    down(); advance(300);
+    expect(used[2]).toBe("preview opened");
+    up();
+    expect(used[3]).toBe("panel restored");
   });
 
   test("closing while Space is held disarms preview before blur can restore another panel", () => {

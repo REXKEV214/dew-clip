@@ -48,7 +48,7 @@ import {
   type EntryState,
 } from "./features/batch/batchSelection";
 import PreviewPanel from "./features/preview/PreviewPanel";
-import { panelAfterPreview, useSpacePreview } from "./features/preview/useSpacePreview";
+import { panelAfterPreview, useSpacePreview, type PreviewEntry } from "./features/preview/useSpacePreview";
 import SettingsPage from "./features/settings/components/SettingsPage";
 import { useIgnoredApps } from "./features/settings/useIgnoredApps";
 import PermissionOnboarding from "./shared/components/PermissionOnboarding";
@@ -59,6 +59,8 @@ import type { TypeFilter } from "./shared/lib/clipboardTypes";
 import { isTauriRuntime } from "./shared/lib/tauriRuntime";
 import { getHotkeyDisplayTokens } from "./shared/lib/hotkeyDisplay";
 import { formatError } from "./shared/lib/errorMessage";
+import { trayTranslations } from "./locales";
+import { useItemRemoval } from "./features/app/useItemRemoval";
 import { mirrorAppearance } from "./shared/lib/appearance";
 import type { ClipboardEntry, SidePanelKind } from "./shared/types";
 
@@ -98,7 +100,7 @@ const App = () => {
   const [editing, setEditing] = useState<ClipboardEntry | null>(null);
   const [batchItems, setBatchItems] = useState<ClipboardEntry[]>([]);
   const [batchDeleting, setBatchDeleting] = useState(false);
-  const [previewEntry, setPreviewEntry] = useState<ClipboardEntry | null>(null);
+  const [previewEntry, setPreviewEntry] = useState<PreviewEntry | null>(null);
   const [hasNativeGlass, setHasNativeGlass] = useState(true);
   const [translationConfig, setTranslationConfig] = useState<TranslationConfig | null>(null);
   const canTranslate = translationConfig?.available ?? false;
@@ -234,14 +236,13 @@ const App = () => {
     [pushToast, t]
   );
 
-  const deleteEntry = useCallback(
-    (item: ClipboardEntry) => {
-      void deleteOne(item).catch((error) => {
-        pushToast(t("delete_failed") + String(error), 3000);
-      });
-    },
-    [deleteOne, pushToast, t]
-  );
+  const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
+
+  const deleteEntry = useCallback((item: ClipboardEntry) => {
+    const remove = () => void deleteOne(item).catch(error =>
+      pushToast(String(error).includes("selection_changed") ? t("batch_selection_changed") : t("delete_failed") + String(error), 3000));
+    requestRemoval(item.is_pinned ? "pinned" : "history", remove);
+  }, [requestRemoval, deleteOne, pushToast, t]);
 
   const closeSidePanel = useCallback(() => {
     setEditing(null);
@@ -324,7 +325,7 @@ const App = () => {
   const panelUnderPreview = useRef<SidePanelKind | null | undefined>(undefined);
 
   const showPreview = useCallback(
-    (entry: ClipboardEntry) => {
+    (entry: PreviewEntry) => {
       panelUnderPreview.current = panel.kind;
       setPreviewEntry(entry);
       void openPanel("preview");
@@ -337,9 +338,10 @@ const App = () => {
     if (previous === undefined) return;
     panelUnderPreview.current = undefined;
     setPreviewEntry(null);
+    if (panel.kind !== "preview") return;
     const restore = panelAfterPreview(previous, sequentialActiveRef.current);
     void (restore ? openPanel(restore) : closePanel());
-  }, [closePanel, openPanel]);
+  }, [closePanel, openPanel, panel.kind]);
 
   const toggleFavorites = useCallback(() => {
     if (panel.kind === "favorites") {
@@ -352,6 +354,16 @@ const App = () => {
   }, [closeSidePanel, openPanel, panel.kind]);
 
   const leaveSettings = useCallback(() => setShowSettings(false), []);
+  const openSettings = useCallback(() => {
+    if (hasOpenDialog() || settingFixedPosition) return;
+    closeSidePanel();
+    setShowSettings(true);
+  }, [closeSidePanel, settingFixedPosition]);
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const listener = listen("open-settings", openSettings);
+    return () => void listener.then(off => off());
+  }, [openSettings]);
 
   // 常用's editor: Esc closes it before the panel, so unsaved text isn't lost.
   const [favoriteEditing, setFavoriteEditing] = useState(false);
@@ -364,6 +376,8 @@ const App = () => {
     enabled: !showSettings && !settingFixedPosition && !typingInPanel && !batchMode,
     items,
     selectedIndex,
+    favoriteAtFocus: () => favoritesRef.current?.previewAtFocus(),
+    open: panel.kind === "preview",
     onOpen: showPreview,
     onClose: hidePreview,
   });
@@ -387,6 +401,11 @@ const App = () => {
 
   const dismiss = useCallback((inSearch: boolean) => {
     if (settingFixedPosition) return true;
+    if (panel.kind === "preview") {
+      cancelPreview.current();
+      hidePreview();
+      return true;
+    }
     if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !hasSearchText())) {
       if (!favoritesRef.current?.dismiss()) closeSidePanel();
       return true;
@@ -409,7 +428,7 @@ const App = () => {
     }
     return false;
   }, [
-    clearSearch, clearSelection, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
+    cancelPreview, hidePreview, clearSearch, clearSelection, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
     selectedIndex, settingFixedPosition, showSettings,
   ]);
 
@@ -420,6 +439,7 @@ const App = () => {
   useKeyboard({
     items,
     enabled: listKeys,
+    openSettings,
     selectedIndex,
     setSelectedIndex,
     typeFilter,
@@ -638,10 +658,10 @@ const App = () => {
           onSelectPinMode={(mode) => selectPinMode(mode, true)}
           onCloseWindow={windowClose.requestCloseWindow}
           onClearHistory={clearHistory}
-          onOpenSettings={() => {
-            closeSidePanel();
-            setShowSettings(true);
-          }}
+          onOpenSettings={openSettings}
+          pauseLabels={recordingPause?.paused ? undefined : trayTranslations[settings.language]}
+          onPause={(minutes) => void invoke("pause_recording", { durationMinutes: minutes })
+            .catch(() => pushToast(t("pause_failed"), 3000))}
         />
 
         {recordingPause?.paused && (
@@ -711,8 +731,8 @@ const App = () => {
 
       {panel.kind && (
         <aside className="side-panel">
-          {panel.kind === "favorites" && (
-            <FavoritesPanel
+          {(panel.kind === "favorites" || (panel.kind === "preview" && panelUnderPreview.current === "favorites")) && (
+            <FavoritesPanel hidden={panel.kind !== "favorites"} requestRemoval={requestRemoval}
               ref={favoritesRef}
               t={t}
               pushToast={pushToast}

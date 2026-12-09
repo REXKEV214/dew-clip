@@ -1,4 +1,6 @@
 pub mod clipboard_cmd;
+pub mod entry_files;
+pub use entry_files::*;
 pub mod favorites_cmd;
 pub mod history_cmd;
 pub mod hotkey_cmd;

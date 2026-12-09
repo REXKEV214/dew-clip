@@ -822,12 +822,15 @@ pub fn update_favorite_meta(
 }
 
 #[tauri::command]
-pub fn delete_favorite(app_handle: AppHandle, state: State<'_, DbState>, id: i64) -> AppResult<()> {
+pub fn delete_favorite(app_handle: AppHandle, state: State<'_, DbState>, id: i64, created_at: Option<i64>) -> AppResult<()> {
     let dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
     let favorite = {
         let conn = state.conn.lock().unwrap();
         let tx = conn.unchecked_transaction()?;
         let favorite = repo::get(&tx, id)?;
+        if created_at.is_some_and(|time| favorite.as_ref().map(|item| item.created_at) != Some(time)) {
+            return Err(favorite_changed());
+        }
         if let Some(favorite) = &favorite {
             state.repo.queue_favorite_attachment_deletions(&tx, &dir, favorite.html_content.as_deref())?;
         }
@@ -838,6 +841,24 @@ pub fn delete_favorite(app_handle: AppHandle, state: State<'_, DbState>, id: i64
     if let Some(favorite) = favorite {
         remove_files(&dir.join(FAVORITES_DIR), &favorite);
     }
+    notify(&app_handle);
+    Ok(())
+}
+
+fn rename_tag(conn: &mut Connection, old: &str, new: &str) -> AppResult<()> {
+    let new = new.trim();
+    if new.is_empty() || new.chars().count() > repo::MAX_TAG_CHARS {
+        return Err(AppError::Validation("favorite_invalid_tag".into()));
+    }
+    let tx = conn.transaction()?;
+    repo::rename_tag(&tx, old, new, now_ms())?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn rename_favorite_tag(app_handle: AppHandle, state: State<'_, DbState>, old: String, new: String) -> AppResult<()> {
+    rename_tag(&mut state.conn.lock().unwrap(), &old, &new)?;
     notify(&app_handle);
     Ok(())
 }
@@ -854,12 +875,16 @@ pub async fn paste_favorite(
     app_handle: AppHandle,
     state: State<'_, DbState>,
     id: i64,
+    created_at: Option<i64>,
+    plain: Option<bool>,
+    copy_only: Option<bool>,
 ) -> AppResult<()> {
     let favorite = {
         let conn = state.conn.lock().unwrap();
         repo::get(&conn, id).map_err(AppError::from)?
     }
-    .ok_or_else(|| AppError::Validation("Item not found".to_string()))?;
+    .filter(|item| created_at.is_none_or(|time| item.created_at == time))
+    .ok_or_else(favorite_changed)?;
 
     let content = if is_media(&favorite.content_type) {
         absolute_paths(&favorites_dir(&app_handle), &favorite).join("\n")
@@ -871,7 +896,8 @@ pub async fn paste_favorite(
         &state,
         &content,
         &favorite.content_type,
-        favorite.html_content.as_deref(),
+        if plain == Some(true) { None } else { favorite.html_content.as_deref() },
+        copy_only == Some(true),
     )
     .await
 }

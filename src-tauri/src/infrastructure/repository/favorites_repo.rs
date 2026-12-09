@@ -185,6 +185,33 @@ fn find_text_with_decoder(
     Ok(None)
 }
 
+pub(crate) fn rename_tag(tx: &rusqlite::Transaction<'_>, old: &str, new: &str, now: i64) -> Result<()> {
+    let mut select = tx.prepare(&format!(
+        "SELECT f.id, m.tags, f.is_encrypted FROM {FROM} WHERE m.favorite_id IS NOT NULL"
+    ))?;
+    let mut rows = select.query([])?;
+    let mut changes = Vec::new();
+    while let Some(row) = rows.next()? {
+        let protected: bool = row.get(2)?;
+        let mut json: String = row.get(1)?;
+        if protected {
+            json = encryption::decrypt_stored_value(&json).map_err(crypto_error)?;
+        }
+        let mut tags: Vec<String> = serde_json::from_str(&json).map_err(|e| crypto_error(e.to_string()))?;
+        if !tags.iter().any(|tag| tag == old) { continue; }
+        for tag in &mut tags {
+            if tag == old || tag.to_lowercase() == new.to_lowercase() { *tag = new.to_owned(); }
+        }
+        let json = serde_json::to_string(&normalize_tags(&tags)).map_err(|e| crypto_error(e.to_string()))?;
+        changes.push((row.get::<_, i64>(0)?, storage_value(&json, protected)?));
+    }
+    for (id, tags) in changes {
+        tx.execute("UPDATE favorite_meta SET tags = ?1, updated_at = ?2 WHERE favorite_id = ?3",
+            params![tags, now, id])?;
+    }
+    Ok(())
+}
+
 pub(crate) fn tags_in_use(
     conn: &Connection,
     decryption: &encryption::ReadOnlyDecryption,
