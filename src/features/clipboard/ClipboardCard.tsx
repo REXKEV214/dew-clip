@@ -101,7 +101,7 @@ const ImagePreview = ({ item, t }: { item: ClipboardEntry; t: Translate }) => {
   const missing = item.is_external && item.file_preview_exists === false;
   // Captured attachments are named by their bytes. In-place edits to external
   // files still need the preview refresh timestamp.
-  const isCapturedAttachment = /\/attachments\/img_[0-9a-f]{1,16}\.(png|jpg|gif|webp|bmp)$/.test(item.content);
+  const isCapturedAttachment = /\/attachments\/img_(?:[0-9a-f]{1,16}\.(?:png|jpg|gif|webp|bmp|heic)|[0-9a-f]{16}\/[^/]+)$/.test(item.content);
   const sizeKey = JSON.stringify([
     item.id, item.created_at, item.content.startsWith("data:") ? null : item.content,
     isCapturedAttachment ? null : item.timestamp,

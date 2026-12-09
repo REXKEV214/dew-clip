@@ -65,7 +65,7 @@ export const localizeErrorTags = (text: string, t?: Translate): string => {
     return translated && translated !== key ? `${translated}: ` : "";
   };
   return text
-    .replace(/(\[(?:internal|validation)\]\s*)((?:hotkey|data_directory)_[a-z_]+)\b/g,
+    .replace(/(\[(?:internal|validation)\]\s*)((?:hotkey|data_directory)_[a-z_]+|attachment_copy_failed|clipboard_write_failed)\b/g,
       (_match, tag: string, code: string) => tag + (t?.(code) || code))
     .replace(TAG_RE, (_m, kind: string) => label(kind))
     .replace(LEGACY_RE, (_m, prefix: string) => label(LEGACY_PREFIXES[prefix]));

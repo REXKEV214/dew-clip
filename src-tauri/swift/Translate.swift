@@ -15,7 +15,7 @@ import Translation
 public typealias TranslateCallback = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
 
 /// Result codes, matched in translate.rs.
-private enum Code: Int32 {
+enum Code: Int32 {
     case ok = 0
     case unsupportedOS = 1
     case unsupportedPair = 2
@@ -23,9 +23,10 @@ private enum Code: Int32 {
 }
 
 /// The Rust side's callback and its context, passed back exactly once.
-private final class Reply: @unchecked Sendable {
+final class Reply: @unchecked Sendable {
     private let context: UnsafeMutableRawPointer?
     private let callback: TranslateCallback
+    private var timeoutGeneration = 0
     private var sent = false
     private let lock = NSLock()
 
@@ -42,18 +43,23 @@ private final class Reply: @unchecked Sendable {
         return !sent
     }
 
-    func send(_ code: Code, _ text: String) {
+    @discardableResult
+    func send(_ code: Code, _ text: String, timeout: Int? = nil) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !sent else { return }
+        guard !sent, timeout == nil || timeout == timeoutGeneration else { return false }
         sent = true
         text.withCString { callback(context, code.rawValue, $0) }
+        return true
     }
 
-    func armTimeout() {
-        DispatchQueue.global().asyncAfter(deadline: .now() + 60) { [weak self] in
-            guard let self else { return }
-            self.send(.failed, "timeout")
+    func armTimeout(seconds: Int = 60) {
+        lock.lock()
+        timeoutGeneration += 1
+        let generation = timeoutGeneration
+        lock.unlock()
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
+            guard let self, self.send(.failed, "timeout", timeout: generation) else { return }
             if #available(macOS 26.0, *) {
                 Task { @MainActor in DownloadHost.remove(for: self) }
             }
@@ -112,6 +118,9 @@ private struct DownloadHostView: View {
             .translationTask(configuration) { session in
                 guard job.reply.pending else { return }
                 do {
+                    try await session.prepareTranslation()
+                    guard job.reply.pending else { return }
+                    job.reply.armTimeout()
                     job.reply.send(.ok, try await translateLines(job.text, with: session))
                 } catch {
                     job.reply.send(.failed, describe(error))
@@ -204,6 +213,7 @@ public func dewclip_translate(
         guard reply.pending else { return }
         switch status {
         case .installed:
+            reply.armTimeout()
             Task.detached {
                 do {
                     let session = TranslationSession(installedSource: from, target: to)
@@ -217,6 +227,7 @@ public func dewclip_translate(
                 reply.send(.failed, "no_window")
                 return
             }
+            reply.armTimeout(seconds: 30 * 60)
             DownloadHost.run(job, in: window)
         default:
             reply.send(.unsupportedPair, "unsupported_pair")

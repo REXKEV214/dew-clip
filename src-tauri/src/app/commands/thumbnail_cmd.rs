@@ -186,8 +186,8 @@ pub fn remove_cached_thumbnails(path: &Path) {
         .unwrap_or(0);
     let key = thumbnail_cache_key(&canonical, meta.len(), mtime_nanos);
     let version = source_version(&canonical).ok();
-    let session_cache = path
-        .parent()
+    let session_cache = path.parent()
+        .and_then(|parent| if crate::database::is_image_backup_dir(parent) { parent.parent() } else { Some(parent) })
         .and_then(Path::parent)
         .filter(|dir| crate::app::data_directory::owns_session(dir))
         .map(|dir| dir.join("thumbnails"));
@@ -261,12 +261,20 @@ pub async fn get_image_thumbnail(
 
 pub(crate) fn image_dimensions(path: &Path) -> Result<(u32, u32), AppError> {
     use image::metadata::Orientation;
+    if is_heic_file(path) {
+        return native_thumbnail::dimensions(path).ok_or_else(decode_error);
+    }
     let mut decoder = open_reader(path)?.into_decoder().map_err(|_| decode_error())?;
     let (width, height) = decoder.dimensions();
     Ok(match decoder.orientation().ok() {
         Some(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH) => (height, width),
         _ => (width, height),
     })
+}
+
+fn is_heic_file(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()).is_some_and(|ext|
+        ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif"))
 }
 
 fn source_version(path: &Path) -> Result<String, AppError> {
@@ -481,11 +489,8 @@ pub(crate) fn build_thumbnail(path: &str, cache_dir: &Path) -> Result<String, Ap
         }
     }
 
-    let mut decoder = open_reader(&canonical)?
-        .into_decoder()
-        .map_err(|_| decode_error())?;
-    let (width, height) = decoder.dimensions();
-    if fit_within(width, height, THUMBNAIL_MAX_SIDE).is_none() {
+    let (width, height) = image_dimensions(&canonical)?;
+    if !is_heic_file(&canonical) && fit_within(width, height, THUMBNAIL_MAX_SIDE).is_none() {
         return Ok(path.to_string());
     }
     #[cfg(target_os = "macos")]
@@ -496,6 +501,7 @@ pub(crate) fn build_thumbnail(path: &str, cache_dir: &Path) -> Result<String, Ap
         native
     } else {
         // Keep support for formats the Rust decoder can read on its own.
+        let mut decoder = open_reader(&canonical)?.into_decoder().map_err(|_| decode_error())?;
         let orientation = decoder.orientation().ok();
         let mut image = DynamicImage::from_decoder(decoder).map_err(|_| decode_error())?;
         if let Some(orientation) = orientation {
@@ -559,6 +565,7 @@ mod native_thumbnail {
         static kCGImageSourceCreateThumbnailWithTransform: Ref;
         static kCGImageSourceThumbnailMaxPixelSize: Ref;
         fn CGImageSourceCreateWithURL(url: Ref, options: Ref) -> *mut c_void;
+        fn CGImageSourceCopyPropertiesAtIndex(source: Ref, index: usize, options: Ref) -> *mut c_void;
         fn CGImageSourceCreateThumbnailAtIndex(
             source: Ref,
             index: usize,
@@ -596,6 +603,20 @@ mod native_thumbnail {
             // ImageIO create functions return a retained Core Foundation object.
             unsafe { CFRelease(self.as_ref()) };
         }
+    }
+
+    pub(super) fn dimensions(path: &Path) -> Option<(u32, u32)> {
+        autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+            unsafe {
+                let source = Owned::new(CGImageSourceCreateWithURL(Retained::as_ptr(&url).cast(), null()))?;
+                let properties = Owned::new(CGImageSourceCopyPropertiesAtIndex(source.as_ref(), 0, null()))?;
+                let dict = &*properties.as_ref().cast::<NSDictionary<NSString, NSNumber>>();
+                let number = |key| dict.objectForKey(&NSString::from_str(key)).map(|n| n.unsignedIntValue());
+                let (w, h) = (number("PixelWidth")?, number("PixelHeight")?);
+                Some(if matches!(number("Orientation"), Some(5..=8)) { (h, w) } else { (w, h) })
+            }
+        })
     }
 
     pub(super) fn decode(path: &Path, max_side: u32) -> Option<DynamicImage> {
@@ -747,6 +768,21 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn heic_finder_photo_has_dimensions_and_a_displayable_thumbnail() {
+        let root = tempfile::tempdir().unwrap();
+        let png = root.path().join("source.png");
+        let photo = root.path().join("Photo.heic");
+        image::RgbImage::from_pixel(180, 120, image::Rgb([50, 100, 150])).save(&png).unwrap();
+        assert!(std::process::Command::new("/usr/bin/sips").args(["-s", "format", "heic"])
+            .arg(&png).arg("--out").arg(&photo).output().unwrap().status.success());
+        let bytes = fs::read(&photo).unwrap();
+        assert_eq!(crate::database::image_extension_from_magic(&bytes), Some("heic"));
+        assert_eq!(image_dimensions(&photo).unwrap(), (180, 120));
+        let thumbnail = build_thumbnail(photo.to_str().unwrap(), &root.path().join("cache")).unwrap();
+        assert_eq!(image::image_dimensions(thumbnail).unwrap(), (180, 120));
     }
 
     #[test]

@@ -351,9 +351,34 @@ fn resolve_clipboard_text_capture_html_only_payload() {
 }
 
 #[test]
+fn localized_textedit_uses_its_bundle_identifier_for_rtf() {
+    assert!(super::app_likely_word_processor("文本编辑", Some("com.apple.TextEdit")));
+    assert!(super::app_likely_word_processor("Microsoft Word", None));
+    assert!(!super::app_likely_word_processor("Numbers", Some("com.apple.iWork.Numbers")));
+}
+
+#[test]
+fn single_rtf_uses_one_encoding_and_old_entries_still_paste() {
+    let html = "<b>Notes</b>";
+    let data = format!("{{\\rtf1 {} }}", "Notes ".repeat(3000)).into_bytes();
+    let format = crate::domain::models::NamedClipboardFormat { name: "Rich Text Format".into(), data: data.clone() };
+    let stored = attach_rich_named_formats(html, &[format]);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
+    assert!(stored.len() < encoded.len() + 100);
+    let legacy_json = serde_json::json!([{ "name": "Rich Text Format", "data_base64": encoded }]);
+    let legacy = format!("{html}<!--DEWCLIP_RICH_FORMATS:{}-->",
+        base64::engine::general_purpose::STANDARD.encode(legacy_json.to_string()));
+    for record in [&legacy, &stored] {
+        let (clean, formats) = split_rich_html_and_named_formats(record);
+        assert_eq!(clean, html);
+        assert_eq!(super::rtf_bytes_from_named_formats(&formats).as_ref(), Some(&data));
+    }
+}
+
+#[test]
 fn rtf_bytes_from_named_formats_finds_rich_text_format() {
     let formats = vec![
-        crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat {
+        crate::domain::models::NamedClipboardFormat {
             name: "Rich Text Format".to_string(),
             data: b"{\\rtf1\\ansi test}".to_vec(),
         },
@@ -363,11 +388,6 @@ fn rtf_bytes_from_named_formats_finds_rich_text_format() {
         super::rtf_bytes_from_named_formats(&formats).as_deref(),
         Some(b"{\\rtf1\\ansi test}" as &[u8])
     );
-}
-
-#[test]
-fn rich_entries_keep_their_capture_picture_marker() {
-    assert!(super::should_attach_rich_image_fallback_on_capture("WPS Office", None));
 }
 
 #[test]
@@ -467,11 +487,11 @@ fn html_preview_prefers_renderable_body_over_leading_head_noise() {
 fn rich_named_formats_round_trip_without_touching_html() {
     let html = "<table><tr><td>A</td><td>B</td></tr></table>";
     let formats = vec![
-        crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat {
+        crate::domain::models::NamedClipboardFormat {
             name: "Rich Text Format".to_string(),
             data: b"{\\rtf1\\ansi A\\tab B}".to_vec(),
         },
-        crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat {
+        crate::domain::models::NamedClipboardFormat {
             name: "Biff8".to_string(),
             data: vec![1, 2, 3, 4],
         },
@@ -489,7 +509,7 @@ fn rich_named_formats_and_image_fallback_can_coexist() {
     let html = "<table><tr><td>Excel</td></tr></table>";
     let html = attach_rich_image_fallback(html, "data:image/png;base64,AAAA");
     let formats = vec![
-        crate::infrastructure::windows_api::win_clipboard::NamedClipboardFormat {
+        crate::domain::models::NamedClipboardFormat {
             name: "Biff12".to_string(),
             data: vec![9, 8, 7],
         },

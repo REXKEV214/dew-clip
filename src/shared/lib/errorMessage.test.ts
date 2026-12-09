@@ -3,10 +3,10 @@ import { errorToText, formatError, localizeErrorTags, tidyMessage } from "./erro
 
 import { translations, type TranslationKey } from "../../locales";
 
-test("shortcut and data directory failures use the selected language", () => {
+test("shortcut, data directory and attachment failures use the selected language", () => {
   for (const language of ["zh", "en"] as const) {
     const translate = (key: string) => translations[language][key as TranslationKey] ?? key;
-    for (const code of ["hotkey_invalid_format", "data_directory_not_empty"]) {
+    for (const code of ["hotkey_invalid_format", "data_directory_not_empty", "attachment_copy_failed", "clipboard_write_failed"]) {
       const message = formatError(`[validation] ${code}`, translate);
       expect(message).not.toContain(code);
       expect(message).toContain(translate(code));

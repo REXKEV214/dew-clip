@@ -102,6 +102,12 @@ pub fn image_extension_from_magic(bytes: &[u8]) -> Option<&'static str> {
         Some("webp")
     } else if bytes.starts_with(b"BM") {
         Some("bmp")
+    } else if bytes.get(4..8) == Some(b"ftyp") && bytes.len() >= 16 {
+        let end = u32::from_be_bytes(bytes[..4].try_into().ok()?) as usize;
+        let brands = bytes.get(8..end.min(bytes.len()))?;
+        brands.chunks_exact(4).enumerate().any(|(i, brand)| {
+            i != 1 && matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs")
+        }).then_some("heic")
     } else {
         None
     }
@@ -118,6 +124,34 @@ pub fn write_attachment(dir: &std::path::Path, bytes: &[u8], ext: &str) -> Optio
 static PENDING_ATTACHMENTS: std::sync::LazyLock<
     Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
 > = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+pub(crate) fn is_image_backup_dir(path: &std::path::Path) -> bool {
+    path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix("img_"))
+        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(crate) fn managed_attachment(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    path.parent().is_some_and(|parent| parent == dir || (parent.parent() == Some(dir)
+        && is_image_backup_dir(parent) && parent.symlink_metadata().is_ok_and(|meta| meta.is_dir())))
+}
+
+/// Keep Finder's basename while isolating files with different contents.
+pub(crate) fn copy_named_image(source: &std::path::Path, dir: &std::path::Path,
+    pending: Option<&mut PendingAttachments>) -> Option<(std::path::PathBuf, i64)> {
+    std::fs::create_dir_all(dir).ok()?;
+    let mut copy = tempfile::NamedTempFile::new_in(dir).ok()?;
+    let len = std::io::copy(&mut std::fs::File::open(source).ok()?, &mut copy).ok()?;
+    let hash = hash_image_file(copy.path())?;
+    let folder = dir.join(format!("img_{:016x}", hash as u64));
+    std::fs::create_dir_all(&folder).ok()?;
+    if !folder.symlink_metadata().ok()?.is_dir() { return None; }
+    let path = folder.join(source.file_name()?);
+    if let Some(pending) = pending { pending.protect(&path); }
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == len) {
+        copy.persist(&path).ok()?;
+    }
+    Some((path, hash))
+}
 
 #[derive(Default)]
 pub(crate) struct PendingAttachments(Vec<std::path::PathBuf>);
@@ -284,6 +318,7 @@ pub(crate) fn attachment_extension(image_bytes: &[u8], extension: &str) -> &'sta
             "jpg" | "jpeg" => "jpg",
             "webp" => "webp",
             "bmp" => "bmp",
+            "heic" | "heif" => "heic",
             _ => "png",
         },
     )
@@ -335,10 +370,13 @@ pub fn resolve_entry_file_path(
     // Only an attachment of an older data folder moves with it. A missing
     // file of the user's own must not resolve to an unrelated attachment
     // that happens to share its name.
-    if path.parent().and_then(|parent| parent.file_name()) != Some(std::ffi::OsStr::new("attachments")) {
-        return None;
-    }
-    let candidate = data_dir.join("attachments").join(path.file_name()?);
+    let parent = path.parent()?;
+    let attachments = std::ffi::OsStr::new("attachments");
+    let mut folder = data_dir.join(attachments);
+    if is_image_backup_dir(parent) && parent.parent()?.file_name() == Some(attachments) {
+        folder.push(parent.file_name()?);
+    } else if parent.file_name() != Some(attachments) { return None; }
+    let candidate = folder.join(path.file_name()?);
     candidate.is_file().then_some(candidate)
 }
 

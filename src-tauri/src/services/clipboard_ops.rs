@@ -35,9 +35,7 @@ pub(super) fn capture_clipboard_snapshot() -> Option<crate::infrastructure::maco
 /// The entry's content naming its file where the history list finds it, so
 /// an image the list shows also pastes after the data folder moved. Callers
 /// swap it in before anything remembers the paste: the echo hash and the
-/// recent paste must name the path that goes on the clipboard (Windows puts
-/// it there as a file, macOS for GIFs), or the monitor records the paste as a
-/// new copy.
+/// recent paste must name the file URL written to the macOS pasteboard.
 pub(crate) fn with_current_entry_file(
     app_handle: &tauri::AppHandle,
     content_type: &str,
@@ -57,7 +55,7 @@ fn current_entry_file(
     let raw_path = content.trim();
     if !matches!(content_type, "image" | "video" | "file")
         || raw_path.starts_with("data:")
-        || raw_path.contains('\n')
+        || (content_type == "file" && raw_path.contains('\n'))
     {
         return None;
     }
@@ -714,6 +712,9 @@ fn payload_file_paths(content: &str, content_type: &str) -> Option<Vec<String>> 
     if !matches!(content_type, "image" | "video" | "file") || content.starts_with("data:") {
         return None;
     }
+    if content_type == "image" && std::path::Path::new(content).is_absolute() {
+        return Some(vec![content.to_owned()]);
+    }
     let file_paths = content
         .lines()
         .map(str::trim)
@@ -833,13 +834,11 @@ fn write_rich_text_payload(content: &str, html: &str) -> AppResult<()> {
 
     #[cfg(target_os = "macos")]
     {
-        let paste_target = (
-            crate::global_state::get_last_active_app_name(),
-            None::<String>,
-        );
+        let target_pid = crate::global_state::LAST_ACTIVE_APP_PID.load(Ordering::Relaxed);
+        let bundle_id = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(target_pid as i32)
+            .and_then(|app| app.bundleIdentifier()).map(|id| id.to_string());
         let paste_rtf = if app_likely_word_processor(
-            &paste_target.0,
-            paste_target.1.as_deref(),
+            &crate::global_state::get_last_active_app_name(), bundle_id.as_deref(),
         ) {
             rtf_bytes_from_named_formats(&named_formats)
         } else {
@@ -901,15 +900,15 @@ fn copy_image_bytes_to_clipboard(bytes: Vec<u8>, source_path: Option<&str>) -> A
         let extension = crate::database::image_extension_from_magic(&bytes).unwrap_or("png");
         let static_png = if extension == "png" {
             None
+        } else if extension == "heic" {
+            crate::infrastructure::macos_api::clipboard::encode_clipboard_png(&bytes, 60_000_000)
         } else {
             let image = image::load_from_memory(&bytes)
                 .map_err(|e| AppError::Internal(format!("无法打开图片。\n详情：{e}")))?
                 .into_rgba8();
             Some(encode_png_from_rgba(&image)?)
         };
-        let file_path = source_path.map(str::trim).filter(|path| {
-            extension == "gif" && !path.is_empty() && std::path::Path::new(path).is_file()
-        });
+        let file_path = source_path.filter(|path| std::path::Path::new(path).is_file());
         crate::infrastructure::macos_api::clipboard::set_clipboard_image(
             &bytes,
             extension,

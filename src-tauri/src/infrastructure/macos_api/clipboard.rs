@@ -272,40 +272,19 @@ pub fn get_clipboard_image() -> Option<ImageData> {
 }
 
 pub fn get_clipboard_files() -> Option<Vec<String>> {
-    #[cfg(target_os = "macos")]
-    return autoreleasepool(|_| {
-        let pb = NSPasteboard::generalPasteboard();
-        let class_objs = unsafe {
-            let ns_url_class: *const objc2::runtime::AnyClass = NSURL::class();
-            NSArray::from_retained_slice(&[Retained::from_raw(
-                ns_url_class as *mut objc2::runtime::AnyClass,
-            )
-            .unwrap()])
-        };
-        let options = NSDictionary::<NSString, objc2::runtime::AnyObject>::new();
-        let items = unsafe { pb.readObjectsForClasses_options(&class_objs, Some(&options)) };
+    autoreleasepool(|_| file_paths_from(&NSPasteboard::generalPasteboard()))
+}
 
-        if let Some(urls) = items {
-            let mut paths = Vec::new();
-            for i in 0..urls.count() {
-                let url_any = urls.objectAtIndex(i);
-                let url: Retained<NSURL> = unsafe { Retained::cast_unchecked(url_any) };
-                if url.isFileURL() {
-                    if let Some(path) = url.path() {
-                        paths.push(path.to_string());
-                    }
-                }
-            }
-            if paths.is_empty() {
-                None
-            } else {
-                Some(paths)
-            }
-        } else {
-            None
-        }
-    });
-
+fn file_paths_from(pb: &NSPasteboard) -> Option<Vec<String>> {
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    let options = NSDictionary::<NSString, objc2::runtime::AnyObject>::new();
+    let urls = unsafe { pb.readObjectsForClasses_options(&classes, Some(&options)) }?;
+    let paths: Vec<_> = urls.iter().filter_map(|item| {
+        // The pasteboard was asked to instantiate only NSURL.
+        let url: Retained<NSURL> = unsafe { Retained::cast_unchecked(item) };
+        url.isFileURL().then(|| url.path())?.map(|path| path.to_string())
+    }).collect();
+    (!paths.is_empty()).then_some(paths)
 }
 
 pub fn get_clipboard_raw_format(_name: &str) -> Option<Vec<u8>> {
@@ -322,6 +301,8 @@ const RAW_IMAGE_TYPES: &[(&str, &str)] = &[
     ("public.jpeg", "jpg"),
     ("org.webmproject.webp", "webp"),
     ("com.microsoft.bmp", "bmp"),
+    ("public.heic", "heic"),
+    ("public.heif", "heic"),
     ("public.tiff", "tiff"),
 ];
 
@@ -338,7 +319,7 @@ pub fn get_clipboard_image_bytes(max_bytes: usize) -> Option<(Vec<u8>, &'static 
 
 }
 
-pub fn encode_clipboard_tiff(bytes: &[u8], max_pixels: usize) -> Option<Vec<u8>> {
+pub fn encode_clipboard_png(bytes: &[u8], max_pixels: usize) -> Option<Vec<u8>> {
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     autoreleasepool(|_| {
         let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(bytes))?;
@@ -364,46 +345,51 @@ pub fn set_clipboard_image(
     static_png: Option<&[u8]>,
     file_path: Option<&str>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    return autoreleasepool(|_| {
-        use objc2_app_kit::{NSBitmapImageRep, NSPasteboardTypeFileURL, NSPasteboardTypeTIFF};
+    autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
         clear_for_own_write(&pb);
+        write_image_formats(&pb, original, extension, static_png, file_path)
+    })
+}
 
-        let original_type = match extension {
-            "gif" => "com.compuserve.gif",
-            "jpg" | "jpeg" => "public.jpeg",
-            "webp" => "org.webmproject.webp",
-            "bmp" => "com.microsoft.bmp",
-            _ => "public.png",
-        };
-        let ns_type = NSString::from_str(original_type);
-        if !pb.setData_forType(Some(&NSData::with_bytes(original)), &ns_type) {
-            return Err("Failed to write image to pasteboard".to_string());
+fn write_image_formats(pb: &NSPasteboard, original: &[u8], extension: &str,
+    static_png: Option<&[u8]>, file_path: Option<&str>) -> Result<(), String> {
+    use objc2_app_kit::{NSBitmapImageRep, NSPasteboardTypeFileURL, NSPasteboardTypeTIFF};
+
+    let original_type = match extension {
+        "gif" => "com.compuserve.gif",
+        "jpg" | "jpeg" => "public.jpeg",
+        "webp" => "org.webmproject.webp",
+        "bmp" => "com.microsoft.bmp",
+        "heic" => "public.heic",
+        _ => "public.png",
+    };
+    let ns_type = NSString::from_str(original_type);
+    if !pb.setData_forType(Some(&NSData::with_bytes(original)), &ns_type) {
+        return Err("clipboard_write_failed".into());
+    }
+
+    let png = static_png.or((original_type == "public.png").then_some(original));
+    if let Some(png) = png {
+        let png_data = NSData::with_bytes(png);
+        if original_type != "public.png" {
+            unsafe { pb.setData_forType(Some(&png_data), NSPasteboardTypePNG) };
         }
-
-        let png = static_png.or((original_type == "public.png").then_some(original));
-        if let Some(png) = png {
-            let png_data = NSData::with_bytes(png);
-            if original_type != "public.png" {
-                unsafe { pb.setData_forType(Some(&png_data), NSPasteboardTypePNG) };
-            }
-            if let Some(tiff) = NSBitmapImageRep::imageRepWithData(&png_data)
-                .and_then(|rep| rep.TIFFRepresentation())
-            {
-                unsafe { pb.setData_forType(Some(&tiff), NSPasteboardTypeTIFF) };
-            }
+        if let Some(tiff) = NSBitmapImageRep::imageRepWithData(&png_data)
+            .and_then(|rep| rep.TIFFRepresentation())
+        {
+            unsafe { pb.setData_forType(Some(&tiff), NSPasteboardTypeTIFF) };
         }
+    }
 
-        if let Some(path) = file_path {
-            let url = NSURL::fileURLWithPath(&NSString::from_str(path));
-            if let Some(url_string) = url.absoluteString() {
-                unsafe { pb.setString_forType(&url_string, NSPasteboardTypeFileURL) };
-            }
+    if let Some(path) = file_path {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let url_string = url.absoluteString().ok_or("clipboard_write_failed")?;
+        if !unsafe { pb.setString_forType(&url_string, NSPasteboardTypeFileURL) } {
+            return Err("clipboard_write_failed".into());
         }
-        Ok(())
-    });
-
+    }
+    Ok(())
 }
 
 pub fn get_clipboard_html() -> Option<String> {
@@ -419,8 +405,7 @@ pub fn get_clipboard_rtf(max_bytes: usize) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     return autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
-        let data = unsafe { pb.dataForType(NSPasteboardTypeRTF) }
-            .or_else(|| unsafe { pb.dataForType(NSPasteboardTypeRTFD) })?;
+        let data = unsafe { pb.dataForType(NSPasteboardTypeRTF) }?;
         (data.len() <= max_bytes).then(|| data.to_vec())
     });
 
@@ -613,6 +598,30 @@ mod tests {
             pasteboard.clearContents();
             write_text();
             assert!(!is_own_change(pasteboard.changeCount()));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the macOS pasteboard server"]
+    fn finder_file_url_and_image_are_on_the_same_pasteboard_item() {
+        use objc2_app_kit::NSPasteboardTypeFileURL;
+        let root = tempfile::tempdir().unwrap();
+        let photo = root.path().join("Original photo.png");
+        image::RgbImage::new(8, 5).save(&photo).unwrap();
+        let bytes = std::fs::read(&photo).unwrap();
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            write_image_formats(&pb, &bytes, "png", None, photo.to_str()).unwrap();
+            assert_eq!(file_paths_from(&pb).unwrap(), [photo.to_str().unwrap()]);
+            let items = pb.pasteboardItems().unwrap();
+            assert_eq!(items.len(), 1);
+            let item = items.firstObject().unwrap();
+            unsafe {
+                let url = NSURL::URLWithString(&item.stringForType(NSPasteboardTypeFileURL).unwrap()).unwrap();
+                assert_eq!(url.path().unwrap().to_string(), photo.to_str().unwrap());
+                assert_eq!(item.dataForType(NSPasteboardTypePNG).unwrap().to_vec(), bytes);
+            }
+            pb.clearContents();
         });
     }
 

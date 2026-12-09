@@ -175,50 +175,6 @@ pub(crate) fn is_autostart_enabled(
     })
 }
 
-#[tauri::command]
-pub fn set_windows_clipboard_history(enabled: bool) -> AppResult<()> {
-    {
-        let _ = enabled;
-        Ok(())
-    }
-}
-
-#[tauri::command]
-pub fn get_windows_clipboard_history() -> AppResult<bool> {
-    {
-        Ok(true)
-    }
-}
-
-#[tauri::command]
-pub fn set_win_clipboard_disabled(disabled: bool) -> AppResult<()> {
-    set_windows_clipboard_history(!disabled)
-}
-
-#[tauri::command]
-pub fn trigger_registry_win_v_optimization(enable: bool) -> AppResult<bool> {
-    {
-        let _ = enable;
-        Ok(false)
-    }
-}
-
-#[tauri::command]
-pub fn is_registry_win_v_optimized() -> AppResult<bool> {
-    Ok(get_registry_win_v_optimized_status())
-}
-
-pub fn get_registry_win_v_optimized_status() -> bool {
-    false
-}
-
-#[tauri::command]
-pub fn restart_explorer() -> AppResult<()> {
-    Ok(())
-}
-
-
-
 fn launch_after_exit(pid: u32, replacement: &std::path::Path) -> std::process::Command {
     // Wait for the old database connections and singleton socket to close.
     let mut command = std::process::Command::new("/bin/sh");
@@ -235,11 +191,6 @@ pub fn relaunch(app: AppHandle) -> AppResult<()> {
     launch_after_exit(std::process::id(), &std::env::current_exe()?).spawn()?;
     crate::app::system::request_app_exit(&app);
     Ok(())
-}
-
-#[tauri::command]
-pub fn check_is_admin() -> bool {
-    false
 }
 
 #[tauri::command]

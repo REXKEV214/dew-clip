@@ -568,6 +568,11 @@ fn save_text_or_prepare_media(
 
 fn copy_media(entry: &ClipboardEntry, data_dir: &Path, target: &Path) -> AppResult<String> {
     let _attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
+    if entry.content_type == "image" && Path::new(&entry.content).is_absolute() {
+        let path = crate::database::resolve_entry_file_path(&entry.content, data_dir)
+            .ok_or_else(|| AppError::Validation("file_missing".into()))?;
+        return store_files(target, &[path]);
+    }
     let sources: Vec<PathBuf> = entry
         .content
         .lines()

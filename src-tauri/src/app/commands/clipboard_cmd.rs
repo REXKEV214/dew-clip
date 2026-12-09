@@ -202,6 +202,13 @@ mod tests {
         let cropped = pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap();
         assert_eq!((cropped.image_width, cropped.image_height), (Some(8), Some(16)));
         assert_eq!(image::image_dimensions(cropped.content).unwrap(), (8, 16));
+        let (named, _) = database::copy_named_image(&crop, path.parent().unwrap(), None).unwrap();
+        entry.content = named.to_str().unwrap().into();
+        let promoted = pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap();
+        assert!(std::path::Path::new(&promoted.content).starts_with(root.join("attachments")));
+        assert_eq!(std::path::Path::new(&promoted.content).file_name(), crop.file_name());
+        std::fs::remove_file(named).unwrap();
+        assert!(pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap_err().to_string().contains("attachment_copy_failed"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

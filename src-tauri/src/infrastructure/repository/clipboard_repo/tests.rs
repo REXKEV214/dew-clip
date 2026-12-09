@@ -655,6 +655,35 @@ fn clear_history_keeps_files_when_a_deleted_row_cannot_be_read() {
 }
 
 #[test]
+fn named_finder_backups_survive_relocation_and_are_swept_independently() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("attachments");
+    let source = root.path().join("Photo.png");
+    let repo = search_repository("");
+    let conn = repo.conn.lock().unwrap();
+    let mut paths = Vec::new();
+    for size in [8, 16] {
+        image::RgbImage::new(size, size).save(&source).unwrap();
+        let (path, hash) = crate::database::copy_named_image(&source, &dir, None).unwrap();
+        conn.execute("INSERT INTO clipboard_history (content_type, content, content_hash, timestamp, source_app, preview, is_external)
+            VALUES ('image', ?, ?, 1, 'Finder', '', 1)", params![path.to_str().unwrap(), hash]).unwrap();
+        let old_path = root.path().join("old").join(path.strip_prefix(root.path()).unwrap());
+        assert_eq!(crate::database::resolve_entry_file_path(old_path.to_str().unwrap(), root.path()).as_ref(), Some(&path));
+        paths.push(path);
+    }
+    let renamed = root.path().join("Second name.png");
+    std::fs::copy(&source, &renamed).unwrap();
+    let (same_pixels, hash) = crate::database::copy_named_image(&renamed, &dir, None).unwrap();
+    assert_eq!(repo.find_image_capture_candidate(&conn, same_pixels.to_str().unwrap(), Some(hash)).unwrap(), None);
+    assert_eq!(repo.find_image_capture_candidate(&conn, paths[1].to_str().unwrap(), Some(hash)).unwrap(), Some(2));
+    repo.delete_with_conn(&conn, 1, Some(root.path())).unwrap();
+    repo.sweep_attachment_deletions(&conn, root.path(), Vec::new(), std::iter::empty()).unwrap();
+    assert!(!paths[0].exists());
+    assert!(paths[1].is_file());
+    assert!(source.is_file());
+}
+
+#[test]
 fn inline_attachment_cleanup_waits_for_the_favorite_reference() {
     let root = std::env::temp_dir().join(format!("dewclip-inline-{}", uuid::Uuid::new_v4()));
     let attachments = root.join("attachments");
