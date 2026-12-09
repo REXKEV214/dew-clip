@@ -91,8 +91,9 @@ const App = () => {
   const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
   const { isWindowPinned, windowPinnedRef, pinMode, togglePinned, selectPinMode } = useWindowPin(settings, pushToast);
   const [settingFixedPosition, setSettingFixedPosition] = useState(false);
-  const updateError = () => pushToast(t("update_failed"));
-  const updates = useUpdateStatus(() => !settingFixedPosition && !hasOpenDialog(), updateError);
+  const updateError = () => pushToast(t("update_failed"), 3000);
+  const canOpenUpdate = useCallback(() => !settingFixedPosition && !hasOpenDialog(), [settingFixedPosition]);
+  const updates = useUpdateStatus(canOpenUpdate, updateError);
   const { dialogRelease, snapshot: updateStatus } = updates;
   const [editing, setEditing] = useState<ClipboardEntry | null>(null);
   const [batchItems, setBatchItems] = useState<ClipboardEntry[]>([]);
@@ -647,7 +648,7 @@ const App = () => {
           <RecordingPauseBanner
             t={t}
             resumeAt={recordingPause.resumeAt}
-            onResume={() => void invoke("resume_recording").catch((error) => pushToast(t("save_failed") + formatError(error, t)))}
+            onResume={() => void invoke("resume_recording").catch((error) => pushToast(t("save_failed") + formatError(error, t), 3000))}
           />
         )}
         <UpdateBanner t={t} status={updateStatus} showSettings={showSettings}

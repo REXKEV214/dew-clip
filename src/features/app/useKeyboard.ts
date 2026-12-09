@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ClipboardEntry, SidePanelKind } from "../../shared/types";
 import { cycleTypeFilter, type TypeFilter } from "../../shared/lib/clipboardTypes";
-import { isBrowserFindSuppressed } from "../../shared/lib/blockBrowserAccelerators";
+import { isBrowserFindSuppressed, isRecordingHotkey } from "../../shared/lib/blockBrowserAccelerators";
 import { resolveKey } from "./keyboardRules";
 
 interface KeyboardOptions {
@@ -42,7 +42,6 @@ export const isField = (target: EventTarget | null) =>
   (target.matches("input, textarea, select") || target.isContentEditable);
 
 export const hasOpenDialog = () => document.querySelector("[aria-modal='true']") !== null;
-export const isRecordingHotkey = () => document.querySelector("[data-hotkey-recording='true']") !== null;
 
 const hasActiveTextSelection = (target: EventTarget | null) =>
   target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
@@ -63,6 +62,9 @@ export const useKeyboard = (options: KeyboardOptions) => {
           event.target.closest(".window-close")) return;
       const inSearch = event.target instanceof HTMLElement && event.target.classList.contains("searchbox-input");
       if (event.keyCode === 229 || current.isSearchComposing(inSearch) || current.isComposing()) return;
+      if (event.key === "Tab" && !inSearch && event.target instanceof Element &&
+          event.target !== document.body && event.target !== document.documentElement &&
+          !event.target.closest(".list-area")) return;
       const action = resolveKey(event, {
         dialogOpen: hasOpenDialog(),
         recordingHotkey: isRecordingHotkey(),

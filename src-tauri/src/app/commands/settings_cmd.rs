@@ -60,7 +60,7 @@ fn validate_setting_key(key: &str) -> AppResult<()> {
     if updater::is_internal_setting(key) {
         return Err(AppError::Validation("update_failed".into()));
     }
-    if crate::database::is_internal_autostart_setting(key) {
+    if crate::database::is_managed_setting(key) {
         return Err(AppError::Validation("This setting is managed by DewClip".into()));
     }
     Ok(())
@@ -205,7 +205,7 @@ pub fn get_settings(
     let measured = None;
     let mut settings = measured.unwrap_or_else(|| state.settings_repo.get_all())?;
     settings.retain(|key, _| {
-        !updater::is_internal_setting(key) && !crate::database::is_internal_autostart_setting(key)
+        !updater::is_internal_setting(key) && !crate::database::is_managed_setting(key)
     });
     Ok(settings)
 }

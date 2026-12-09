@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -84,19 +84,30 @@ export class IncompleteInstallNotice {
   failed() { this.taking = undefined; }
 }
 
-export const useUpdateDialogTarget = (snapshot: UpdateSnapshot | null) => {
-  const [selection, select] = useState<{ version: string; incomplete?: boolean } | null>(null);
-  const version = selection?.version;
-  const release = version && snapshot
-    ? [snapshot.ready, snapshot.latest].find((release) => release?.version === version) ?? null
+type DialogSelection = { version: string; incomplete?: boolean } | null;
+
+const dialogTarget = (snapshot: UpdateSnapshot | null, selection: DialogSelection) => {
+  const release = snapshot && selection
+    ? [snapshot.ready, snapshot.latest].find(candidate => candidate?.version === selection.version) ?? null
     : null;
-  if (selection && snapshot && !release) select(null);
-  return { release, select, incompleteVersion: release && selection?.incomplete ? release.version : null };
+  return { snapshot, release, incompleteVersion: release && selection?.incomplete ? release.version : null };
+};
+
+export const useUpdateDialogTarget = () => {
+  const [target, setTarget] = useState(() => dialogTarget(null, null));
+  const receiveSnapshot = useCallback((snapshot: UpdateSnapshot) => {
+    setTarget(current => dialogTarget(snapshot, current.release && {
+      version: current.release.version, incomplete: current.incompleteVersion !== null,
+    }));
+  }, []);
+  const select = useCallback((selection: DialogSelection) => {
+    setTarget(current => dialogTarget(current.snapshot, selection));
+  }, []);
+  return { ...target, receiveSnapshot, select };
 };
 
 export const useUpdateStatus = (canOpenDialog: () => boolean, onError: () => void) => {
-  const [snapshot, setSnapshot] = useState<UpdateSnapshot | null>(null);
-  const { release: dialogRelease, select: selectDialog, incompleteVersion } = useUpdateDialogTarget(snapshot);
+  const { snapshot, receiveSnapshot, release: dialogRelease, select: selectDialog, incompleteVersion } = useUpdateDialogTarget();
   const [inspected, setInspected] = useState<{ version: string; result: InstallPreview | InstallError } | null>(null);
   const [manualChecking, setManualChecking] = useState(false);
   const [manualResult, setManualResult] = useState<UpdateSnapshot | "failed" | null>(null);
@@ -104,7 +115,7 @@ export const useUpdateStatus = (canOpenDialog: () => boolean, onError: () => voi
   const canOpen = useRef(canOpenDialog);
   canOpen.current = canOpenDialog;
   const retryIncomplete = useRef<() => void>(undefined);
-  useEffect(() => { retryIncomplete.current?.(); });
+  useEffect(() => { retryIncomplete.current?.(); }, [canOpenDialog]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -140,7 +151,7 @@ export const useUpdateStatus = (canOpenDialog: () => boolean, onError: () => voi
       if (next) selectDialog({ version: next.version, incomplete: true });
     };
     const receive = (snapshot: UpdateSnapshot) => {
-      setSnapshot(snapshot);
+      receiveSnapshot(snapshot);
       notice.update(snapshot);
       retry();
     };
@@ -186,7 +197,7 @@ export const useUpdateStatus = (canOpenDialog: () => boolean, onError: () => voi
       void shown.then((off) => off()).catch(console.error);
       void hidden.then((off) => off()).catch(console.error);
     };
-  }, [selectDialog]);
+  }, [receiveSnapshot, selectDialog]);
 
   const readyVersion = dialogRelease?.version === snapshot?.ready?.version ? snapshot?.ready?.version : null;
   useEffect(() => {

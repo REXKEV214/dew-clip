@@ -262,7 +262,7 @@ const zh = {
   // Preview
   preview_title: "预览",
   preview_unavailable: "这条记录已不存在",
-  preview_video_failed: "这个视频无法在这里播放，可以点粘贴框上的打开按钮，用默认程序播放。",
+  preview_video_failed: "这个视频无法在这里播放。右键点击视频卡片，选择「打开」，用默认程序播放。",
 
   // Settings: sections
   section_common: "常用设置",
@@ -727,7 +727,7 @@ const en: Record<TranslationKey, string> = {
 
   preview_title: "Preview",
   preview_unavailable: "This item is no longer available",
-  preview_video_failed: "This video can't play here. Use the open button on its card to play it in the default app.",
+  preview_video_failed: "This video can't play here. Right-click its card and choose Open to play it in the default app.",
 
   section_common: "General",
   section_interface: "Personalization",

@@ -738,6 +738,20 @@ fn upgrade_clears_obsolete_skip_and_seeds_enabled_without_overwriting_a_choice()
 }
 
 #[test]
+fn wake_shortcut_is_seeded_preserved_on_upgrade_and_restored_on_reset() {
+    let dirs = TestDirectory::new();
+    let mut conn = settings_db();
+    let wake = |conn: &Connection| SqliteSettingsRepository::get_raw(conn, "app.hotkey").unwrap().unwrap();
+    crate::database::seed_defaults(&conn).unwrap();
+    assert_eq!(wake(&conn), "Ctrl+Z");
+    conn.execute("UPDATE settings SET value = 'Alt+Z' WHERE key = 'app.hotkey'", []).unwrap();
+    crate::database::seed_defaults(&conn).unwrap();
+    assert_eq!(wake(&conn), "Alt+Z");
+    UpdateProgress::default().reset(&mut conn, &dirs.updates()).unwrap();
+    assert_eq!(wake(&conn), "Ctrl+Z");
+}
+
+#[test]
 fn reset_restores_defaults_and_invalidates_an_in_flight_result() {
     use crate::database::AUTOSTART_FIRST_RUN_KEY;
     let dirs = TestDirectory::new();

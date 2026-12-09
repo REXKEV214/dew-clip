@@ -33,6 +33,7 @@ describe("capsule text", () => {
     };
     expect(capsuleTitle(payload, "en")).toBe("Pasted 2/5");
     expect(capsuleSubtitle(payload, "en")).toBe("Next: Next address");
+    expect(capsuleSubtitle({ ...payload, preview: "$& $$" }, "en")).toBe("Next: $& $$");
   });
 
   it("asks for the saved shortcut after skipping a deleted item", () => {

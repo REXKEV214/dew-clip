@@ -30,10 +30,10 @@ let used: string[];
 
 const Harness = ({
   blocked = false, batch = false, settled = true, language = "en", rows = items,
-  unsaved = false, closingBlocked = false, dialogOpen = false,
+  unsaved = false, closingBlocked = false, dialogOpen = false, panel = null,
 }: {
   blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: ClipboardEntry[];
-  unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean;
+  unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean; panel?: "favorites" | "queue" | null;
 }) => {
   const t = (key: string) => translations[language][key as TranslationKey];
   const { confirmDialog, closeConfirm, openConfirm } = useOverlays(t);
@@ -86,7 +86,7 @@ const Harness = ({
       clear();
       return true;
     },
-    panel: batch ? "batch" : null,
+    panel: batch ? "batch" : panel,
     blocked,
     batchCount: 0,
     canSelectAll: settled,
@@ -142,6 +142,39 @@ beforeEach(() => {
   // main.tsx installs the blocker before React mounts the app's listener.
   uninstall = installBrowserAcceleratorBlocker({ allowDevReload: false });
   root = createRoot(host);
+});
+
+test.each([true, false])("browser shortcuts reach the recorder with developer shortcuts enabled or disabled (%s)", allowDevReload => {
+  uninstall();
+  uninstall = installBrowserAcceleratorBlocker({ allowDevReload });
+  const recorder = document.createElement("div");
+  recorder.dataset.hotkeyRecording = "true";
+  host.append(recorder);
+  const received: string[] = [];
+  recorder.addEventListener("keydown", event => received.push(event.key));
+  for (const name of ["C", "r", "f", "0"]) {
+    expect(key(name, { metaKey: true, shiftKey: name === "C" }, recorder).defaultPrevented).toBe(true);
+  }
+  expect(received).toEqual(["C", "r", "f", "0"]);
+});
+
+test.each(["favorites", "queue"] as const)("Tab and Space stay available on %s panel controls", (kind) => {
+  mount({ panel: kind });
+  const panel = document.createElement("aside");
+  panel.className = "side-panel";
+  host.append(panel);
+  for (const tag of ["button", "a", "div", "span", "video"]) {
+    const control = document.createElement(tag);
+    if (tag === "a") control.setAttribute("href", "#");
+    if (tag === "video") control.setAttribute("controls", "");
+    if (tag === "div") control.setAttribute("role", "button");
+    if (tag === "span") control.setAttribute("role", "tab");
+    panel.append(control);
+    expect(key("Tab", {}, control).defaultPrevented).toBe(false);
+    expect(key("Tab", { shiftKey: true }, control).defaultPrevented).toBe(false);
+    expect(key(" ", { code: "Space" }, control).defaultPrevented).toBe(false);
+  }
+  expect(key("Tab", {}, input()).defaultPrevented).toBe(true);
 });
 
 afterEach(() => {

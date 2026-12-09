@@ -6,6 +6,7 @@
  */
 
 :root {
+  --frosted-tint-rgb: 255, 255, 255;
   --window-radius: 18px;
   --radius-card: 13px;
   --radius-control: 9px;
@@ -99,6 +100,7 @@
 }
 
 :root[data-theme="dark"] {
+  --frosted-tint-rgb: 34, 34, 40;
   color-scheme: dark;
   --text-primary: rgba(255, 255, 255, 0.94);
   --text-secondary: rgba(255, 255, 255, 0.74);

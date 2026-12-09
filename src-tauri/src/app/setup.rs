@@ -446,7 +446,7 @@ pub(crate) fn load_settings(repo: &SqliteSettingsRepository) -> rusqlite::Result
         fixed_position: get(crate::app::window_positions::FIXED_KEY, ""),
         window_width: size("app.window_logical_width"),
         window_height: size("app.window_logical_height"),
-        main_hotkey: get("app.hotkey", "Alt+Z"),
+        main_hotkey: get("app.hotkey", crate::database::DEFAULT_WAKE_HOTKEY),
         first_open: !flag(updater::ONBOARDING_DONE_KEY, false),
         window_position_mode: crate::app::window_manager::normalize_position_mode(&get(
             "app.window_position_mode",

@@ -11,7 +11,7 @@ const SIZE_KEY = "app.storage_limit_mb";
 
 export const StorageSettings = ({ settings, pushToast, openConfirm, closeConfirm }: {
   settings: SettingsStore;
-  pushToast: (message: string) => void;
+  pushToast: (message: string, duration?: number) => void;
   openConfirm: (options: Omit<ConfirmDialogState, "show">) => void;
   closeConfirm: () => void;
 }) => {
@@ -49,7 +49,7 @@ export const StorageSettings = ({ settings, pushToast, openConfirm, closeConfirm
         }
         remember(key, value);
       } catch (error) {
-        pushToast(`${t("storage_setting_failed")} ${String(error)}`);
+        pushToast(`${t("storage_setting_failed")} ${String(error)}`, 3000);
         if (cleanup) {
           // The rule may have been saved before a cleanup error.
           await invoke<Record<string, string>>("get_settings")
@@ -82,7 +82,7 @@ export const StorageSettings = ({ settings, pushToast, openConfirm, closeConfirm
       await invoke("clear_thumbnail_cache");
       pushToast(t("storage_cache_cleared"));
     } catch (error) {
-      pushToast(`${t("storage_cache_clear_failed")} ${String(error)}`);
+      pushToast(`${t("storage_cache_clear_failed")} ${String(error)}`, 3000);
     } finally {
       invalidateThumbnailCache();
       setBusy(false);

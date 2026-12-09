@@ -356,16 +356,19 @@ pub(crate) const LEGACY_AUTOSTART_PENDING_KEY: &str = "app.autostart_pending";
 /// Retains the user's choice while login item cleanup is pending.
 pub const AUTOSTART_OFF_PENDING_KEY: &str = "app.autostart_off_pending";
 
-pub fn is_internal_autostart_setting(key: &str) -> bool {
+pub const DEFAULT_WAKE_HOTKEY: &str = "Ctrl+Z";
+const WAKE_HOTKEY_MIGRATED: &str = "app.wake_hotkey_migrated";
+
+pub fn is_managed_setting(key: &str) -> bool {
     matches!(
         key,
-        AUTOSTART_FIRST_RUN_KEY | AUTOSTART_OFF_PENDING_KEY | LEGACY_AUTOSTART_PENDING_KEY
+        AUTOSTART_FIRST_RUN_KEY | AUTOSTART_OFF_PENDING_KEY | LEGACY_AUTOSTART_PENDING_KEY | WAKE_HOTKEY_MIGRATED
     )
 }
 
 /// Defaults for every DewClip setting. `INSERT OR IGNORE`: saved values win.
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
-    ("app.hotkey", "Alt+Z"),
+    ("app.hotkey", DEFAULT_WAKE_HOTKEY),
     ("app.silent_start", "false"),
     ("app.window_position_mode", "follow_mouse"),
     ("app.hide_tray_icon", "false"),
@@ -398,6 +401,20 @@ pub fn seed_defaults(conn: &Connection) -> Result<()> {
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
             [*key, *value],
         )?;
+    }
+    let first_migration = conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, 'true')",
+        [WAKE_HOTKEY_MIGRATED],
+    )? != 0;
+    if first_migration {
+        use crate::app::commands::hotkey_cmd::parse_shortcut;
+        let sequential = SqliteSettingsRepository::get_raw(conn, "app.sequential_hotkey")?;
+        if sequential.as_deref().and_then(parse_shortcut) != parse_shortcut(DEFAULT_WAKE_HOTKEY) {
+            conn.execute(
+                "UPDATE settings SET value = ?1 WHERE key = 'app.hotkey' AND value = 'Alt+Z'",
+                [DEFAULT_WAKE_HOTKEY],
+            )?;
+        }
     }
     Ok(())
 }

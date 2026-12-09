@@ -30,7 +30,7 @@ export const IgnoredApps = ({ t, apps, onAdd, onRemove }: {
       <ul className="setting-details">
         {apps.map((app, index) => {
           const name = app.appName || app.appPath;
-          const remove = t("ignored_apps_remove").replace("{app}", name);
+          const remove = t("ignored_apps_remove").replace("{app}", () => name);
           return (
             <li key={`${app.id ?? app.appPath}:${index}`}>
               <span className="setting-detail-label" title={app.appPath}>

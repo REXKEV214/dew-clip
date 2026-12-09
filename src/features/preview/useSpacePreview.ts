@@ -63,10 +63,13 @@ export const useSpacePreview = (options: SpacePreviewOptions) => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code !== "Space" || event.defaultPrevented || event.isComposing) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (event.target instanceof Element && event.target.closest(".window-close")) return;
+      if (event.target instanceof Element && event.target.closest(
+        "button, a[href], summary, video[controls], audio[controls], [role='button'], [role='tab'], " +
+        "[role='link'], [role='checkbox'], [role='switch'], [role='radio'], [role='option'], [role='menuitem'], [role='slider']"
+      )) return;
       if (!ref.current.enabled || isField(event.target) || hasOpenDialog()) return;
 
-      // Space would also scroll the list, or click a focused button.
+      // Space would also scroll the list.
       event.preventDefault();
       if (pressed) return;
       pressed = true;

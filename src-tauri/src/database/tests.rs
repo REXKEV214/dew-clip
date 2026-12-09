@@ -11,6 +11,30 @@ fn setup_test_db() -> Connection {
     init_db(":memory:").unwrap()
 }
 
+#[test]
+fn existing_shortcuts_migrate_once_without_overwriting_custom_or_conflicting_bindings() {
+    for (wake, sequential, expected) in [
+        ("Alt+Z", "Alt+V", "Ctrl+Z"),
+        ("Command+Y", "Alt+V", "Command+Y"),
+        ("Option+Z", "Alt+V", "Option+Z"),
+        ("", "Alt+V", ""),
+        ("Alt+Z", "Ctrl+Z", "Alt+Z"),
+        ("Alt+Z", "Control+KeyZ", "Alt+Z"),
+    ] {
+        let conn = setup_test_db();
+        conn.execute("DELETE FROM settings WHERE key = ?1", [WAKE_HOTKEY_MIGRATED]).unwrap();
+        conn.execute("UPDATE settings SET value = ?1 WHERE key = 'app.hotkey'", [wake]).unwrap();
+        conn.execute("UPDATE settings SET value = ?1 WHERE key = 'app.sequential_hotkey'", [sequential]).unwrap();
+        seed_defaults(&conn).unwrap();
+        let read_wake = || SqliteSettingsRepository::get_raw(&conn, "app.hotkey").unwrap().unwrap();
+        assert_eq!(read_wake(), expected);
+        conn.execute("UPDATE settings SET value = 'Alt+V' WHERE key = 'app.sequential_hotkey'", []).unwrap();
+        conn.execute("UPDATE settings SET value = 'Alt+Z' WHERE key = 'app.hotkey'", []).unwrap();
+        seed_defaults(&conn).unwrap();
+        assert_eq!(read_wake(), "Alt+Z");
+    }
+}
+
     #[test]
 fn test_save_and_get_history() {
     let conn = setup_test_db();

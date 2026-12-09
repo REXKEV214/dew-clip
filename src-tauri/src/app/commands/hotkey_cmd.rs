@@ -335,7 +335,11 @@ mod tests {
         for (wake, sequential) in [("Alt+V", "Option+v"), ("Option+v", "Alt+V"), ("Win+S", "Command+s")] {
             assert_eq!(super::validate_distinct_hotkeys(wake, sequential).unwrap_err().to_string(), "[validation] hotkey_conflict");
         }
-        assert!(super::validate_distinct_hotkeys("Alt+Z", "Alt+V").is_ok());
+        let wake = crate::database::DEFAULT_WAKE_HOTKEY;
+        assert!(super::parse_shortcut(wake).is_some());
+        assert!(super::should_register_main_hotkey(wake));
+        assert!(!super::is_typing_hotkey(wake));
+        assert!(super::validate_distinct_hotkeys(wake, "Alt+V").is_ok());
         assert!(super::validate_distinct_hotkeys("", "").is_ok());
     }
     #[test]

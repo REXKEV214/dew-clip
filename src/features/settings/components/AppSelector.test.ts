@@ -10,6 +10,7 @@ it("keeps every installed app available when macOS recommendations are unavailab
   environment.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
+  const selected: string[] = [];
   const props = {
     type: "image",
     installedApps: [
@@ -17,7 +18,7 @@ it("keeps every installed app available when macOS recommendations are unavailab
       { label: "Terminal", value: "/System/Applications/Utilities/Terminal.app" },
     ],
     t: (key: string) => key,
-    onSelect: () => {},
+    onSelect: (path: string) => selected.push(path),
   };
   try {
     await act(async () => root.render(createElement(AppSelector, props)));
@@ -31,6 +32,15 @@ it("keeps every installed app available when macOS recommendations are unavailab
       excludePaths: ["/system/applications/photo booth.app/"],
     })));
     expect([...container.querySelectorAll('[role="option"]')].map((app) => app.textContent)).toEqual(["Terminal"]);
+    const input = container.querySelector("input")!;
+    for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...composition });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(selected).toEqual([]);
+    }
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(selected).toEqual(["/System/Applications/Utilities/Terminal.app"]);
   } finally {
     await act(async () => root.unmount());
     environment.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;

@@ -50,7 +50,7 @@ const AppHeader = ({
     ? (sequentialCount === 1 ? "sequential_btn_active_tip_one" : "sequential_btn_active_tip")
     : (sequentialCount === 1 ? "sequential_btn_active_no_key_one" : "sequential_btn_active_no_key");
   const sequentialTooltip = sequentialActive
-    ? t(activeTooltip).replace("{count}", String(sequentialCount)).replace("{hotkey}", sequentialHotkey)
+    ? t(activeTooltip).replace("{count}", String(sequentialCount)).replace("{hotkey}", () => sequentialHotkey)
     : t("sequential_btn_tip");
 
   return <header className="app-header" onMouseDown={startWindowDrag}>

@@ -54,7 +54,7 @@ export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfter
       if (text.includes("accessibility_permission_required")) return;
       if (text.includes("ocr_no_text")) return pushToast(t("ocr_no_text"));
       const stopped = stoppedPasteMessage(text);
-      if (stopped) return pushToast(t(stopped), stopped === "file_missing" ? undefined : 3000);
+      if (stopped) return pushToast(t(stopped), 3000);
       pushToast(t("copy_failed") + text, 3000);
     },
     [pushToast, t]
@@ -117,7 +117,7 @@ export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfter
           deleteAfterUse: false,
           moveToTop: false,
         });
-        pushToast(t("copied_to_clipboard"), 3000);
+        pushToast(t("copied_to_clipboard"), 1500);
       } catch (error) {
         pushToast(copyOnlyFailureMessage(error, t), 3000);
       }

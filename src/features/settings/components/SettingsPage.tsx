@@ -211,7 +211,7 @@ const SettingsPage = ({
       const selected = await openDialog({ directory: true, multiple: false, title: t("change_data_path") });
       if (!selected) return;
       const newPath = selected as string;
-      const confirmed = await ask(t("data_move_confirm").replace("{path}", newPath), {
+      const confirmed = await ask(t("data_move_confirm").replace("{path}", () => newPath), {
         title: t("change_data_path"),
         kind: "warning",
         okLabel: t("confirm"),
