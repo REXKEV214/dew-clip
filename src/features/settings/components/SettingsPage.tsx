@@ -11,6 +11,7 @@ import TranslationSettings from "./groups/TranslationSettings";
 import { IgnoredApps } from "./groups/IgnoredApps";
 import { StorageSettings } from "./groups/StorageSettings";
 import { HotkeyField, Row, Section, Segmented, Toggle } from "./controls";
+import { watchPermission } from "../watchPermission";
 import { chosenApp, unchosenFallback } from "../utils/defaultApps";
 import type { AppCleanupPolicy, InstalledAppOption } from "../types";
 import type { SettingsStore } from "../../app/useSettings";
@@ -36,6 +37,7 @@ const appDisplayName = (path: string) => (path.split(/[/\\]/).pop() || path).rep
 
 
 interface SettingsPageProps {
+  show: AbortSignal | null;
   settings: SettingsStore;
   updates: ReturnType<typeof useUpdateStatus>;
   ignoredApps: {
@@ -63,6 +65,7 @@ const SettingsPage = ({
   ignoredApps,
   openConfirm,
   closeConfirm,
+  show,
   pinMode,
   onSelectPinMode,
   translationConfig,
@@ -97,10 +100,11 @@ const SettingsPage = ({
   }, []);
 
   useEffect(() => {
+    if (!openSections.common) return;
     void refreshAutostart();
     window.addEventListener("focus", refreshAutostart);
     return () => window.removeEventListener("focus", refreshAutostart);
-  }, [refreshAutostart]);
+  }, [openSections.common, refreshAutostart]);
 
   const changeAutostart = async (enabled: boolean) => {
     if (changingAutostart.current) return;
@@ -116,31 +120,42 @@ const SettingsPage = ({
   };
 
   useEffect(() => {
+    if (!openSections.data) return;
     invoke<string>("get_data_path").then(setDataPath).catch(console.error);
+  }, [openSections.data]);
+  useEffect(() => {
+    if (!openSections.common) return;
     invoke<boolean>("has_fixed_window_position").then(setHasFixedPosition).catch(console.error);
+  }, [openSections.common]);
+  const choosingApp = appSelector !== null;
+  const requestedInstalledApps = useRef(false);
+  useEffect(() => {
+    if (!choosingApp || requestedInstalledApps.current) return;
+    requestedInstalledApps.current = true;
     invoke<{ name: string; path: string }[]>("scan_installed_apps")
       .then((apps) =>
         setInstalledApps(
           apps.map((app) => ({ label: app.name, value: app.path })).sort((a, b) => a.label.localeCompare(b.label))
         )
       )
-      .catch(console.error);
+      .catch((error) => {
+        requestedInstalledApps.current = false;
+        console.error(error);
+      });
+  }, [choosingApp]);
+  useEffect(() => {
+    if (!openSections.apps) return;
     APP_TYPES.forEach((type) => {
       invoke<string>("get_system_default_app", { contentType: type })
         .then((name) => setDefaultApps((prev) => ({ ...prev, [type]: name })))
         .catch(console.error);
     });
-  }, []);
+  }, [openSections.apps]);
 
-  // Only shown while the permission is missing.
   useEffect(() => {
-    const check = () => {
-      invoke<boolean>("check_macos_permissions").then(setAccessibilityGranted).catch(console.error);
-    };
-    check();
-    const interval = window.setInterval(check, 3000);
-    return () => window.clearInterval(interval);
-  }, []);
+    if (!show || show.aborted || !openSections.common) return;
+    return watchPermission(show, () => invoke<boolean>("check_macos_permissions"), setAccessibilityGranted);
+  }, [show, openSections.common]);
 
   const hotkey = values["app.hotkey"] ?? "";
   const sequentialHotkey = values["app.sequential_hotkey"] ?? "Alt+V";
@@ -200,6 +215,14 @@ const SettingsPage = ({
   const previewCapsule = (style: string) => {
     invoke("preview_capsule", { style }).catch(console.error);
   };
+  const durationDraft = useRef<string | null>(null);
+  const persistDuration = useCallback((onSaved?: () => void) => {
+    const value = durationDraft.current;
+    if (value === null) return;
+    durationDraft.current = null;
+    save("app.capsule_duration_ms", value, onSaved);
+  }, [save]);
+  useEffect(() => () => persistDuration(), [persistDuration]);
   const capsuleDuration = Math.min(
     CAPSULE_DURATION_MAX,
     Math.max(CAPSULE_DURATION_MIN, Number(values["app.capsule_duration_ms"]) || CAPSULE_DURATION_DEFAULT)
@@ -386,8 +409,7 @@ const SettingsPage = ({
             label={t("capsule")}
             checked={capsuleEnabled}
             onChange={(enabled) => {
-              save("app.capsule_enabled", String(enabled));
-              if (enabled) previewCapsule(capsuleStyle);
+              save("app.capsule_enabled", String(enabled), enabled ? () => previewCapsule(capsuleStyle) : undefined);
             }}
           />
         </Row>
@@ -422,10 +444,14 @@ const SettingsPage = ({
                 value={capsuleDuration}
                 aria-label={t("capsule_duration")}
                 style={{ "--range-progress": `${durationProgress}%` } as CSSProperties}
-                onChange={(event) => save("app.capsule_duration_ms", event.target.value)}
-                // Show it once the slider is let go, to feel the new time.
-                onPointerUp={() => previewCapsule(capsuleStyle)}
-                onKeyUp={() => previewCapsule(capsuleStyle)}
+                onChange={(event) => {
+                  durationDraft.current = event.target.value;
+                  remember("app.capsule_duration_ms", event.target.value);
+                }}
+                onPointerUp={() => persistDuration(() => previewCapsule(capsuleStyle))}
+                onKeyUp={() => persistDuration(() => previewCapsule(capsuleStyle))}
+                onPointerCancel={() => persistDuration()}
+                onBlur={() => persistDuration()}
               />
               <div className="glass-slider-ends">
                 <span>{t("capsule_duration_short")}</span>

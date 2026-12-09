@@ -16,7 +16,7 @@
 //!   one; elsewhere a black pill at the top edge.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, Once};
+use std::sync::{Condvar, LazyLock, Mutex, Once};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -175,7 +175,12 @@ const COLLAPSE: Curve = Curve { duration: Duration::from_millis(320), points: [0
 // State
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
 struct CapsuleState {
+    epoch: u64,
+    ready: bool,
+    pending: Option<(CapsulePayload, &'static str, u64)>,
+    reveal_after_render: Option<Duration>,
     /// The panel is on screen (growing, shown or shrinking).
     visible: bool,
     /// Shrinking away; a new copy brings it back out.
@@ -191,16 +196,19 @@ struct CapsuleState {
     seq: u64,
 }
 
-static STATE: Mutex<CapsuleState> = Mutex::new(CapsuleState {
-    visible: false,
-    hiding: false,
-    hide_gen: 0,
-    geometry: None,
-    count: 0,
-    applied_style: "",
-    applied_theme: None,
-    seq: 0,
-});
+impl CapsuleState {
+    fn reset_window(&mut self) {
+        *self = Self { epoch: self.epoch + 1, seq: self.seq + 1, hide_gen: self.hide_gen + 1, ..Self::default() };
+    }
+
+    fn page_ready(&mut self, epoch: u64) -> Option<(CapsulePayload, &'static str, u64)> {
+        if self.epoch != epoch { return None; }
+        self.ready = true;
+        self.pending.take()
+    }
+}
+
+static STATE: LazyLock<Mutex<CapsuleState>> = LazyLock::new(Default::default);
 
 fn state() -> std::sync::MutexGuard<'static, CapsuleState> {
     STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -366,6 +374,7 @@ fn notify_copy(app: &AppHandle, entry: &ClipboardEntry, sequential: Option<Seque
 }
 
 pub fn notify_sequential(app: &AppHandle, notice: SequentialNotice, next: Option<(String, String)>) {
+    if !enabled(app) { return; }
     let style_setting = app.state::<SettingsState>().capsule_style.lock().unwrap().clone();
     let (kind, preview) = next.unwrap_or_default();
     let payload = CapsulePayload { kind, preview, sequential: Some(notice), ..Default::default() };
@@ -376,6 +385,7 @@ pub fn notify_sequential(app: &AppHandle, notice: SequentialNotice, next: Option
 /// 设置页: show what the chosen look looks like.
 #[tauri::command]
 pub fn preview_capsule(app_handle: AppHandle, style: Option<String>) {
+    if !enabled(&app_handle) { return; }
     let style = match style {
         Some(style) => normalize_style(&style),
         None => normalize_style(
@@ -400,6 +410,10 @@ pub fn preview_capsule(app_handle: AppHandle, style: Option<String>) {
 // Showing and hiding
 // ---------------------------------------------------------------------------
 
+fn enabled(app: &AppHandle) -> bool {
+    app.state::<SettingsState>().capsule_enabled.load(Ordering::Relaxed)
+}
+
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
 }
@@ -422,11 +436,27 @@ fn present(app: &AppHandle, payload: CapsulePayload, style: &'static str, sequen
         Some(SequentialNotice::Queued { .. }) | None => show_for(app),
         Some(_) => Duration::from_millis(1_600),
     };
-    let Some(win) = window(app) else { return };
     let handle = app.clone();
-    let _ = win.clone().run_on_main_thread(move || {
-        if sequence != COPY_SEQUENCE.load(Ordering::SeqCst) {
+    let _ = app.run_on_main_thread(move || {
+        if !enabled(&handle) || sequence != COPY_SEQUENCE.load(Ordering::SeqCst) {
             return;
+        }
+        let Some(win) = window(&handle) else {
+            let epoch = {
+                let mut st = state();
+                st.reset_window();
+                st.pending = Some((payload, style, sequence));
+                st.epoch
+            };
+            create_window(&handle, epoch);
+            return;
+        };
+        {
+            let mut st = state();
+            if !st.ready {
+                st.pending = Some((payload, style, sequence));
+                return;
+            }
         }
         let Some(screen) = native::current_screen() else { return };
         let geometry = geometry_for(style, screen);
@@ -440,7 +470,7 @@ fn present(app: &AppHandle, payload: CapsulePayload, style: &'static str, sequen
         st.hide_gen += 1;
         let hide_gen = st.hide_gen;
         let restyle = st.applied_style != style || st.applied_theme != glass_theme;
-        let warm = st.visible && !st.hiding && !restyle && st.geometry == Some(geometry);
+        let warm = st.reveal_after_render.is_none() && st.visible && !st.hiding && !restyle && st.geometry == Some(geometry);
         if warm {
             // Already out: just the new content.
             st.count += 1;
@@ -454,7 +484,7 @@ fn present(app: &AppHandle, payload: CapsulePayload, style: &'static str, sequen
         // Shrinking with the same look and place: grow back from where the
         // animation is now. Otherwise start over from the collapsed shape.
         let resume = st.visible && !restyle && st.geometry == Some(geometry);
-        st.visible = true;
+        st.reveal_after_render = Some(duration);
         st.hiding = false;
         st.count = 1;
         st.geometry = Some(geometry);
@@ -470,9 +500,32 @@ fn present(app: &AppHandle, payload: CapsulePayload, style: &'static str, sequen
             native::set_mask(&win, geometry.collapsed, geometry.notch, None);
         }
         emit_show(&handle, payload, style, geometry, 1, true, seq);
+    });
+}
+
+#[tauri::command]
+pub fn capsule_ready(window: WebviewWindow, epoch: u64) {
+    if window.label() != LABEL { return; }
+    let pending = state().page_ready(epoch);
+    if let Some((payload, style, sequence)) = pending {
+        present(window.app_handle(), payload, style, sequence);
+    }
+}
+
+#[tauri::command]
+pub fn capsule_rendered(window: WebviewWindow, seq: u64) {
+    if window.label() != LABEL { return; }
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let mut st = state();
+        if st.seq != seq || !enabled(win.app_handle()) { return; }
+        let (Some(duration), Some(geometry)) = (st.reveal_after_render.take(), st.geometry) else { return };
+        st.visible = true;
+        let hide_gen = st.hide_gen;
+        drop(st);
         native::order_front(&win);
         native::set_mask(&win, geometry.expanded, geometry.notch, Some(EXPAND));
-        schedule_hide(handle, hide_gen, duration);
+        schedule_hide(win.app_handle().clone(), hide_gen, duration);
     });
 }
 
@@ -550,15 +603,21 @@ fn begin_hide(app: AppHandle, hide_gen: u64) {
     });
 }
 
-/// Hides it at once (the switch was turned off).
+/// Release the WebView when copy notices are switched off.
 pub fn dismiss(app: &AppHandle) {
     COPY_SEQUENCE.fetch_add(1, Ordering::SeqCst);
-    let hide_gen = {
-        let mut st = state();
-        st.hide_gen += 1;
-        st.hide_gen
-    };
-    begin_hide(app.clone(), hide_gen);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if enabled(&handle) { return; }
+        state().reset_window();
+        if let Some(win) = window(&handle) {
+            #[cfg(target_os = "macos")]
+            native::prepare_to_destroy(&win);
+            if let Err(error) = win.destroy() {
+                eprintln!("[capsule] could not destroy window: {error}");
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -579,9 +638,9 @@ tauri_nspanel::tauri_panel! {
 /// Above the menu bar (24) and its status items (25), below menus.
 const CAPSULE_LEVEL: i32 = 26;
 
-/// Created hidden at startup so the first copy has a page ready.
-pub fn create_window(app: &AppHandle) {
+fn create_window(app: &AppHandle, epoch: u64) {
     let built = tauri::WebviewWindowBuilder::new(app, LABEL, tauri::WebviewUrl::App("capsule.html".into()))
+        .initialization_script(format!("window.__CAPSULE_EPOCH__ = {epoch}"))
         .title("DewClip Capsule")
         .inner_size(PILL_SIZE.0, PILL_SIZE.1)
         .decorations(false)
@@ -733,6 +792,7 @@ mod native {
         };
 
         CATransaction::begin();
+        let curve = curve.filter(|_| !objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion());
         match curve {
             None => CATransaction::setDisableActions(true),
             Some(curve) => {
@@ -811,6 +871,21 @@ mod native {
         }
     }
 
+    pub fn prepare_to_destroy(win: &WebviewWindow) {
+        use tauri::Manager;
+        use tauri_nspanel::ManagerExt;
+        // Detach the glass view's KVO observers while the window is still a panel.
+        let _ = window_vibrancy::clear_liquid_glass(win);
+        let _ = window_vibrancy::clear_vibrancy(win);
+        if let Ok(panel) = win.app_handle().get_webview_panel(super::LABEL) {
+            panel.to_window();
+            // Tao retains and releases its own native window.
+            if let Some(window) = ns_window(win) {
+                unsafe { window.setReleasedWhenClosed(false) };
+            }
+        }
+    }
+
     pub fn order_front(win: &WebviewWindow) {
         if let Some(window) = ns_window(win) {
             window.orderFrontRegardless();
@@ -841,6 +916,22 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_capsule_only_replays_pending_content_to_its_own_page() {
+        let mut st = CapsuleState::default();
+        st.reset_window();
+        let old = st.epoch;
+        st.pending = Some((CapsulePayload::default(), STYLE_GLASS, 1));
+        st.reset_window();
+        assert!(st.pending.is_none());
+        st.pending = Some((CapsulePayload::default(), STYLE_GLASS, 2));
+        assert!(st.page_ready(old).is_none());
+        assert!(!st.ready);
+        assert_eq!(st.page_ready(st.epoch).unwrap().2, 2);
+        assert!(st.ready);
+        assert!(st.page_ready(st.epoch).is_none());
+    }
 
     #[test]
     fn glass_capsule_tint_matches_the_effective_theme() {

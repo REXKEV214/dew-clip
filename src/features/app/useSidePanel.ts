@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SidePanelKind } from "../../shared/types";
@@ -31,19 +31,22 @@ export const useSidePanel = () => {
   const settleRef = useRef<(() => void) | null>(null);
   const closingWidthRef = useRef<number | null>(null);
 
-  const open = useCallback(async (kind: SidePanelKind) => {
+  const open = useCallback((kind: SidePanelKind) => {
     // Reopened mid-shrink: the window's width right now is neither size.
     const shrinkingFrom = settleRef.current ? closingWidthRef.current : null;
     settleRef.current?.();
     const baseWidth = baseWidthRef.current ?? shrinkingFrom ?? window.innerWidth;
     baseWidthRef.current = baseWidth;
     const growth = kind === "batch" ? BATCH_LIST_GROWTH : 0;
-    const extra = kind === "preview" ? Math.round(baseWidth * PREVIEW_WIDTH_RATIO) : baseWidth + growth;
-    setPanel({ kind, listWidth: baseWidth + growth });
-    if (isTauriRuntime()) {
-      await invoke<number>("set_side_panel", { extra }).catch(console.error);
-    }
+    startTransition(() => setPanel({ kind, listWidth: baseWidth + growth }));
   }, []);
+
+  // A cold panel may suspend. Grow the native window only after its content commits.
+  useLayoutEffect(() => {
+    if (!panel.kind || panel.listWidth === null || !isTauriRuntime()) return;
+    const extra = panel.kind === "preview" ? Math.round(panel.listWidth * PREVIEW_WIDTH_RATIO) : panel.listWidth;
+    void invoke<number>("set_side_panel", { extra }).catch(console.error);
+  }, [panel]);
 
   const close = useCallback(async () => {
     settleRef.current?.();

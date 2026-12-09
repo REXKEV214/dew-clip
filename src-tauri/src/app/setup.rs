@@ -29,6 +29,10 @@ fn register_macos_wake_handler(app_handle: AppHandle) {
     use std::time::Duration;
 
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let clock_app = app_handle.clone();
+    let clock_handler = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+        updater::schedule_changed(&clock_app);
+    });
     let wake_handler = RcBlock::new(move |_notification: NonNull<NSNotification>| {
         let appearance_handle = app_handle.clone();
         if let Err(error) = app_handle.run_on_main_thread(move || {
@@ -57,6 +61,10 @@ fn register_macos_wake_handler(app_handle: AppHandle) {
 
     // NSNotificationCenter owns the returned observer for the process lifetime.
     unsafe {
+        let clock = objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(objc2_foundation::NSSystemClockDidChangeNotification), None, None, &clock_handler,
+        );
+        let _ = objc2::rc::Retained::into_raw(clock);
         let observer = center.addObserverForName_object_queue_usingBlock(
             Some(NSWorkspaceDidWakeNotification),
             None,
@@ -277,7 +285,6 @@ fn start_window_and_services(
     #[cfg(not(debug_assertions))]
     let start_services_normally = true;
     if start_services_normally {
-        crate::app::capsule::create_window(&app_handle);
         start_services(app, settings, app_handle.clone());
     }
 

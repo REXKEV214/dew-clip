@@ -63,6 +63,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
           event.target.closest(".window-close")) return;
       const inSearch = event.target instanceof HTMLElement && event.target.classList.contains("searchbox-input");
       if (event.keyCode === 229 || current.isSearchComposing(inSearch) || current.isComposing()) return;
+      const selectedIndex = current.selectedIndex;
       const action = resolveKey(event, {
         dialogOpen: hasOpenDialog(),
         recordingHotkey: isRecordingHotkey(),
@@ -73,7 +74,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
         blocked: current.blocked,
         listKeys: current.enabled,
         itemCount: current.items.length,
-        selectedIndex: current.selectedIndex,
+        selectedIndex,
         batchCount: current.batchCount,
         canSelectAll: current.canSelectAll,
         searchPending: current.searchPending(),
@@ -81,7 +82,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
       });
       if (action.type === "ignore") return;
       event.preventDefault();
-      const selected = current.selectedIndex === null ? undefined : current.items[current.selectedIndex];
+      const selected = selectedIndex === null ? undefined : current.items[selectedIndex];
 
       switch (action.type) {
         case "closeWindow":

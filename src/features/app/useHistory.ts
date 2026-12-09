@@ -20,6 +20,7 @@ export const useHistory = (
   visibilityRevision: number,
   longHidden: boolean,
 ) => {
+  const [failedQuery, setFailedQuery] = useState<string | null>(null);
   const [page, setPage] = useState(EMPTY_HISTORY);
   const [publication] = useState(() => createHistoryPublication(canPublish, setPage));
   const [removed] = useState(removedEntries);
@@ -35,6 +36,7 @@ export const useHistory = (
     async (keepLoaded = false) => {
       if (!isTauriRuntime()) return;
       const revision = publication.startQuery();
+      setFailedQuery(null);
       try {
         if (term) {
           // One more than shown tells whether the results were cut off.
@@ -50,24 +52,20 @@ export const useHistory = (
           });
         } else {
           const count = keepLoaded ? refreshCount(publication.current.rows.length, PAGE_SIZE) : PAGE_SIZE;
-          while (query === queryRef.current && revision === publication.queryRevision) {
-            const rowsRevision = publication.rowsRevision;
-            const found = await invoke<ClipboardEntry[]>("get_clipboard_history", {
-              limit: count + 1,
-              offset: 0,
-              contentType: typeFilter ?? undefined,
-            });
-            if (query !== queryRef.current || revision !== publication.queryRevision) return;
-            if (rowsRevision !== publication.rowsRevision) continue;
-            publication.replaceQuery(revision, {
-              rows: reuseRows(publication.current.rows, found.slice(0, count)),
-              hasMore: found.length > count,
-              settledQuery: query,
-            });
-            return;
-          }
+          const found = await publication.readFirstPage(revision, MAX_PAGE_ATTEMPTS, () =>
+            invoke<ClipboardEntry[]>("get_clipboard_history", {
+              limit: count + 1, offset: 0, contentType: typeFilter ?? undefined,
+            }));
+          if (!found || query !== queryRef.current) return;
+          publication.replaceQuery(revision, {
+            rows: reuseRows(publication.current.rows, found.slice(0, count)),
+            hasMore: found.length > count,
+            settledQuery: query,
+          });
         }
       } catch (error) {
+        if (query !== queryRef.current || revision !== publication.queryRevision) return;
+        setFailedQuery(query);
         publication.queryFailed(revision);
         console.error("History failed to load", error);
       } finally {
@@ -244,6 +242,7 @@ export const useHistory = (
 
   return {
     items: visible,
+    loadFailed: failedQuery === query,
     hasMore: page.hasMore,
     loading: page.loading,
     loaded: page.settledQuery !== null,

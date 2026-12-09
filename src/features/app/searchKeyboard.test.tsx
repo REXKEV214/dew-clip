@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
-import { act, useRef, type ComponentProps } from "react";
+import { readFileSync } from "node:fs";
+import { act, Profiler, useRef, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
 import { installBrowserAcceleratorBlocker } from "../../shared/lib/blockBrowserAccelerators";
 import type { ClipboardEntry, Locale } from "../../shared/types";
 import ClipboardCard from "../clipboard/ClipboardCard";
+import TypeTabs from "./TypeTabs";
+import PreviewPanel from "../preview/PreviewPanel";
 import AppHeader from "./AppHeader";
 import { HistorySearchBox, type SearchBoxHandle } from "./SearchBox";
 import { useKeyboard } from "./useKeyboard";
@@ -18,6 +21,7 @@ import { ConfirmDialog } from "../../shared/components/Overlays";
 import AppModal from "../../shared/components/AppModal";
 import { useSpacePreview } from "../preview/useSpacePreview";
 
+const previewImage = `data:image/png;base64,${readFileSync("src/assets/logo.png").toString("base64")}`;
 const items: ClipboardEntry[] = [
   { id: 1, content_type: "text", content: "First", source_app: "Notes", timestamp: 1, preview: "", is_pinned: false },
   { id: 2, content_type: "text", content: "Second", source_app: "Notes", timestamp: 2, preview: "", is_pinned: false },
@@ -27,12 +31,20 @@ let host: HTMLDivElement;
 let root: Root;
 let uninstall: () => void;
 let used: string[];
+let commits: string[];
+
+function SelectionOutput({ model, text, badges, renders }: {
+  model: ReturnType<typeof useHistorySelection>; text: string; badges: boolean; renders: number;
+}) {
+  useSyncExternalStore(model.selection.subscribe, model.selection.get);
+  return <output data-badges={badges} data-selected={model.getSelectedIndex() ?? undefined} data-renders={renders}>{text}</output>;
+}
 
 const Harness = ({
   blocked = false, batch = false, settled = true, language = "en", rows = items,
-  unsaved = false, closingBlocked = false, dialogOpen = false,
+  unsaved = false, closingBlocked = false, dialogOpen = false, profile = false,
 }: {
-  blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: ClipboardEntry[];
+  profile?: boolean; blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: ClipboardEntry[];
   unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean;
 }) => {
   const t = (key: string) => translations[language][key as TranslationKey];
@@ -43,9 +55,10 @@ const Harness = ({
   const field = useRef<SearchBoxHandle>(null);
   const pending = search.getDraft().trim() !== search.search || !settled;
   const badges = useShortcutBadges(!batch && !blocked);
-  const { selectedIndex, setSelectedIndex, clearSelection } = useHistorySelection(
+  const model = useHistorySelection(
     rows, search.search, null, Boolean(search.search) && !pending && !batch
   );
+  const { getSelectedIndex, setSelectedIndex, clearSelection } = model;
   const clear = () => {
     search.clear();
     clearSelection();
@@ -53,7 +66,7 @@ const Harness = ({
   const cancelPreview = useSpacePreview({
     enabled: true,
     items: rows,
-    selectedIndex,
+    get selectedIndex() { return getSelectedIndex(); },
     onOpen: () => used.push("preview opened"),
     onClose: () => used.push("panel restored"),
   });
@@ -69,7 +82,7 @@ const Harness = ({
   useKeyboard({
     items: rows,
     enabled: !batch && !blocked,
-    selectedIndex,
+    get selectedIndex() { return getSelectedIndex(); },
     setSelectedIndex,
     typeFilter: null,
     setTypeFilter: noAction,
@@ -96,19 +109,25 @@ const Harness = ({
   });
   return (
     <>
-      <AppHeader t={t} showSettings={false} isWindowPinned={false} pinMode="normal"
+      <Profiler id="header" onRender={(id) => commits.push(id)}><AppHeader t={t} showSettings={false} isWindowPinned={false} pinMode="normal"
         favoritesOpen={false} sequentialActive={false} sequentialCount={0} sequentialHotkey=""
         onBack={noAction} onToggleFavorites={noAction} onToggleSequential={noAction} onTogglePinned={noAction}
         onSelectPinMode={noAction} onCloseWindow={windowClose.requestCloseWindow} onClearHistory={noAction}
-        onOpenSettings={noAction} />
-      <HistorySearchBox
+        onOpenSettings={noAction} /></Profiler>
+      <Profiler id="search" onRender={(id) => commits.push(id)}><HistorySearchBox
         ref={field}
         t={(key) => translations[language][key as TranslationKey]}
         liveSearch={search}
         onClear={clear}
         settled={settled}
-      />
-      <output data-badges={badges} data-selected={selectedIndex ?? undefined} data-renders={renders.current}>{search.search}</output>
+      /></Profiler>
+      {profile && <>
+        <Profiler id="tabs" onRender={(id) => commits.push(id)}><TypeTabs t={t} value={null} onChange={noAction} /></Profiler>
+        <Profiler id="preview" onRender={(id) => commits.push(id)}>
+          <PreviewPanel t={t} entry={{ ...items[0]!, content_type: "image", content: previewImage }} />
+        </Profiler>
+      </>}
+      <SelectionOutput model={model} text={search.search} badges={badges} renders={renders.current} />
       <p>Preview text</p>
       <textarea aria-label="Editor" />
       <AppModal open={dialogOpen} onClose={noAction} ariaLabel="Open dialog"><button>Close</button></AppModal>
@@ -139,6 +158,7 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   used = [];
+  commits = [];
   // main.tsx installs the blocker before React mounts the app's listener.
   uninstall = installBrowserAcceleratorBlocker({ allowDevReload: false });
   root = createRoot(host);
@@ -151,6 +171,15 @@ afterEach(() => {
   window.getSelection()?.removeAllRanges();
   vi.useRealTimers();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+});
+
+test("arrow navigation only commits the selected list", () => {
+  mount({ profile: true });
+  commits.length = 0;
+  key("ArrowDown");
+  key("ArrowDown");
+  key("ArrowUp");
+  expect(commits).toEqual([]);
 });
 
 describe("the WebView keyboard listeners", () => {

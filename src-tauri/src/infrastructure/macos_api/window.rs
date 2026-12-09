@@ -604,9 +604,9 @@ pub fn reinforce_overlay_above_fullscreen(window: &tauri::WebviewWindow) {
 
     let gen = overlay_show_generation().load(AtomicOrdering::SeqCst);
     let app_for_retry = window.app_handle().clone();
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         for delay_ms in [50_u64, 200] {
-            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
             if overlay_show_generation().load(AtomicOrdering::SeqCst) != gen {
                 return;
             }

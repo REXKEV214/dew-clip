@@ -107,6 +107,8 @@ fn main() -> AppResult<()> {
             app::window_manager::cancel_fixed_position_setup,
             app::window_manager::has_fixed_window_position,
             app::capsule::preview_capsule,
+            app::capsule::capsule_ready,
+            app::capsule::capsule_rendered,
             app::hooks::set_recording_mode,
             services::content_handler::open_content,
             services::content_handler::share_content,

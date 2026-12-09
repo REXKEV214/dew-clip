@@ -27,7 +27,7 @@ const edit = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => a
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   host = document.createElement("div");
@@ -35,7 +35,10 @@ beforeEach(() => {
   uninstall = installBrowserAcceleratorBlocker({ allowDevReload: false });
   root = createRoot(host);
   act(() => root.render(<App />));
-  act(() => host.querySelector<HTMLButtonElement>(".favorites-button")!.click());
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>(".favorites-button")!.click();
+    await vi.dynamicImportSettled();
+  });
 });
 
 afterEach(() => {

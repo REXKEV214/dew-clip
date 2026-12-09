@@ -17,7 +17,7 @@ applyEffectiveTheme(resolveInitialTheme(mirroredAppearance()));
 const renderApp = () => ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <React.Suspense fallback={null}><App /></React.Suspense>
     </ErrorBoundary>
   </React.StrictMode>
 );

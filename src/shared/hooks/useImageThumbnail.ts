@@ -6,6 +6,8 @@ import { toLocalFilePath, toTauriLocalImageSrc } from "../lib/localImageSrc";
 import { isTauriRuntime } from "../lib/tauriRuntime";
 
 const MAX_RESOLVED = 600;
+// External files can change on disk while their history entry stays the same.
+const EXTERNAL_MAX_AGE_MS = 60_000;
 let cacheRevision = 0;
 
 interface ThumbnailRequest {
@@ -13,8 +15,8 @@ interface ThumbnailRequest {
   entry?: EntryKey;
 }
 
-function thumbnailQueue(limit: number, load: (request: ThumbnailRequest) => Promise<string>) {
-  const resolved = new Map<string, string>();
+export function thumbnailQueue(limit: number, load: (request: ThumbnailRequest) => Promise<string>) {
+  const resolved = new Map<string, { src: string; checkedAt: number }>();
   const pending = new Map<string, {
     request: ThumbnailRequest;
     listeners: Set<(src: string) => void>;
@@ -31,7 +33,7 @@ function thumbnailQueue(limit: number, load: (request: ThumbnailRequest) => Prom
       active += 1;
       void load(job.request).then((src) => {
         if (job.revision === cacheRevision) {
-          setBounded(resolved, key, src, MAX_RESOLVED);
+          setBounded(resolved, key, { src, checkedAt: performance.now() }, MAX_RESOLVED);
         }
         job.listeners.forEach((receive) => receive(src));
       }).finally(() => {
@@ -44,22 +46,23 @@ function thumbnailQueue(limit: number, load: (request: ThumbnailRequest) => Prom
 
   return {
     clear: () => resolved.clear(),
-    peek: (key: string) => resolved.get(key),
-    subscribe(key: string, request: ThumbnailRequest, revalidate: boolean, receive: (src: string) => void) {
+    peek: (key: string) => resolved.get(key)?.src,
+    subscribe(key: string, request: ThumbnailRequest, rendered: string | undefined, receive: (src: string) => void, maxAge = Infinity) {
       const cached = resolved.get(key);
       if (cached !== undefined) {
         setBounded(resolved, key, cached, MAX_RESOLVED);
-        receive(cached);
-        if (!revalidate) return;
+        if (cached.src !== rendered) receive(cached.src);
+        if (performance.now() - cached.checkedAt < maxAge) return;
       }
       const job = pending.get(key) ?? {
         request, listeners: new Set<(src: string) => void>(), started: false, revision: cacheRevision,
       };
       pending.set(key, job);
-      job.listeners.add(receive);
+      const changed = (src: string) => { if (src !== (cached?.src ?? rendered)) receive(src); };
+      job.listeners.add(changed);
       startQueued();
       return () => {
-        job.listeners.delete(receive);
+        job.listeners.delete(changed);
         if (!job.started && job.listeners.size === 0) pending.delete(key);
       };
     },
@@ -87,22 +90,23 @@ export const originalImageSrc = (content: string, isExternal?: boolean) =>
     ? content
     : toTauriLocalImageSrc(content) || (isExternal ? convertFileSrc(content) : content);
 
-function useThumbnail(
+export function useThumbnail(
   queue: ReturnType<typeof thumbnailQueue>, path: string | null, version: number | undefined,
-  fallback: string | null, entry?: EntryKey, revalidate = false,
+  fallback: string | null, entry?: EntryKey, maxAge?: number,
 ) {
   const id = entry?.id;
   const createdAt = entry?.createdAt;
   const key = path ? JSON.stringify([cacheRevision, path, version, id, createdAt]) : null;
   const [result, setResult] = useState<{ key: string; src: string } | null>(null);
+  const cached = key ? queue.peek(key) : undefined;
   useEffect(() => {
     if (!path || !key) return;
     const identity = id !== undefined && createdAt !== undefined ? { id, createdAt } : undefined;
-    return queue.subscribe(key, { path, entry: identity }, revalidate, (src) => setResult({ key, src }));
-  }, [createdAt, id, key, path, queue, revalidate]);
+    return queue.subscribe(key, { path, entry: identity }, cached, (src) => setResult({ key, src }), maxAge);
+  }, [cached, createdAt, id, key, maxAge, path, queue]);
 
   if (!key) return fallback;
-  return result?.key === key ? result.src : queue.peek(key) ?? null;
+  return cached ?? (result?.key === key ? result.src : null);
 }
 
 /** A local thumbnail, or null while the first request is pending. */
@@ -111,11 +115,11 @@ export const useImageThumbnail = (
   isExternal?: boolean,
   version?: number,
   entry?: EntryKey,
-  revalidate = false,
+  mutable = false,
 ): string | null => {
   const path = content && isTauriRuntime() ? toLocalFilePath(content) : null;
   const fallback = content ? originalImageSrc(content, isExternal) : null;
-  return useThumbnail(images, path, version, fallback, entry, revalidate);
+  return useThumbnail(images, path, version, fallback, entry, mutable ? EXTERNAL_MAX_AGE_MS : undefined);
 };
 
 /** Empty string means the system has no video cover; null means still looking. */

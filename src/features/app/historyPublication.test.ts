@@ -15,6 +15,26 @@ function receivePage(history: ReturnType<typeof createHistoryPublication>, page:
   history.endQuery(revision);
 }
 
+test("repeated row changes bound the first-page read and a subsequent retry can publish", async () => {
+  const renders: HistoryPage[] = [];
+  const history = createHistoryPublication(() => true, page => renders.push(page));
+  const revision = history.startQuery();
+  let reads = 0;
+  await expect(history.readFirstPage(revision, 3, async () => {
+    const rows = history.current.rows;
+    history.updateRows(insertEntry(rows, row(++reads), null, false));
+    return rows;
+  })).rejects.toThrow("History changed");
+  expect(reads).toBe(3);
+  history.queryFailed(revision);
+  history.endQuery(revision);
+  const retry = history.startQuery();
+  const rows = await history.readFirstPage(retry, 3, async () => history.current.rows);
+  expect(rows?.map(entry => entry.id)).toEqual([3, 2, 1]);
+  expect(history.replaceQuery(retry, { rows: rows!, settledQuery: "", hasMore: false })).toBe(true);
+  expect(history.refreshPending).toBe(false);
+});
+
 test("a failed deferred query stays pending through the next show until a successful response", () => {
   let visible = true;
   const renders: HistoryPage[] = [];
