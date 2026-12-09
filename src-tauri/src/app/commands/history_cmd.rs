@@ -4,11 +4,10 @@ use crate::database::DbState;
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::repository::clipboard_repo::{
-    matches_type, ClipboardRepository, ClipboardSortMode, ConfirmedEntry, SqliteClipboardRepository,
+    ClipboardRepository, ClipboardSortMode, ConfirmedEntry, SqliteClipboardRepository,
     SELECTION_CHANGED,
 };
 use crate::infrastructure::repository::tag_repo::TagRepository;
-use crate::services::clipboard::entry_matches_search;
 use std::collections::{HashSet, VecDeque};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -284,6 +283,7 @@ pub fn search_clipboard_history(
     app_data: State<'_, AppDataDir>,
     search_term: String,
     limit: i32,
+    offset: Option<i32>,
     tag_only: Option<bool>,
     note_only: Option<bool>,
     content_type: Option<String>,
@@ -295,45 +295,11 @@ pub fn search_clipboard_history(
         return Ok(Vec::new());
     }
     let data_dir = app_data.0.lock().unwrap().clone();
-    let mut history = state.repo.search_filtered(
-        &search_term,
-        limit,
-        tag_only,
-        note_only,
-        content_type.as_deref(),
-    )?;
-
-    {
+    let mut history = {
         let items = session.0.lock().unwrap();
-        let needle = search_term.trim().to_lowercase();
-        let mut ids: HashSet<i64> = history.iter().map(|item| item.id).collect();
-        let mut matches: Vec<_> = items
-            .iter()
-            .filter(|item| matches_type(item, content_type.as_deref()))
-            .filter(|item| entry_matches_search(item, &search_term, tag_only, note_only))
-            .collect();
-        matches.sort_by(|a, b| ClipboardSortMode::Recent.compare(a, b));
-        history.extend(
-            matches
-                .into_iter()
-                .filter(|item| item.id == 0 || ids.insert(item.id))
-                .take(limit as usize)
-                .map(|item| {
-                    let mut result = item.clone();
-                    result.ocr_match = item.content_type == "image"
-                        && !needle.is_empty()
-                        && !tag_only
-                        && !note_only
-                        && item
-                            .ocr_text
-                            .as_deref()
-                            .is_some_and(|text| text.to_lowercase().contains(&needle));
-                    result
-                }),
-        );
-    }
-    history.sort_by(|a, b| ClipboardSortMode::Recent.compare(a, b));
-    history.truncate(limit as usize);
+        state.repo.search_page(&search_term, limit, offset.unwrap_or(0), tag_only, note_only,
+            content_type.as_deref(), items.iter().collect())?
+    };
     for item in &mut history {
         prepare_list_item(item, &data_dir);
     }

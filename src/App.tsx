@@ -15,7 +15,7 @@ import RecordingPauseBanner, { useRecordingPause } from "./features/app/Recordin
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
-import { blurPanelButtonOnShow, createPanelShows } from "./features/app/panelShows";
+import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows } from "./features/app/panelShows";
 import { useHistorySelection } from "./features/app/useHistorySelection";
 import { useSidePanel } from "./features/app/useSidePanel";
 import { usePasteActions } from "./features/app/usePasteActions";
@@ -474,14 +474,13 @@ const App = () => {
         const dialogOpen = hasOpenDialog();
         // A button left focused (the close button, Back) shows a focus ring when the panel reopens.
         blurPanelButtonOnShow(dialogOpen);
-        // Each opening starts unfiltered. The search text and open dialog stay in place.
         setTypeFilter(null);
         clearSelection();
         listRef.current?.resetForShow(show);
         if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
       }
       publishHistoryRef.current = true;
-      setLongHidden(hiddenAt.current !== null && Date.now() - hiddenAt.current > 5 * 60_000);
+      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, resetSearch));
       hiddenAt.current = null;
       reviseVisibility((revision) => revision + 1);
       setHistoryShow(show);
@@ -508,7 +507,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [cancelPreview, clearSelection, openQueuePanel]);
+  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;

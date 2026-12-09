@@ -34,6 +34,51 @@ fn ms(duration: Duration) -> f64 {
 }
 
 #[test]
+#[ignore = "measures search on 50,000 real SQLite rows"]
+fn history_search_latency() {
+    let dir = BenchDir::new();
+    let path = dir.0.join("clipboard.db");
+    let mut conn = init_db(path.to_str().unwrap()).unwrap();
+    seed_history(&mut conn, &dir.0, HISTORY_ROWS, 1_700_000_000_000).unwrap();
+    conn.execute_batch("DROP INDEX idx_history_media_content").unwrap();
+    drop(conn);
+    let start = Instant::now();
+    let conn = init_db(path.to_str().unwrap()).unwrap();
+    eprintln!("existing library open and media index: {:.2} ms", ms(start.elapsed()));
+    eprintln!("FTS5 compiled: {}", conn.query_row("SELECT sqlite_compileoption_used('ENABLE_FTS5')", [], |r| r.get::<_, bool>(0)).unwrap());
+    let conn = Arc::new(Mutex::new(conn));
+    let repo = SqliteClipboardRepository::new(conn.clone());
+    measure_search(&repo);
+    let start = Instant::now();
+    let mut batches = 0;
+    let mut worst = Duration::ZERO;
+    while {
+        let batch = Instant::now();
+        let count = crate::infrastructure::repository::history_search_index::fill_batch(&conn.lock().unwrap()).unwrap();
+        worst = worst.max(batch.elapsed());
+        count != 0
+    } { batches += 1; }
+    let bytes: u64 = conn.lock().unwrap().query_row("SELECT (SELECT page_count FROM pragma_page_count('temp')) *
+        (SELECT page_size FROM pragma_page_size('temp'))", [], |r| r.get(0)).unwrap();
+    eprintln!("index built in {:.2} ms, batches={batches}, longest batch {:.2} ms, temp bytes={bytes}", ms(start.elapsed()), ms(worst));
+    measure_search(&repo);
+}
+
+fn measure_search(repo: &SqliteClipboardRepository) {
+    for (query, kind) in [("zzzz_nomatch", None), ("gamma", None), ("document", Some("file")), ("gamma TextEdit", None)] {
+        let mut samples = Vec::new();
+        let mut hits = 0;
+        for index in 0..21 {
+            let start = Instant::now();
+            hits = repo.search_filtered(query, 81, false, false, kind).unwrap().len();
+            if index > 0 { samples.push(ms(start.elapsed())); }
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("search {query:?} {kind:?} hits={hits} median={:.2} p95={:.2} ms", samples[9], samples[18]);
+    }
+}
+
+#[test]
 #[ignore = "seeds and reads a 50,000-row SQLite database"]
 fn history_page_scaling() {
     let dir = BenchDir::new();

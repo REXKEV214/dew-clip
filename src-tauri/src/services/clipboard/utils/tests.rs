@@ -102,7 +102,8 @@ fn session_search_matches_file_names_and_skips_parent_paths() {
     for entry in [&single, &multiple, &video] {
         assert!(!entry_matches_search(entry, "parent-only", false, false));
     }
-    assert!(!entry_matches_search(&multiple, "first.txt\n报告", false, false));
+    assert!(entry_matches_search(&multiple, "first.txt\n报告", false, false));
+    assert!(entry_matches_search(&multiple, "notes 报告", false, false));
     assert!(!entry_matches_search(&multiple, "报告", false, true));
     assert!(!entry_matches_search(&video, "报告", true, false));
 }

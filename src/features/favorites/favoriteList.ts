@@ -12,11 +12,9 @@ export const inTab = (item: FavoriteItem, tab: FavoriteTab) =>
 export const matchesFavoriteSearch = (item: FavoriteItem, query: string): boolean => {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
-  const matches = (value: string) => value.toLowerCase().includes(needle);
-  if (matches(item.title ?? "") || (item.tags ?? []).some(matches)) return true;
-  return isEditableEntry(item.content_type)
-    ? matches(item.content) || matches(item.preview)
-    : item.paths.some((path) => matches(fileName(path)));
+  const fields = [item.title ?? "", ...(item.tags ?? []), ...(isEditableEntry(item.content_type)
+    ? [item.content, item.preview] : item.paths.map(fileName))].map((value) => value.toLowerCase());
+  return needle.split(/\s+/u).every((word) => fields.some((field) => field.includes(word)));
 };
 
 export const matchesVisible = (item: FavoriteItem, tab: FavoriteTab, tag: string | null, query = "") =>

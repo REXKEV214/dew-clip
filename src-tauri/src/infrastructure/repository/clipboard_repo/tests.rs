@@ -364,6 +364,93 @@ fn search_preserves_matching_fields_order_and_limit_without_duplicate_tag_rows()
 }
 
 #[test]
+fn search_matches_every_word_across_fields_and_pins_before_limiting() {
+    let repo = search_repository("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<350)
+        INSERT INTO clipboard_history(id,content_type,content,source_app,timestamp,sort_at,preview,is_pinned)
+        SELECT i,'text','docker compose -f prod.yml ÜBER','Привет',i,i,'',i=1 FROM n;");
+    assert_eq!(search_ids(&repo, "prod docker", 2, false, false), [1, 350]);
+    assert_eq!(search_ids(&repo, "über ПРИВЕТ", 2, false, false), [1, 350]);
+    assert!(search_ids(&repo, "docker missing", 5, false, false).is_empty());
+    let mut session = repo.get_entry_by_id(350).unwrap().unwrap();
+    session.id = -1;
+    session.sort_at = 251;
+    let mut pages = Vec::new();
+    for offset in (0..400).step_by(80) {
+        pages.extend(repo.search_page("docker привет", 80, offset, false, false, None, vec![&session])
+            .unwrap().into_iter().map(|row| row.id));
+    }
+    let mut expected = vec![1];
+    for id in (2..=350).rev() {
+        expected.push(id);
+        if id == 251 { expected.push(-1); }
+    }
+    assert_eq!(pages, expected);
+}
+
+#[test]
+fn trigram_search_tracks_edits_sensitive_tags_and_other_connections() {
+    use crate::infrastructure::repository::history_search_index::{candidates, fill_batch};
+    let path = std::env::temp_dir().join(format!("dewclip-search-{}.db", uuid::Uuid::new_v4()));
+    let db = Arc::new(Mutex::new(crate::database::init_db(path.to_str().unwrap()).unwrap()));
+    let repo = SqliteClipboardRepository::new(db.clone());
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch("INSERT INTO clipboard_history (id,content_type,content,source_app,preview,timestamp)
+            VALUES(1,'text','Original ÜBER 中文','Notes','',1),(2,'text','Original','Code','',2);").unwrap();
+        assert!(candidates(&conn, &["original"]).unwrap().is_none());
+        while fill_batch(&conn).unwrap() != 0 {}
+        assert_eq!(candidates(&conn, &["original"]).unwrap().unwrap().len(), 2);
+        assert!(candidates(&conn, &["中文"]).unwrap().is_none());
+        conn.execute("UPDATE clipboard_history SET content='Updated Original ÜBER 中文' WHERE id=1", []).unwrap();
+        assert!(candidates(&conn, &["updated"]).unwrap().unwrap().contains(&1));
+        conn.execute("INSERT INTO entry_tags VALUES(2,'sensitive')", []).unwrap();
+        while fill_batch(&conn).unwrap() != 0 {}
+        assert_eq!(conn.query_row("SELECT count(*) FROM history_trigrams WHERE rowid=2", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+    assert_eq!(search_ids(&repo, "über 中文", 80, false, false), [1]);
+    assert_eq!(search_ids(&repo, "中文", 80, false, false), [1]);
+    assert_eq!(search_ids(&repo, "original", 80, false, false), [2, 1]);
+    let other = Connection::open(&path).unwrap();
+    assert_eq!(other.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'history_trigrams%'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    other.execute("UPDATE clipboard_history SET content='external change' WHERE id=1", []).unwrap();
+    assert_eq!(search_ids(&repo, "external", 80, false, false), [1]);
+    while fill_batch(&db.lock().unwrap()).unwrap() != 0 {}
+    assert_eq!(search_ids(&repo, "original", 80, false, false), [2]);
+    drop(other);
+    drop(repo);
+    drop(db);
+    let reopened = crate::database::init_db(path.to_str().unwrap()).unwrap();
+    while fill_batch(&reopened).unwrap() != 0 {}
+    let repo = SqliteClipboardRepository::new(Arc::new(Mutex::new(reopened)));
+    assert_eq!(search_ids(&repo, "external", 80, false, false), [1]);
+    drop(repo);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn media_capture_matches_exact_paths_even_with_an_old_hash() {
+    let repo = search_repository("INSERT INTO clipboard_history
+        (id,content_type,content,content_hash,source_app,preview,timestamp)
+        VALUES (1,'file','/downloads/report',42,'Finder','',1),
+               (2,'video','/downloads/report',0,'Finder','',2);");
+    let conn = repo.conn.lock().unwrap();
+    assert_eq!(repo.find_by_content_with_conn(&conn, "/downloads/report", Some("file")).unwrap(), Some(1));
+    assert_eq!(repo.find_by_content_with_conn(&conn, "/downloads/report", Some("video")).unwrap(), Some(2));
+    assert_eq!(repo.find_by_content_with_conn(&conn, "/downloads/reports", Some("file")).unwrap(), None);
+}
+
+#[test]
+fn words_can_match_recognized_image_text_and_application_together() {
+    let repo = search_repository("INSERT INTO clipboard_history
+        (content_type,content,source_app,preview,timestamp,ocr_text)
+        VALUES ('image','image.png','Preview','','1','ЭКРАН снимок');");
+    let hits = repo.search_filtered("preview экран", 5, false, false, None).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].ocr_match);
+    assert!(!repo.search_filtered("preview", 5, false, false, None).unwrap()[0].ocr_match);
+}
+
+#[test]
 fn general_search_matches_file_and_video_names_with_type_filters() {
     let repo = search_repository(
         r#"
@@ -527,6 +614,11 @@ fn search_ranks_encrypted_full_text_before_a_full_plaintext_page() {
              VALUES (2, 'rich_text', ?1, 'App', 2, 2, 'early preview')",
         [cipher],
     ).unwrap();
+    {
+        let conn = repo.conn.lock().unwrap();
+        while crate::infrastructure::repository::history_search_index::fill_batch(&conn).unwrap() != 0 {}
+        assert_eq!(conn.query_row("SELECT count(*) FROM history_trigrams WHERE rowid=2", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
     let hits = repo.search_filtered("needle", 1, false, false, Some("text")).unwrap();
     assert_eq!(hits[0].id, 2);
     assert_eq!(hits[0].content.chars().count(), 2001);

@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use urlencoding::decode;
 
+mod search;
+
 struct StoredCapture {
     content: String,
     preview: String,
@@ -192,9 +194,9 @@ const DECODED_PREVIEW: &str =
     "CASE WHEN preview GLOB 'enc1:*' OR preview GLOB 'plain:*' OR preview GLOB 'dpapi:*'
           THEN dewclip_decode(preview) ELSE preview END";
 
-fn history_columns() -> String {
+fn history_columns(id_column: &str) -> String {
     format!(
-        "id, content_type,
+        "{id_column} AS id, content_type,
          CASE WHEN content_type IN ('text','code','url','rich_text') AND instr(content, char(0)) = 0
               THEN substr({DECODED_CONTENT}, 1, 2001) ELSE {DECODED_CONTENT} END,
          source_app, sort_at, {DECODED_PREVIEW}, is_pinned, tags, use_count,
@@ -206,12 +208,23 @@ fn history_columns() -> String {
 fn register_history_functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("dewclip_ocr_hits", 2, flags, |ctx| {
+        let words: Arc<Vec<String>> = ctx.get_or_create_aux(1, |value| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(serde_json::from_str(value.as_str()?)?)
+        })?;
+        let text = ctx.get_raw(0).as_str()?.to_lowercase();
+        let hits: Vec<_> = words.iter().filter(|word| text.contains(word.as_str())).collect();
+        Ok((!hits.is_empty()).then(|| serde_json::to_string(&hits).unwrap()))
+    })?;
     conn.create_scalar_function("dewclip_decode", 1, flags, |ctx| {
         Ok(encryption::decrypt_stored_value(ctx.get_raw(0).as_str()?).ok())
     })?;
     conn.create_scalar_function("dewclip_decodable", 1, flags, |ctx| {
         let value = ctx.get_raw(0).as_str()?;
         Ok(!encryption::is_encrypted_value(value) || encryption::decrypt_stored_value(value).is_ok())
+    })?;
+    conn.create_scalar_function("dewclip_lower", 1, flags, |ctx| {
+        Ok(ctx.get_raw(0).as_str_or_null()?.map(str::to_lowercase))
     })?;
     conn.create_scalar_function("dewclip_file_names_match", 2, flags, |ctx| {
         let content = ctx.get_raw(0).as_str_or_null()?;
@@ -532,7 +545,7 @@ impl SqliteClipboardRepository {
 
     fn history_page_sql(kind: Option<&str>, mode: ClipboardSortMode) -> String {
         let order = mode.order_clause();
-        let columns = history_columns();
+        let columns = history_columns("id");
         let filter = type_filter_sql(kind);
         format!(
             "SELECT {columns}, 0 FROM clipboard_history
@@ -692,65 +705,6 @@ impl SqliteClipboardRepository {
         result.map_err(|e| e.to_string())
     }
 
-    pub fn search_filtered(
-        &self,
-        query: &str,
-        limit: i32,
-        tag_only: bool,
-        note_only: bool,
-        kind: Option<&str>,
-    ) -> Result<Vec<ClipboardEntry>, String> {
-        let term = query.trim().to_lowercase();
-        if limit <= 0 || (term.is_empty() && (tag_only || !note_only)) {
-            return Ok(Vec::new());
-        }
-        let escaped = term
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        let term_pattern = format!("%{escaped}%");
-        let ocr_match =
-            "content_type = 'image' AND COALESCE(ocr_text LIKE :pattern ESCAPE '\\', 0)";
-        let condition = if tag_only {
-            "EXISTS(SELECT 1 FROM entry_tags WHERE entry_id = ch.id AND tag COLLATE NOCASE = :term)"
-                .to_owned()
-        } else if note_only {
-            "TRIM(note) != '' AND note LIKE :pattern ESCAPE '\\'".to_owned()
-        } else {
-            format!(
-                "((content_type IN ('text','code','url','rich_text')
-                    AND (({DECODED_CONTENT}) LIKE :pattern ESCAPE '\\'
-                         OR ({DECODED_PREVIEW}) LIKE :pattern ESCAPE '\\'))
-                  OR (content_type IN ('file','video') AND dewclip_file_names_match({DECODED_CONTENT}, :term))
-                  OR ({ocr_match}) OR source_app LIKE :pattern ESCAPE '\\'
-                  OR note LIKE :pattern ESCAPE '\\'
-                  OR EXISTS(SELECT 1 FROM entry_tags WHERE entry_id = ch.id AND tag LIKE :pattern ESCAPE '\\'))"
-            )
-        };
-        let ocr_match = if tag_only || note_only {
-            "0"
-        } else {
-            ocr_match
-        };
-        let columns = history_columns();
-        let filter = type_filter_sql(kind);
-        let sql = format!(
-            "SELECT {columns}, ({ocr_match}) FROM clipboard_history ch
-             WHERE {filter} AND {condition} AND {HISTORY_READABLE}
-             ORDER BY sort_at DESC, id DESC LIMIT :limit"
-        );
-        let conn = self.history_connection()?;
-        let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-        let rows = if tag_only {
-            stmt.query_map(rusqlite::named_params! { ":kind": kind, ":term": term, ":limit": limit }, Self::list_row)
-        } else if note_only {
-            stmt.query_map(rusqlite::named_params! { ":kind": kind, ":pattern": term_pattern, ":limit": limit }, Self::list_row)
-        } else {
-            stmt.query_map(rusqlite::named_params! { ":kind": kind, ":pattern": term_pattern, ":term": term, ":limit": limit }, Self::list_row)
-        }.map_err(|e| e.to_string())?;
-        rows.collect::<rusqlite::Result<_>>()
-            .map_err(|e| e.to_string())
-    }
 
     pub fn save_with_conn(
         &self,
@@ -1535,6 +1489,14 @@ impl SqliteClipboardRepository {
 
         let hash = calc_text_hash(content) as i64;
 
+        if matches!(content_type, Some("file" | "video")) {
+            return conn.query_row(
+                "SELECT id FROM clipboard_history WHERE content_type=?1 AND content_hash=?2
+                 UNION ALL SELECT id FROM clipboard_history
+                 WHERE content_type IN ('file','video') AND content_type=?1 AND content=?3 LIMIT 1",
+                params![content_type, hash, content], |row| row.get(0),
+            ).optional().map_err(|error| error.to_string());
+        }
         if let Some(ct) = content_type {
             let mut stmt = conn.prepare(
                 "SELECT id FROM clipboard_history \
@@ -1573,10 +1535,14 @@ impl SqliteClipboardRepository {
     ) -> crate::error::AppResult<Vec<EntryIdentity>> {
         let tx = conn.unchecked_transaction()?;
         let identities: Vec<_> = {
+            let activity = if cutoff.is_some() {
+                "AND sort_at < ?1 AND last_used_at < ?1 AND created_at < ?1"
+            } else {
+                "AND ?1 IS NULL"
+            };
             let mut stmt = tx.prepare_cached(&format!(
-                "SELECT id, created_at FROM clipboard_history AS history
-                 WHERE {DELETABLE_HISTORY}
-                   AND (?1 IS NULL OR MAX(sort_at, last_used_at, created_at) < ?1)
+                "SELECT id, created_at FROM clipboard_history AS history INDEXED BY idx_clipboard_history_recent
+                 WHERE {DELETABLE_HISTORY} {activity}
                  ORDER BY sort_at ASC, id ASC LIMIT ?2",
             ))?;
             let rows = stmt.query_map(params![cutoff, batch_size], |row| {

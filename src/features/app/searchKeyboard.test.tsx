@@ -475,8 +475,9 @@ test("a video card highlights its matching basename and renders its current shor
       searchTerm={searchTerm}
     />
   ));
-  renderCard("report", 3);
+  renderCard("report notes", 3);
   expect(host.querySelector(".card-file-name mark")?.textContent).toBe("Report");
+  expect(host.querySelector(".card-app-name mark")?.textContent).toBe("Notes");
   expect(host.querySelector(".card.is-search-hit")).not.toBeNull();
   expect(host.querySelector(".card-shortcut")?.textContent).toBe("⌘3");
   renderCard("parent-only");

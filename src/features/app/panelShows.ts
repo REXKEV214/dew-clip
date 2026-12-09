@@ -3,6 +3,12 @@ export function blurPanelButtonOnShow(dialogOpen: boolean) {
   if (!dialogOpen && focused instanceof HTMLButtonElement) focused.blur();
 }
 
+export function clearSearchAfterLongHide(hiddenAt: number | null, clear: () => void) {
+  if (hiddenAt === null || Date.now() - hiddenAt <= 5 * 60_000) return false;
+  clear();
+  return true;
+}
+
 /** The native shown event can precede WebKit's visibility change. */
 export function createPanelShows(
   resume: (show: AbortSignal, reset: boolean) => void,

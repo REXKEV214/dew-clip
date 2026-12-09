@@ -1,9 +1,19 @@
 // @vitest-environment happy-dom
 import { expect, test } from "vitest";
-import { blurPanelButtonOnShow, createPanelShows } from "./panelShows";
+import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows } from "./panelShows";
 import { hasOpenDialog } from "./useKeyboard";
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+test("reopening preserves a recent search and clears it after a long absence", () => {
+  const form = document.createElement("form");
+  const search = form.appendChild(document.createElement("input"));
+  search.value = "docker prod";
+  expect(clearSearchAfterLongHide(Date.now() - 60_000, () => form.reset())).toBe(false);
+  expect(search.value).toBe("docker prod");
+  expect(clearSearchAfterLongHide(Date.now() - 301_000, () => form.reset())).toBe(true);
+  expect(search.value).toBe("");
+});
 
 test("a late WebKit hidden notification postpones the native show's reset exactly once", async () => {
   const resets: boolean[] = [];

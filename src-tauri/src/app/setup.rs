@@ -134,6 +134,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     crate::app::commands::thumbnail_cmd::init_thumbnail_cache(app.handle());
     crate::app::data_directory::prepare_session(&app_dir)?;
     setup_state(app, conn_arc.clone(), &settings, app_dir.clone());
+    crate::infrastructure::repository::history_search_index::start(conn_arc.clone());
     #[cfg(target_os = "macos")]
     app.manage(LoginItemAccess::new(
         &app.config().identifier,
