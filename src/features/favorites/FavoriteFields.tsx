@@ -131,7 +131,7 @@ export function FavoriteFields({
             <button
               type="button"
               className="favorite-tag-chip-remove"
-              aria-label={t("favorites_tag_remove").replace("{tag}", tag)}
+              aria-label={t("favorites_tag_remove").replace("{tag}", () => tag)}
               disabled={disabled}
               onClick={(event) => {
                 event.stopPropagation();
@@ -153,7 +153,7 @@ export function FavoriteFields({
               type="button"
               className="favorite-tag-suggestion"
               title={tag}
-              aria-label={t("favorites_tag_add").replace("{tag}", tag)}
+              aria-label={t("favorites_tag_add").replace("{tag}", () => tag)}
               disabled={disabled || atLimit}
               onClick={() => addTags([tag])}
             >

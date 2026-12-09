@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
@@ -194,7 +194,8 @@ test.each([
 });
 
 const DialogWithLiveTarget = ({ snapshot }: { snapshot: UpdateSnapshot }) => {
-  const { release, select } = useUpdateDialogTarget(snapshot);
+  const { release, select, receiveSnapshot } = useUpdateDialogTarget();
+  useEffect(() => receiveSnapshot(snapshot), [receiveSnapshot, snapshot]);
   return (
     <>
       <button onClick={() => { if (snapshot.latest) select({ version: snapshot.latest.version }); }}>View</button>

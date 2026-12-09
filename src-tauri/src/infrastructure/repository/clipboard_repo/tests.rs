@@ -2,6 +2,52 @@ use super::*;
 use crate::database::ENCRYPT_PREFIX;
 use crate::infrastructure::repository::migrations::run_migrations;
 
+#[test]
+fn thousands_of_attachment_names_match_literal_url_and_html_forms() {
+    let root = std::env::temp_dir().join(format!("dewclip-attachments-{}", uuid::Uuid::new_v4()));
+    let folder = root.join("attachments");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut paths: Vec<_> = (0_u64..8192)
+        .map(|n| folder.join(format!("img_{:016x}.png", crate::database::stable_bytes_hash(&n.to_le_bytes()))))
+        .collect();
+    paths.extend(["first & second.png", "photo & cover.png"].map(|name| folder.join(name)));
+    for path in &paths {
+        std::fs::File::create(path).unwrap();
+    }
+    let repo = search_repository("");
+    let conn = repo.conn.lock().unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    tx.execute("INSERT INTO clipboard_history (content_type, content, html_content, timestamp, source_app, preview)
+        VALUES ('rich_text', ?1, ?2, 1, 'Notes', '')",
+        params![paths[8191].to_str().unwrap(), "<img src='first%20%26%20second.png'><img src='photo &amp; cover.png'>"],
+    ).unwrap();
+    SqliteClipboardRepository::queue_attachment_deletions(&tx, &paths, 0).unwrap();
+    tx.commit().unwrap();
+    repo.sweep_attachment_deletions(&conn, &root, Vec::new(), std::iter::empty()).unwrap();
+    let remaining: HashSet<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(remaining, paths[8191..].iter().cloned().collect());
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM pending_attachment_deletions", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn batched_attachment_names_distinguish_image_backup_directories() {
+    let paths: Vec<_> = (0..132).map(|n| {
+        PathBuf::from(format!("attachments/img_{n:016x}/原图 & copy.png"))
+    }).collect();
+    let names = AttachmentNames::new(&paths).unwrap();
+    let mut found = HashSet::new();
+    for (index, value) in [
+        (2, "img_0000000000000002/原图 & copy.png"),
+        (65, "img_0000000000000041/%E5%8E%9F%E5%9B%BE%20%26%20copy.png"),
+        (130, "img_0000000000000082/原图 &amp; copy.png"),
+    ] {
+        names.references(value, &mut found);
+        assert_eq!(found, HashSet::from([index]));
+        found.clear();
+    }
+}
+
 fn search_repository(fixture: &str) -> SqliteClipboardRepository {
     let conn = Connection::open_in_memory().expect("open database");
     run_migrations(&conn).expect("migrate database");
@@ -67,7 +113,7 @@ fn captured_and_edited_text_keep_literal_storage_prefixes() {
                 .content,
             value
         );
-        repo.update_entry_content_with_conn(&conn, id, "dpapi:edit", "plain:preview")
+        repo.update_entry_content_with_conn(&conn, id, "dpapi:edit", "plain:preview", None)
             .unwrap();
         let edited = repo.get_entry_by_id_with_conn(&conn, id).unwrap().unwrap();
         assert_eq!(edited.content, "dpapi:edit");
@@ -154,7 +200,7 @@ fn ocr_writeback_rejects_a_reused_id_and_an_edited_image() {
     let conn = repo.conn.lock().unwrap();
     let version =
         EntryVersion::from_entry(&repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap());
-    repo.update_entry_content_with_conn(&conn, 1, "/after.png", "")
+    repo.update_entry_content_with_conn(&conn, 1, "/after.png", "", None)
         .unwrap();
     assert_eq!(repo.get_ocr_text_with_conn(&conn, 1).unwrap(), None);
     assert!(!repo
@@ -188,7 +234,7 @@ fn remote_image_writeback_updates_only_the_original_html() {
     let version = EntryVersion::from_entry(&entry);
     let html = entry.html_content.unwrap();
     let updated = repo
-        .store_capture_html(&conn, &version, &html, r#"<img src="local.png">"#.into())
+        .store_capture_html(&conn, &version, &html, r#"<img src="local.png">"#.into(), None)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -197,13 +243,13 @@ fn remote_image_writeback_updates_only_the_original_html() {
     );
     assert_eq!(updated.content, "caption");
     assert!(repo
-        .store_capture_html(&conn, &version, &html, "obsolete".into())
+        .store_capture_html(&conn, &version, &html, "obsolete".into(), None)
         .unwrap()
         .is_none());
-    repo.update_entry_content_with_conn(&conn, 1, "edited", "edited")
+    repo.update_entry_content_with_conn(&conn, 1, "edited", "edited", None)
         .unwrap();
     assert!(repo
-        .store_capture_html(&conn, &version, &html, "obsolete".into())
+        .store_capture_html(&conn, &version, &html, "obsolete".into(), None)
         .unwrap()
         .is_none());
 }
@@ -313,7 +359,7 @@ fn an_edited_image_is_not_found_as_its_original() {
     let conn = repo.conn.lock().unwrap();
     let id = repo.save_with_conn(&conn, &entry, None, None).unwrap();
 
-    repo.update_entry_content_with_conn(&conn, id, &edited, "").unwrap();
+    repo.update_entry_content_with_conn(&conn, id, &edited, "", None).unwrap();
 
     assert_eq!(repo.find_by_content_with_conn(&conn, &original, Some("image")).unwrap(), None);
     assert_eq!(repo.find_by_content_with_conn(&conn, &edited, Some("image")).unwrap(), Some(id));
@@ -333,6 +379,93 @@ fn search_preserves_matching_fields_order_and_limit_without_duplicate_tag_rows()
         search_ids(&repo, "needle", 0, false, false),
         Vec::<i64>::new()
     );
+}
+
+#[test]
+fn search_matches_every_word_across_fields_and_pins_before_limiting() {
+    let repo = search_repository("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<350)
+        INSERT INTO clipboard_history(id,content_type,content,source_app,timestamp,sort_at,preview,is_pinned)
+        SELECT i,'text','docker compose -f prod.yml ÜBER','Привет',i,i,'',i=1 FROM n;");
+    assert_eq!(search_ids(&repo, "prod docker", 2, false, false), [1, 350]);
+    assert_eq!(search_ids(&repo, "über ПРИВЕТ", 2, false, false), [1, 350]);
+    assert!(search_ids(&repo, "docker missing", 5, false, false).is_empty());
+    let mut session = repo.get_entry_by_id(350).unwrap().unwrap();
+    session.id = -1;
+    session.sort_at = 251;
+    let mut pages = Vec::new();
+    for offset in (0..400).step_by(80) {
+        pages.extend(repo.search_page("docker привет", 80, offset, false, false, None, vec![&session])
+            .unwrap().into_iter().map(|row| row.id));
+    }
+    let mut expected = vec![1];
+    for id in (2..=350).rev() {
+        expected.push(id);
+        if id == 251 { expected.push(-1); }
+    }
+    assert_eq!(pages, expected);
+}
+
+#[test]
+fn trigram_search_tracks_edits_sensitive_tags_and_other_connections() {
+    use crate::infrastructure::repository::history_search_index::{candidates, fill_batch};
+    let path = std::env::temp_dir().join(format!("dewclip-search-{}.db", uuid::Uuid::new_v4()));
+    let db = Arc::new(Mutex::new(crate::database::init_db(path.to_str().unwrap()).unwrap()));
+    let repo = SqliteClipboardRepository::new(db.clone());
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch("INSERT INTO clipboard_history (id,content_type,content,source_app,preview,timestamp)
+            VALUES(1,'text','Original ÜBER 中文','Notes','',1),(2,'text','Original','Code','',2);").unwrap();
+        assert!(candidates(&conn, &["original"]).unwrap().is_none());
+        while fill_batch(&conn).unwrap() != 0 {}
+        assert_eq!(candidates(&conn, &["original"]).unwrap().unwrap().len(), 2);
+        assert!(candidates(&conn, &["中文"]).unwrap().is_none());
+        conn.execute("UPDATE clipboard_history SET content='Updated Original ÜBER 中文' WHERE id=1", []).unwrap();
+        assert!(candidates(&conn, &["updated"]).unwrap().unwrap().contains(&1));
+        conn.execute("INSERT INTO entry_tags VALUES(2,'sensitive')", []).unwrap();
+        while fill_batch(&conn).unwrap() != 0 {}
+        assert_eq!(conn.query_row("SELECT count(*) FROM history_trigrams WHERE rowid=2", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+    assert_eq!(search_ids(&repo, "über 中文", 80, false, false), [1]);
+    assert_eq!(search_ids(&repo, "中文", 80, false, false), [1]);
+    assert_eq!(search_ids(&repo, "original", 80, false, false), [2, 1]);
+    let other = Connection::open(&path).unwrap();
+    assert_eq!(other.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'history_trigrams%'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    other.execute("UPDATE clipboard_history SET content='external change' WHERE id=1", []).unwrap();
+    assert_eq!(search_ids(&repo, "external", 80, false, false), [1]);
+    while fill_batch(&db.lock().unwrap()).unwrap() != 0 {}
+    assert_eq!(search_ids(&repo, "original", 80, false, false), [2]);
+    drop(other);
+    drop(repo);
+    drop(db);
+    let reopened = crate::database::init_db(path.to_str().unwrap()).unwrap();
+    while fill_batch(&reopened).unwrap() != 0 {}
+    let repo = SqliteClipboardRepository::new(Arc::new(Mutex::new(reopened)));
+    assert_eq!(search_ids(&repo, "external", 80, false, false), [1]);
+    drop(repo);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn media_capture_matches_exact_paths_even_with_an_old_hash() {
+    let repo = search_repository("INSERT INTO clipboard_history
+        (id,content_type,content,content_hash,source_app,preview,timestamp)
+        VALUES (1,'file','/downloads/report',42,'Finder','',1),
+               (2,'video','/downloads/report',0,'Finder','',2);");
+    let conn = repo.conn.lock().unwrap();
+    assert_eq!(repo.find_by_content_with_conn(&conn, "/downloads/report", Some("file")).unwrap(), Some(1));
+    assert_eq!(repo.find_by_content_with_conn(&conn, "/downloads/report", Some("video")).unwrap(), Some(2));
+    assert_eq!(repo.find_by_content_with_conn(&conn, "/downloads/reports", Some("file")).unwrap(), None);
+}
+
+#[test]
+fn words_can_match_recognized_image_text_and_application_together() {
+    let repo = search_repository("INSERT INTO clipboard_history
+        (content_type,content,source_app,preview,timestamp,ocr_text)
+        VALUES ('image','image.png','Preview','','1','ЭКРАН снимок');");
+    let hits = repo.search_filtered("preview экран", 5, false, false, None).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].ocr_match);
+    assert!(!repo.search_filtered("preview", 5, false, false, None).unwrap()[0].ocr_match);
 }
 
 #[test]
@@ -499,6 +632,11 @@ fn search_ranks_encrypted_full_text_before_a_full_plaintext_page() {
              VALUES (2, 'rich_text', ?1, 'App', 2, 2, 'early preview')",
         [cipher],
     ).unwrap();
+    {
+        let conn = repo.conn.lock().unwrap();
+        while crate::infrastructure::repository::history_search_index::fill_batch(&conn).unwrap() != 0 {}
+        assert_eq!(conn.query_row("SELECT count(*) FROM history_trigrams WHERE rowid=2", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
     let hits = repo.search_filtered("needle", 1, false, false, Some("text")).unwrap();
     assert_eq!(hits[0].id, 2);
     assert_eq!(hits[0].content.chars().count(), 2001);
@@ -607,11 +745,11 @@ fn conditional_writebacks_reject_a_reused_id_and_image_edits_clear_ocr() {
                  (id, content_type, content, source_app, timestamp, created_at, preview, ocr_text)
              VALUES (1, 'image', '/tmp/before.png', 'Preview', 20, 20, 'before', 'old image text');",
     );
-    assert!(!repo.update_entry_content_if_current(1, 10, "/tmp/other.png", "stale").unwrap());
+    assert!(!repo.update_entry_content_if_current(1, 10, "/tmp/other.png", "stale", None).unwrap());
     assert!(!repo.set_ocr_text_if_current(1, 10, "stale").unwrap());
     assert_eq!(repo.get_entry_content(1).unwrap().as_deref(), Some("/tmp/before.png"));
     assert_eq!(repo.get_ocr_text(1).unwrap().as_deref(), Some("old image text"));
-    assert!(repo.update_entry_content_if_current(1, 20, "/tmp/after.png", "current").unwrap());
+    assert!(repo.update_entry_content_if_current(1, 20, "/tmp/after.png", "current", None).unwrap());
     assert_eq!(repo.get_ocr_text(1).unwrap(), None);
     assert!(repo.set_ocr_text_if_current(1, 20, "updated text").unwrap());
     assert_eq!(repo.get_ocr_text(1).unwrap().as_deref(), Some("updated text"));
@@ -652,6 +790,35 @@ fn clear_history_keeps_files_when_a_deleted_row_cannot_be_read() {
     assert!(image.exists());
     assert_eq!(conn.query_row("SELECT count(*) FROM clipboard_history", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn named_finder_backups_survive_relocation_and_are_swept_independently() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("attachments");
+    let source = root.path().join("Photo.png");
+    let repo = search_repository("");
+    let conn = repo.conn.lock().unwrap();
+    let mut paths = Vec::new();
+    for size in [8, 16] {
+        image::RgbImage::new(size, size).save(&source).unwrap();
+        let (path, hash) = crate::database::copy_named_image(&source, &dir, None).unwrap();
+        conn.execute("INSERT INTO clipboard_history (content_type, content, content_hash, timestamp, source_app, preview, is_external)
+            VALUES ('image', ?, ?, 1, 'Finder', '', 1)", params![path.to_str().unwrap(), hash]).unwrap();
+        let old_path = root.path().join("old").join(path.strip_prefix(root.path()).unwrap());
+        assert_eq!(crate::database::resolve_entry_file_path(old_path.to_str().unwrap(), root.path()).as_ref(), Some(&path));
+        paths.push(path);
+    }
+    let renamed = root.path().join("Second name.png");
+    std::fs::copy(&source, &renamed).unwrap();
+    let (same_pixels, hash) = crate::database::copy_named_image(&renamed, &dir, None).unwrap();
+    assert_eq!(repo.find_image_capture_candidate(&conn, same_pixels.to_str().unwrap(), Some(hash)).unwrap(), None);
+    assert_eq!(repo.find_image_capture_candidate(&conn, paths[1].to_str().unwrap(), Some(hash)).unwrap(), Some(2));
+    repo.delete_with_conn(&conn, 1, Some(root.path())).unwrap();
+    repo.sweep_attachment_deletions(&conn, root.path(), Vec::new(), std::iter::empty()).unwrap();
+    assert!(!paths[0].exists());
+    assert!(paths[1].is_file());
+    assert!(source.is_file());
 }
 
 #[test]
@@ -763,10 +930,10 @@ fn delayed_editor_save_keeps_a_replacement_unchanged() {
         "INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, created_at, preview)
              VALUES (1, 'text', 'new copy', 'Notes', 20, 20, 'new copy');",
     );
-    assert!(!repo.update_entry_content_if_current(1, 10, "old editor text", "old editor text").unwrap());
+    assert!(!repo.update_entry_content_if_current(1, 10, "old editor text", "old editor text", None).unwrap());
     assert_eq!(repo.get_entry_content(1).unwrap().as_deref(), Some("new copy"));
     assert_eq!(repo.get_entry_content_at(1, Some(10)).unwrap(), None);
-    assert!(repo.update_entry_content_if_current(1, 20, "edited text", "edited text").unwrap());
+    assert!(repo.update_entry_content_if_current(1, 20, "edited text", "edited text", None).unwrap());
     assert_eq!(repo.get_entry_content_at(1, Some(20)).unwrap().as_deref(), Some("edited text"));
 }
 

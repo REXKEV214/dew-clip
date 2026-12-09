@@ -50,7 +50,9 @@ describe("matchedExcerpt", () => {
     const body = `${"earlier text\n".repeat(20)}Before the 报告 [Final] after it`;
     expect(matchedExcerpt(body, "报告 [final]")).toEqual([
       { text: "Before the ", match: false },
-      { text: "报告 [Final]", match: true },
+      { text: "报告", match: true },
+      { text: " ", match: false },
+      { text: "[Final]", match: true },
       { text: " after it", match: false },
     ]);
     expect(matchedExcerpt(body, "missing")).toBeNull();

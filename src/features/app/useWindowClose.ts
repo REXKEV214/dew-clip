@@ -2,7 +2,8 @@ import { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { ConfirmDialogState, Translate } from "../../shared/types";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
-import { hasOpenDialog, isField, isRecordingHotkey } from "./useKeyboard";
+import { hasOpenDialog, isField } from "./useKeyboard";
+import { isRecordingHotkey } from "../../shared/lib/blockBrowserAccelerators";
 
 export interface UnsavedChangesHandle {
   hasUnsavedChanges: () => boolean;

@@ -35,10 +35,11 @@ describe("favorite search", () => {
       preview: "An item shipped",
       content: "It is expected to arrive tomorrow.",
     };
-    for (const query of [" ORDER ", "upp", "售后", "SHIPPED", "TOMORROW", " "]) {
+    for (const query of [" ORDER ", "upp", "售后", "SHIPPED", "TOMORROW", "售后  tomorrow\torder", " "]) {
       expect(matchesFavoriteSearch(phrase, query)).toBe(true);
     }
     expect(matchesFavoriteSearch(phrase, "missing")).toBe(false);
+    expect(matchesFavoriteSearch(phrase, "tomorrow missing")).toBe(false);
   });
 
   it("matches any file basename, including images and videos", () => {

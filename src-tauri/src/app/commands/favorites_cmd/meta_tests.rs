@@ -32,6 +32,21 @@ fn rich(conn: &Connection) -> repo::Favorite {
 }
 
 #[test]
+fn renaming_a_tag_updates_every_matching_favorite_and_merges_duplicates() {
+    let mut conn = db();
+    let a = add_text(&conn, "hello", "Greeting", &tags(&["work", "Project"]), 1).unwrap();
+    let b = rich(&conn);
+    repo::set_meta(&conn, &b, "Rich", &tags(&["work", "Other"]), 1).unwrap();
+    super::rename_tag(&mut conn, "work", "Project").unwrap();
+    assert_eq!(repo::get(&conn, a.id).unwrap().unwrap().tags, ["Project"]);
+    let updated = repo::get(&conn, b.id).unwrap().unwrap();
+    assert_eq!(updated.tags, ["Project", "Other"]);
+    assert_eq!(updated.title, "Rich");
+    assert_eq!(updated.html_content, b.html_content);
+    assert!(super::rename_tag(&mut conn, "Project", " ").is_err());
+}
+
+#[test]
 fn adding_keeps_title_and_tags_and_refuses_the_same_text() {
     let conn = db();
     let saved = add_text(&conn, "hello", " Greeting ", &tags(&["work"]), 1).unwrap();
@@ -120,7 +135,13 @@ fn stale_rows_are_ignored_and_deleted_and_deletes_cascade() {
         [favorite.id],
     )
     .unwrap();
+    conn.execute_batch("PRAGMA query_only=ON").unwrap();
     let listed = repo::list(&conn).unwrap();
+    assert!(listed[0].html_content.is_none());
+    assert!(repo::get(&conn, favorite.id).unwrap().unwrap().html_content.is_some());
+    conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+    assert_eq!(meta_rows(&conn), 1);
+    crate::infrastructure::repository::migrations::run_migrations(&conn).unwrap();
     assert_eq!((listed[0].title.as_str(), listed[0].tags.len()), ("", 0));
     assert_eq!(meta_rows(&conn), 0);
 
@@ -139,7 +160,7 @@ fn stale_rows_are_ignored_and_deleted_and_deletes_cascade() {
 #[test]
 fn titles_and_tags_of_an_encrypted_favorite_are_encrypted() {
     use crate::infrastructure::encryption;
-    let conn = db();
+    let mut conn = db();
     let secret = repo::insert_with_protection(
         &conn,
         &NewFavorite { content_type: "text", content: "secret", html_content: None, preview: "secret", source_app: "" },
@@ -155,6 +176,11 @@ fn titles_and_tags_of_an_encrypted_favorite_are_encrypted() {
     assert!(encryption::is_modern_ciphertext(&stored_tags));
     let read = repo::get(&conn, secret.id).unwrap().unwrap();
     assert_eq!((read.title.as_str(), read.tags.clone()), ("Bank", tags(&["pin"])));
+    super::rename_tag(&mut conn, "pin", "private").unwrap();
+    assert_eq!(repo::get(&conn, secret.id).unwrap().unwrap().tags, ["private"]);
+    let stored: String = conn.query_row("SELECT tags FROM favorite_meta WHERE favorite_id = ?1",
+        [secret.id], |row| row.get(0)).unwrap();
+    assert!(encryption::is_modern_ciphertext(&stored));
 
     // A plain favorite that later turns sensitive takes its title along.
     let plain = add_text(&conn, "later", "Visible", &tags(&["x"]), 3).unwrap();

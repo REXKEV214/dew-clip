@@ -12,6 +12,7 @@ const REMOTE_IMAGE_TIMEOUT_SECS: u64 = 4;
 const REMOTE_IMAGE_REDIRECTS: usize = 8;
 
 fn normalize_remote_img_url(src: &str) -> Option<reqwest::Url> {
+    let src = html_escape::decode_html_entities(src);
     if src.chars().any(char::is_control) {
         return None;
     }
@@ -96,14 +97,41 @@ impl ValidatedImageAddresses {
     }
 }
 
-impl reqwest::dns::Resolve for ValidatedImageAddresses {
-    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let addresses: reqwest::dns::Addrs = Box::new(self.0.clone().into_iter());
-        Box::pin(async move { Ok(addresses) })
+#[derive(Default)]
+struct ImageResolver(std::sync::Mutex<Option<(String, ValidatedImageAddresses)>>);
+
+impl reqwest::dns::Resolve for ImageResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let addresses = self.0.lock().unwrap().as_ref()
+            .filter(|(host, _)| host.eq_ignore_ascii_case(name.as_str()))
+            .map(|(_, addresses)| addresses.0.clone());
+        Box::pin(async move {
+            let addresses = addresses.ok_or("unvalidated image host")?;
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+struct ImageDownloader {
+    client: reqwest::blocking::Client,
+    resolver: Arc<ImageResolver>,
+}
+
+impl ImageDownloader {
+    fn new() -> reqwest::Result<Self> {
+        let resolver = Arc::new(ImageResolver::default());
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(REMOTE_IMAGE_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(resolver.clone())
+            .build()?;
+        Ok(Self { client, resolver })
     }
 }
 
 fn fetch_remote_image(
+    downloader: &std::cell::OnceCell<reqwest::Result<ImageDownloader>>,
     mut url: reqwest::Url,
     max_bytes: usize,
     enabled: &AtomicBool,
@@ -113,18 +141,14 @@ fn fetch_remote_image(
             return None;
         }
         let addresses = validate_remote_url_and_resolve(&url)?;
-        // Pin this hop to the checked DNS answers. A forwarding proxy would resolve it again.
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(REMOTE_IMAGE_TIMEOUT_SECS))
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(addresses))
-            .build()
-            .ok()?;
+        let downloader = downloader.get_or_init(ImageDownloader::new).as_ref().ok()?;
+        // All requests in this capture run serially. A new connection may only
+        // resolve this hop's hostname to the addresses just validated for it.
+        *downloader.resolver.0.lock().unwrap() = Some((url.host_str()?.into(), addresses));
         if !enabled.load(Ordering::Relaxed) {
             return None;
         }
-        let response = client.get(url.clone()).header("Accept", "image/*").send().ok()?;
+        let response = downloader.client.get(url.clone()).header("Accept", "image/*").send().ok()?;
         match response.status().as_u16() {
             301 | 302 | 303 | 307 | 308 if hop < REMOTE_IMAGE_REDIRECTS => {
                 let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
@@ -165,6 +189,7 @@ pub(crate) fn localize_remote_images(
 ) -> String {
     const MAX_IMAGES: usize = 8;
     let attachments = data_dir.map(|dir| dir.join("attachments"));
+    let downloader = std::cell::OnceCell::new();
     let mut images = std::collections::HashMap::new();
     let mut remaining_bytes = super::super::MAX_PIPELINE_HTML_BYTES.saturating_sub(html.len());
     html_image_sources()
@@ -173,7 +198,8 @@ pub(crate) fn localize_remote_images(
                 return caps[0].to_string();
             };
             if images.len() < MAX_IMAGES && !images.contains_key(&url) {
-                let source = fetch_remote_image(url.clone(), max_bytes, enabled).and_then(|(bytes, ext)| {
+                let source = fetch_remote_image(&downloader, url.clone(), max_bytes, enabled)
+                    .and_then(|(bytes, ext)| {
                     if let Some(attachments) = &attachments {
                         let _writer = crate::database::ATTACHMENT_WRITERS.read().unwrap();
                         let target =
@@ -224,6 +250,12 @@ mod remote_image_tests {
     use super::*;
 
     #[test]
+    fn signed_url_decodes_html_attribute_entities() {
+        let url = normalize_remote_img_url("https://example.com/image?size=20&amp;signature=a%2Bb").unwrap();
+        assert_eq!(url.query(), Some("size=20&signature=a%2Bb"));
+    }
+
+    #[test]
     fn only_https_image_urls_without_credentials_are_accepted() {
         for invalid in [
             "http://example.com/a.png", "ftp://example.com/a.png", "javascript:alert(1)",
@@ -270,6 +302,7 @@ mod remote_image_tests {
             assert!(validate_remote_url_and_resolve(&next).is_none());
         }
         assert!(fetch_remote_image(
+            &std::cell::OnceCell::new(),
             normalize_remote_img_url("https://127.0.0.1/a.png").unwrap(),
             1024,
             &AtomicBool::new(true),
@@ -283,7 +316,9 @@ mod remote_image_tests {
         let private = "192.168.0.9:443".parse().unwrap();
         assert!(ValidatedImageAddresses::new(Vec::new()).is_none());
         assert!(ValidatedImageAddresses::new(vec![public, private]).is_none());
-        let resolver = ValidatedImageAddresses::new(vec![public]).unwrap();
+        let resolver = ImageResolver::default();
+        *resolver.0.lock().unwrap() = Some(("example.com".into(), ValidatedImageAddresses::new(vec![public]).unwrap()));
+        assert!(tauri::async_runtime::block_on(resolver.resolve("other.example".parse().unwrap())).is_err());
         let addresses = tauri::async_runtime::block_on(resolver.resolve("example.com".parse().unwrap())).unwrap();
         assert_eq!(addresses.collect::<Vec<_>>(), [public]);
     }

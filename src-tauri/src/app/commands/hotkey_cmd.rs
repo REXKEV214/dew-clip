@@ -81,14 +81,14 @@ fn register_unique_shortcut(
     registered: &mut HashSet<String>,
 ) -> AppResult<()> {
     let shortcut = parse_shortcut(hotkey).ok_or_else(|| {
-        AppError::Validation(format!("快捷键格式不正确，请重新设置。\n当前：{hotkey}"))
+        AppError::Validation(format!("hotkey_invalid_format: {hotkey}"))
     })?;
     let key = format!("{shortcut:?}");
     if registered.insert(key) {
         app_handle
             .global_shortcut()
             .register(shortcut)
-            .map_err(|e| AppError::Internal(format!("快捷键设置失败，请换一组按键。\n当前：{hotkey}\n详情：{e}")))?;
+            .map_err(|e| AppError::Internal(format!("hotkey_occupied: {hotkey} ({e})")))?;
     }
     Ok(())
 }
@@ -148,6 +148,20 @@ fn apply_registered_hotkeys(app_handle: &AppHandle, main_hotkey: &str, sequentia
     first_error.map_or(Ok(()), Err)
 }
 
+pub(super) fn run_shortcut_action(
+    app: &AppHandle, action: impl FnOnce(&AppHandle) -> AppResult<()> + Send + 'static,
+) -> AppResult<()> {
+    let (reply, result) = std::sync::mpsc::sync_channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || { let _ = reply.send(action(&handle)); })?;
+    result.recv().map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+fn apply_shortcuts_on_main(app: &AppHandle, main: &str, sequential: &str) -> AppResult<()> {
+    let (main, sequential) = (main.to_owned(), sequential.to_owned());
+    run_shortcut_action(app, move |app| apply_registered_hotkeys(app, &main, &sequential))
+}
+
 /// `sync_registered_hotkeys` for background threads. The shortcut plugin
 /// holds its lock while it waits for the main thread, and the main thread
 /// takes that lock to deliver a hotkey press, so a press at the wrong moment
@@ -159,14 +173,18 @@ pub fn sync_registered_hotkeys_on_main_thread(app_handle: &AppHandle) {
     });
 }
 
-#[tauri::command]
+// Serialize registration, persistence and rollback across the two shortcuts.
+static SHORTCUT_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[tauri::command(async)]
 pub fn register_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult<()> {
+    let _write = SHORTCUT_WRITES.lock().unwrap();
     validate_close_window_shortcut(&hotkey)?;
     let settings = app_handle.state::<SettingsState>();
     let previous = settings.main_hotkey.lock().unwrap().clone();
     let sequential = settings.sequential_paste_hotkey.lock().unwrap().clone();
     validate_distinct_hotkeys(&hotkey, &sequential)?;
-    let result = apply_registered_hotkeys(&app_handle, &hotkey, &sequential).and_then(|()| {
+    let result = apply_shortcuts_on_main(&app_handle, &hotkey, &sequential).and_then(|()| {
         app_handle
             .state::<DbState>()
             .settings_repo
@@ -174,7 +192,7 @@ pub fn register_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult<()> {
             .map_err(AppError::from)
     });
     if let Err(error) = result {
-        if let Err(restore_error) = apply_registered_hotkeys(&app_handle, &previous, &sequential) {
+        if let Err(restore_error) = apply_shortcuts_on_main(&app_handle, &previous, &sequential) {
             return Err(AppError::Internal(format!("{error}\n{restore_error}")));
         }
         crate::app::hooks::update_recording_flags(false);
@@ -187,8 +205,9 @@ pub fn register_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_sequential_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult<()> {
+    let _write = SHORTCUT_WRITES.lock().unwrap();
     validate_close_window_shortcut(&hotkey)?;
     let settings = app_handle.state::<SettingsState>();
     let main = settings.main_hotkey.lock().unwrap().clone();
@@ -199,11 +218,11 @@ pub fn set_sequential_hotkey(app_handle: AppHandle, hotkey: String) -> AppResult
 
     let previous = settings.sequential_paste_hotkey.lock().unwrap().clone();
     let recording = IS_RECORDING.load(Ordering::SeqCst);
-    let result = (if recording { Ok(()) } else { apply_registered_hotkeys(&app_handle, &main, &hotkey) })
+    let result = (if recording { Ok(()) } else { apply_shortcuts_on_main(&app_handle, &main, &hotkey) })
         .and_then(|()| app_handle.state::<DbState>().settings_repo.set("app.sequential_hotkey", &hotkey).map_err(AppError::from));
     if let Err(error) = result {
         if !recording {
-            apply_registered_hotkeys(&app_handle, &main, &previous)?;
+            apply_shortcuts_on_main(&app_handle, &main, &previous)?;
         }
         return Err(error);
     }
@@ -276,14 +295,14 @@ pub fn test_hotkey_available(
     }
     if is_typing_hotkey(&hotkey) && !(allow_typing.unwrap_or(false) && is_shift_letter_hotkey(&hotkey)) {
         return Err(AppError::Validation(
-            "快捷键需要包含 Ctrl、Option/Alt 或 Command/Win。".to_string(),
+            "hotkey_modifier_required".to_string(),
         ));
     }
 
     let normalized = hotkey.replace("Win", "Super");
     let shortcut = normalized
         .parse::<Shortcut>()
-        .map_err(|_| AppError::Validation("请重新设置快捷键组合。".to_string()))?;
+        .map_err(|_| AppError::Validation("hotkey_invalid_format".to_string()))?;
 
     let settings = app_handle.state::<SettingsState>();
     let main = settings.main_hotkey.lock().unwrap().clone();
@@ -308,9 +327,9 @@ pub fn test_hotkey_available(
         Err(e) => {
             let err_str = format!("{:?}", e);
             let user_msg = if err_str.contains("AlreadyRegistered") {
-                "该快捷键已被其他程序占用".to_string()
+                "hotkey_in_use".to_string()
             } else {
-                "快捷键不可用".to_string()
+                "hotkey_occupied".to_string()
             };
             Err(AppError::Internal(user_msg))
         }
@@ -335,7 +354,11 @@ mod tests {
         for (wake, sequential) in [("Alt+V", "Option+v"), ("Option+v", "Alt+V"), ("Win+S", "Command+s")] {
             assert_eq!(super::validate_distinct_hotkeys(wake, sequential).unwrap_err().to_string(), "[validation] hotkey_conflict");
         }
-        assert!(super::validate_distinct_hotkeys("Alt+Z", "Alt+V").is_ok());
+        let wake = crate::database::DEFAULT_WAKE_HOTKEY;
+        assert!(super::parse_shortcut(wake).is_some());
+        assert!(super::should_register_main_hotkey(wake));
+        assert!(!super::is_typing_hotkey(wake));
+        assert!(super::validate_distinct_hotkeys(wake, "Alt+V").is_ok());
         assert!(super::validate_distinct_hotkeys("", "").is_ok());
     }
     #[test]

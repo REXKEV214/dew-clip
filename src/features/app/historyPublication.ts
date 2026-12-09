@@ -35,6 +35,15 @@ export function createHistoryPublication(canPublish: () => boolean, publish: (pa
     isCurrentQueryPublished(page: HistoryPage, query: string) {
       return !refreshPending && current === page && page.settledQuery === query;
     },
+    async readFirstPage(revision: number, attempts: number, read: () => Promise<ClipboardEntry[]>) {
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const before = rowsRevision;
+        const rows = await read();
+        if (revision !== queryRevision) return null;
+        if (before === rowsRevision) return rows;
+      }
+      throw new Error("History changed during each first-page request");
+    },
     startQuery() {
       firstPageRequest = ++queryRevision;
       return queryRevision;

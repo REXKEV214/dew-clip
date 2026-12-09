@@ -439,14 +439,12 @@ pub fn build_entry_preview(
     }
 }
 
+pub(crate) fn file_names(content: &str) -> impl Iterator<Item = &str> {
+    content.lines().filter_map(|path| path.trim().rsplit(['/', '\\']).find(|part| !part.is_empty()))
+}
+
 pub(crate) fn file_names_match(content: &str, needle_lower: &str) -> bool {
-    !needle_lower.is_empty()
-        && content.lines().any(|path| {
-            path.trim()
-                .rsplit(['/', '\\'])
-                .find(|part| !part.is_empty())
-                .is_some_and(|name| name.to_lowercase().contains(needle_lower))
-        })
+    !needle_lower.is_empty() && file_names(content).any(|name| name.to_lowercase().contains(needle_lower))
 }
 
 pub fn entry_matches_search(
@@ -461,7 +459,7 @@ pub fn entry_matches_search(
         if term.is_empty() {
             return false;
         }
-        return entry.tags.iter().any(|t| t.eq_ignore_ascii_case(&term));
+        return entry.tags.iter().any(|t| t.to_lowercase() == term);
     }
 
     if note_only {
@@ -475,39 +473,17 @@ pub fn entry_matches_search(
         return note.to_lowercase().contains(&term);
     }
 
-    if term.is_empty() {
-        return false;
-    }
-
-    if entry
-        .ocr_text
-        .as_deref()
-        .is_some_and(|text| text.to_lowercase().contains(&term))
-    {
-        return true;
-    }
-
-    if entry.tags.iter().any(|t| t.to_lowercase().contains(&term)) {
-        return true;
-    }
-
-    if entry.source_app.to_lowercase().contains(&term) {
-        return true;
-    }
-
-    if entry.note.to_lowercase().contains(&term) {
-        return true;
-    }
-
-    if matches!(entry.content_type.as_str(), "file" | "video") {
-        return file_names_match(&entry.content, &term);
-    }
-
-    is_text_type(&entry.content_type)
-        && (entry.content.to_lowercase().contains(&term)
-            || entry.preview.to_lowercase().contains(&term)
-            || (entry.content_type == "rich_text" && entry.preview.trim().is_empty()
-                && derive_rich_text_content(&entry.content, entry.html_content.as_deref()).to_lowercase().contains(&term)))
+    !term.is_empty() && term.split_whitespace().all(|word| {
+        entry.source_app.to_lowercase().contains(word)
+            || entry.tags.iter().any(|t| t.to_lowercase().contains(word))
+            || entry.note.to_lowercase().contains(word)
+            || (entry.content_type == "image" && entry.ocr_text.as_ref().is_some_and(|text| text.to_lowercase().contains(word)))
+            || (matches!(entry.content_type.as_str(), "file" | "video") && file_names_match(&entry.content, word))
+            || (is_text_type(&entry.content_type)
+                && (entry.content.to_lowercase().contains(word) || entry.preview.to_lowercase().contains(word)
+                    || (entry.content_type == "rich_text" && entry.preview.trim().is_empty()
+                        && derive_rich_text_content(&entry.content, entry.html_content.as_deref()).to_lowercase().contains(word))))
+    })
 }
 
 fn table_row_has_visible_content(row_html: &str) -> bool {

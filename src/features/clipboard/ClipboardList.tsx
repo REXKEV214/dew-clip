@@ -1,5 +1,7 @@
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Virtuoso, type Components, type VirtuosoHandle } from "react-virtuoso";
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Virtuoso, type Components, type ListProps, type VirtuosoHandle } from "react-virtuoso";
+import type { HistorySelection } from "../app/useHistorySelection";
+import { indexOfEntry } from "../batch/batchSelection";
 import type { ReactNode } from "react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import { historyViewport, nudgeHistoryPaint, resetHistoryScroll, watchHistoryViewport } from "./historyViewport";
@@ -29,7 +31,7 @@ interface ClipboardListProps {
   loading: boolean;
   show: AbortSignal | null;
   queryReady: boolean;
-  selectedIndex: number | null;
+  historySelection: HistorySelection;
   selection: CardSelection;
   onLoadMore: () => void;
   renderItem: (item: ClipboardEntry, index: number, selection: CardSelection) => ReactNode;
@@ -43,6 +45,8 @@ interface ListContext {
 
 // Defined once: components created during render are remounted on every render.
 const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
+  List: forwardRef<HTMLDivElement, ListProps & { context?: ListContext }>(({ context: _context, ...props }, ref) =>
+    <div {...props} ref={ref} data-history-list="" />),
   // Room above the first card for its search glow, which would be cut off.
   Header: () => <div className="list-start" />,
   Footer: ({ context }) =>
@@ -53,7 +57,10 @@ const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
 const itemKey = (_index: number, item: ClipboardEntry) => `${item.id}:${item.created_at ?? 0}`;
 
 const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
-  ({ t, items, loaded, searching, hasMore, loading, show, queryReady, selectedIndex, selection, onLoadMore, renderItem }, ref) => {
+  ({ t, items, loaded, searching, hasMore, loading, show, queryReady, historySelection, selection, onLoadMore, renderItem }, ref) => {
+    const selected = useSyncExternalStore(historySelection.subscribe, historySelection.get);
+    const selectedIndex = useMemo(() => indexOfEntry(items, selected), [items, selected]);
+    const selectedId = selection.batchMode || selectedIndex === null ? undefined : items[selectedIndex]?.id;
     const virtuosoRef = useRef<VirtuosoHandle>(null);
     const scrollerRef = useRef<HTMLElement | null>(null);
     const scrolledFor = useRef<AbortSignal | null>(null);
@@ -112,7 +119,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
     const rangeChanged = useCallback(({ endIndex }: { endIndex: number }) => {
       if (endIndex >= items.length - 40) endReached();
     }, [endReached, items.length]);
-    const context = useMemo(() => ({ t, loading, selection }), [loading, selection, t]);
+    const context = useMemo(() => ({ t, loading, selection: { ...selection, selectedId } }), [loading, selectedId, selection, t]);
 
     if (loaded && items.length === 0) {
       return (

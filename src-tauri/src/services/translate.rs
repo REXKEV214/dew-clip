@@ -14,14 +14,16 @@ fn check_pair(source: &str, target: &str) -> Result<(), String> {
 }
 
 fn read_translation_config(state: &DbState) -> Result<TranslationConfig, String> {
-    config::get_config(&state.conn.lock().unwrap(), apple::supported())
+    let reader = state.repo.reader.lock().unwrap();
+    let snapshot = reader.unchecked_transaction().map_err(|_| "config_unavailable".to_string())?;
+    config::get_config(&snapshot, apple::supported())
 }
 
 #[tauri::command(async)]
 pub fn get_translation_config(_app: AppHandle, state: State<'_, DbState>) -> Result<TranslationConfig, String> {
     #[cfg(debug_assertions)]
     if let Some(result) = crate::app::history_diagnostics::with_measured_db_lock(
-        &_app, &state.conn, "get_translation_config", |conn| config::get_config(conn, apple::supported()),
+        &_app, &state.repo.reader, "get_translation_config", |conn| config::get_config(conn, apple::supported()),
     ) {
         return result;
     }
@@ -40,7 +42,7 @@ pub async fn save_translation_config(
     .map_err(|_| "config_unavailable".to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn translation_supported(state: State<'_, DbState>) -> bool {
     read_translation_config(&state).is_ok_and(|config| config.available)
 }

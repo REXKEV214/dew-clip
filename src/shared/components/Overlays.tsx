@@ -32,7 +32,8 @@ export const ConfirmDialog = ({
   cancelLabel: string;
   onClose: () => void;
 }) => (
-  <AppModal open={state.show} onClose={onClose} panelClassName="modal-panel glass-popover" ariaLabel={state.title}>
+  <AppModal open={state.show} onClose={onClose} onBlurGuardResult={state.onBlurGuardResult}
+    panelClassName="modal-panel glass-popover" ariaLabel={state.title}>
     <h3 className="modal-title">{state.title}</h3>
     <p className="modal-message">{state.message}</p>
     <div className="modal-actions">

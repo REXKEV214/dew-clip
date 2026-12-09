@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown } from "lucide-react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import { entryKey } from "../../shared/lib/clipboardTypes";
+import { useSubmission } from "../../shared/hooks/useSubmission";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
 import { withNativeDialog } from "../../shared/lib/focus";
 import { translationErrorMessage, type TranslationConfig } from "./config";
@@ -129,8 +130,9 @@ const TranslatePanel = ({
       .catch(onPasteFailed)
       .finally(onClose);
 
-  const sourceEmpty = !source || !source.trim();
-  const resultEmpty = busy || !result.trim();
+  const { submitting, submit } = useSubmission();
+  const sourceDisabled = submitting || !source?.trim();
+  const resultDisabled = submitting || busy || !result.trim();
 
   return (
     <div className="side-panel-body">
@@ -146,7 +148,7 @@ const TranslatePanel = ({
         <textarea
           className="glass-field edit-textarea translate-textarea"
           value={source ?? ""}
-          disabled={source === null}
+          disabled={source === null || submitting}
           spellCheck={false}
           onChange={(event) => setSource(event.target.value)}
         />
@@ -154,7 +156,7 @@ const TranslatePanel = ({
           <button
             type="button"
             className="glass-button is-compact"
-            disabled={sourceEmpty || busy}
+            disabled={sourceDisabled || busy}
             onClick={() => void run(source ?? "")}
           >
             <ArrowDown size={13} />
@@ -169,30 +171,30 @@ const TranslatePanel = ({
           className={`glass-field edit-textarea translate-textarea${error ? " has-error" : ""}`}
           value={busy ? "" : result}
           placeholder={busy ? t("translate_running") : error ?? ""}
-          disabled={busy}
+          disabled={busy || submitting}
           spellCheck={false}
           onChange={(event) => setResult(event.target.value)}
         />
       </div>
       <div className="panel-actions">
-        <button type="button" className="glass-button is-primary" disabled={resultEmpty} onClick={() => void pasteText(result)}>
+        <button type="button" className="glass-button is-primary" disabled={resultDisabled} onClick={() => void submit(() => pasteText(result))}>
           {t("translate_paste_result")}
         </button>
-        <button type="button" className="glass-button" disabled={sourceEmpty} onClick={() => void pasteText(source ?? "")}>
+        <button type="button" className="glass-button" disabled={sourceDisabled} onClick={() => void submit(() => pasteText(source ?? ""))}>
           {t("translate_paste_source")}
         </button>
         <button
           type="button"
           className="glass-button"
-          disabled={resultEmpty}
-          onClick={() => {
+          disabled={resultDisabled}
+          onClick={() => void submit(() =>
             invoke("add_manual_item", { content: result, contentType: "text", tags: [] })
               .then(() => {
                 pushToast(t("edit_saved_as"));
                 onClose();
               })
-              .catch((failure) => pushToast(t("save_failed") + String(failure), 3000));
-          }}
+              .catch((failure) => pushToast(t("save_failed") + String(failure), 3000))
+          )}
         >
           {t("translate_save_result")}
         </button>

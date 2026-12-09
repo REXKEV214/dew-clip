@@ -1,14 +1,18 @@
 // @vitest-environment happy-dom
-import { act, useRef, type ComponentProps } from "react";
+import { readFileSync } from "node:fs";
+import { act, lazy, Profiler, Suspense, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
 import { installBrowserAcceleratorBlocker } from "../../shared/lib/blockBrowserAccelerators";
 import type { ClipboardEntry, Locale } from "../../shared/types";
 import ClipboardCard from "../clipboard/ClipboardCard";
+import TypeTabs from "./TypeTabs";
+import PreviewPanel from "../preview/PreviewPanel";
 import AppHeader from "./AppHeader";
 import { HistorySearchBox, type SearchBoxHandle } from "./SearchBox";
 import { useKeyboard } from "./useKeyboard";
+import { useSidePanel } from "./useSidePanel";
 import { useHistorySelection } from "./useHistorySelection";
 import { useLiveSearchController } from "../../shared/hooks/useLiveSearch";
 import { useShortcutBadges } from "./useShortcutBadges";
@@ -18,6 +22,7 @@ import { ConfirmDialog } from "../../shared/components/Overlays";
 import AppModal from "../../shared/components/AppModal";
 import { useSpacePreview } from "../preview/useSpacePreview";
 
+const previewImage = `data:image/png;base64,${readFileSync("src/assets/logo.png").toString("base64")}`;
 const items: ClipboardEntry[] = [
   { id: 1, content_type: "text", content: "First", source_app: "Notes", timestamp: 1, preview: "", is_pinned: false },
   { id: 2, content_type: "text", content: "Second", source_app: "Notes", timestamp: 2, preview: "", is_pinned: false },
@@ -27,13 +32,21 @@ let host: HTMLDivElement;
 let root: Root;
 let uninstall: () => void;
 let used: string[];
+let commits: string[];
+
+function SelectionOutput({ model, text, badges, renders }: {
+  model: ReturnType<typeof useHistorySelection>; text: string; badges: boolean; renders: number;
+}) {
+  useSyncExternalStore(model.selection.subscribe, model.selection.get);
+  return <output data-badges={badges} data-selected={model.getSelectedIndex() ?? undefined} data-renders={renders}>{text}</output>;
+}
 
 const Harness = ({
   blocked = false, batch = false, settled = true, language = "en", rows = items,
-  unsaved = false, closingBlocked = false, dialogOpen = false,
+  unsaved = false, closingBlocked = false, dialogOpen = false, panel = null, profile = false,
 }: {
-  blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: ClipboardEntry[];
-  unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean;
+  profile?: boolean; blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: ClipboardEntry[];
+  unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean; panel?: "favorites" | "queue" | null;
 }) => {
   const t = (key: string) => translations[language][key as TranslationKey];
   const { confirmDialog, closeConfirm, openConfirm } = useOverlays(t);
@@ -43,19 +56,22 @@ const Harness = ({
   const field = useRef<SearchBoxHandle>(null);
   const pending = search.getDraft().trim() !== search.search || !settled;
   const badges = useShortcutBadges(!batch && !blocked);
-  const { selectedIndex, setSelectedIndex, clearSelection } = useHistorySelection(
+  const model = useHistorySelection(
     rows, search.search, null, Boolean(search.search) && !pending && !batch
   );
+  const { getSelectedIndex, setSelectedIndex, clearSelection } = model;
   const clear = () => {
     search.clear();
     clearSelection();
   };
+  const [previewOpen, setPreviewOpen] = useState(false);
   const cancelPreview = useSpacePreview({
+    open: previewOpen,
     enabled: true,
     items: rows,
-    selectedIndex,
-    onOpen: () => used.push("preview opened"),
-    onClose: () => used.push("panel restored"),
+    get selectedIndex() { return getSelectedIndex(); },
+    onOpen: () => { setPreviewOpen(true); used.push("preview opened"); },
+    onClose: () => { setPreviewOpen(false); used.push("panel restored"); },
   });
   const windowClose = useWindowClose({
     t, openConfirm, closeConfirm,
@@ -69,7 +85,7 @@ const Harness = ({
   useKeyboard({
     items: rows,
     enabled: !batch && !blocked,
-    selectedIndex,
+    get selectedIndex() { return getSelectedIndex(); },
     setSelectedIndex,
     typeFilter: null,
     setTypeFilter: noAction,
@@ -78,6 +94,7 @@ const Harness = ({
     copy: (entry) => used.push(`copy ${entry.id}`),
     remove: noAction,
     focusSearch: () => field.current?.focus(),
+    openSettings: () => used.push("settings opened"),
     searchPending: () => search.getDraft().trim() !== search.search || !settled,
     flushSearch: () => search.flush(search.getDraft()),
     isSearchComposing: search.isComposing,
@@ -86,7 +103,7 @@ const Harness = ({
       clear();
       return true;
     },
-    panel: batch ? "batch" : null,
+    panel: batch ? "batch" : panel,
     blocked,
     batchCount: 0,
     canSelectAll: settled,
@@ -96,19 +113,25 @@ const Harness = ({
   });
   return (
     <>
-      <AppHeader t={t} showSettings={false} isWindowPinned={false} pinMode="normal"
+      <Profiler id="header" onRender={(id) => commits.push(id)}><AppHeader t={t} showSettings={false} isWindowPinned={false} pinMode="normal"
         favoritesOpen={false} sequentialActive={false} sequentialCount={0} sequentialHotkey=""
         onBack={noAction} onToggleFavorites={noAction} onToggleSequential={noAction} onTogglePinned={noAction}
         onSelectPinMode={noAction} onCloseWindow={windowClose.requestCloseWindow} onClearHistory={noAction}
-        onOpenSettings={noAction} />
-      <HistorySearchBox
+        onOpenSettings={noAction} /></Profiler>
+      <Profiler id="search" onRender={(id) => commits.push(id)}><HistorySearchBox
         ref={field}
         t={(key) => translations[language][key as TranslationKey]}
         liveSearch={search}
         onClear={clear}
         settled={settled}
-      />
-      <output data-badges={badges} data-selected={selectedIndex ?? undefined} data-renders={renders.current}>{search.search}</output>
+      /></Profiler>
+      {profile && <>
+        <Profiler id="tabs" onRender={(id) => commits.push(id)}><TypeTabs t={t} value={null} onChange={noAction} /></Profiler>
+        <Profiler id="preview" onRender={(id) => commits.push(id)}>
+          <PreviewPanel t={t} entry={{ ...items[0]!, content_type: "image", content: previewImage }} />
+        </Profiler>
+      </>}
+      <SelectionOutput model={model} text={search.search} badges={badges} renders={renders.current} />
       <p>Preview text</p>
       <textarea aria-label="Editor" />
       <AppModal open={dialogOpen} onClose={noAction} ariaLabel="Open dialog"><button>Close</button></AppModal>
@@ -139,9 +162,43 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   used = [];
+  commits = [];
   // main.tsx installs the blocker before React mounts the app's listener.
   uninstall = installBrowserAcceleratorBlocker({ allowDevReload: false });
   root = createRoot(host);
+});
+
+test.each([true, false])("browser shortcuts reach the recorder with developer shortcuts enabled or disabled (%s)", allowDevReload => {
+  uninstall();
+  uninstall = installBrowserAcceleratorBlocker({ allowDevReload });
+  const recorder = document.createElement("div");
+  recorder.dataset.hotkeyRecording = "true";
+  host.append(recorder);
+  const received: string[] = [];
+  recorder.addEventListener("keydown", event => received.push(event.key));
+  for (const name of ["C", "r", "f", "0"]) {
+    expect(key(name, { metaKey: true, shiftKey: name === "C" }, recorder).defaultPrevented).toBe(true);
+  }
+  expect(received).toEqual(["C", "r", "f", "0"]);
+});
+
+test.each(["favorites", "queue"] as const)("Tab and Space stay available on %s panel controls", (kind) => {
+  mount({ panel: kind });
+  const panel = document.createElement("aside");
+  panel.className = "side-panel";
+  host.append(panel);
+  for (const tag of ["button", "a", "div", "span", "video"]) {
+    const control = document.createElement(tag);
+    if (tag === "a") control.setAttribute("href", "#");
+    if (tag === "video") control.setAttribute("controls", "");
+    if (tag === "div") control.setAttribute("role", "button");
+    if (tag === "span") control.setAttribute("role", "tab");
+    panel.append(control);
+    expect(key("Tab", {}, control).defaultPrevented).toBe(false);
+    expect(key("Tab", { shiftKey: true }, control).defaultPrevented).toBe(false);
+    expect(key(" ", { code: "Space" }, control).defaultPrevented).toBe(false);
+  }
+  expect(key("Tab", {}, input()).defaultPrevented).toBe(true);
 });
 
 afterEach(() => {
@@ -153,7 +210,26 @@ afterEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
 });
 
+test("arrow navigation only commits the selected list", () => {
+  mount({ profile: true });
+  commits.length = 0;
+  key("ArrowDown");
+  key("ArrowDown");
+  key("ArrowUp");
+  expect(commits).toEqual([]);
+});
+
 describe("the WebView keyboard listeners", () => {
+  test("Command+comma opens Settings and leaves composition and open dialogs alone", () => {
+    mount();
+    key(",", { metaKey: true, isComposing: true });
+    expect(used).toEqual([]);
+    expect(key(",", { metaKey: true }).defaultPrevented).toBe(true);
+    mount({ dialogOpen: true });
+    key(",", { metaKey: true });
+    expect(used).toEqual(["settings opened"]);
+  });
+
   test("Command+F focuses and selects the search term while WebView accelerators stay blocked", () => {
     mount();
     edit("existing");
@@ -278,6 +354,48 @@ describe("the WebView keyboard listeners", () => {
     expect(key("w", { metaKey: true }).defaultPrevented).toBe(true);
     expect(document.querySelector('[aria-modal="true"]')).toBeNull();
     expect(used).toEqual([]);
+  });
+
+  test("releasing Space before the preview module loads returns to the previous panel", async () => {
+    const LazyPreview = lazy(() => import("../preview/PreviewPanel"));
+    function Panels() {
+      const { panel, requestedKind, open, closePreview } = useSidePanel();
+      useSpacePreview({
+        enabled: true, items, selectedIndex: 0,
+        get open() { return requestedKind.current === "preview"; },
+        onOpen: () => open("preview"),
+        onClose: () => closePreview("favorites"),
+      });
+      return panel.kind === "preview"
+        ? <LazyPreview entry={items[0]} t={key => translations.en[key as TranslationKey]} />
+        : <button onClick={() => open("favorites")}>{panel.kind}</button>;
+    }
+    act(() => root.render(<Suspense fallback={null}><Panels /></Suspense>));
+    act(() => host.querySelector("button")!.click());
+    expect(key(" ", { code: "Space" }).defaultPrevented).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(260);
+      expect(host.querySelector("button")?.textContent).toBe("favorites");
+      window.dispatchEvent(new KeyboardEvent("keyup", { code: "Space", key: " " }));
+    });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.querySelector("button")?.textContent).toBe("favorites");
+  });
+
+  test("tapping Space keeps the preview open until tapped again, holding it closes on release", () => {
+    mount();
+    key("ArrowDown");
+    const down = () => key(" ", { code: "Space" });
+    const up = () => key(" ", { code: "Space" }, window, "keyup");
+    down(); advance(100); up();
+    expect(used).toEqual(["preview opened"]);
+    advance(400);
+    down(); up();
+    expect(used).toEqual(["preview opened", "panel restored"]);
+    down(); advance(300);
+    expect(used[2]).toBe("preview opened");
+    up();
+    expect(used[3]).toBe("panel restored");
   });
 
   test("closing while Space is held disarms preview before blur can restore another panel", () => {
@@ -475,8 +593,9 @@ test("a video card highlights its matching basename and renders its current shor
       searchTerm={searchTerm}
     />
   ));
-  renderCard("report", 3);
+  renderCard("report notes", 3);
   expect(host.querySelector(".card-file-name mark")?.textContent).toBe("Report");
+  expect(host.querySelector(".card-app-name mark")?.textContent).toBe("Notes");
   expect(host.querySelector(".card.is-search-hit")).not.toBeNull();
   expect(host.querySelector(".card-shortcut")?.textContent).toBe("⌘3");
   renderCard("parent-only");

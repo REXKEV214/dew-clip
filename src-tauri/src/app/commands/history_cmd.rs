@@ -4,11 +4,9 @@ use crate::database::DbState;
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::repository::clipboard_repo::{
-    matches_type, ClipboardRepository, ClipboardSortMode, ConfirmedEntry, SqliteClipboardRepository,
+    ClipboardRepository, ClipboardSortMode, ConfirmedEntry, SqliteClipboardRepository,
     SELECTION_CHANGED,
 };
-use crate::infrastructure::repository::tag_repo::TagRepository;
-use crate::services::clipboard::entry_matches_search;
 use std::collections::{HashSet, VecDeque};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -62,19 +60,21 @@ fn validate_and_repair_external_media(item: &mut ClipboardEntry, data_dir: &std:
 
 // async: off the main thread. Checking that files exist can be slow (many
 // files, a disconnected network share) and froze the UI on every list load.
-#[tauri::command(async)]
-pub fn get_clipboard_history(
+#[tauri::command]
+pub async fn get_clipboard_history(
     app: AppHandle,
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
-    app_data: State<'_, AppDataDir>,
     limit: i32,
     offset: i32,
     content_type: Option<String>,
     sort_mode: Option<String>,
 ) -> AppResult<Vec<ClipboardEntry>> {
-    let sort_mode = ClipboardSortMode::from_setting(sort_mode.as_deref());
-    history_page(&app, &state, &session, &app_data, limit, offset, content_type, sort_mode)
+    super::blocking(move || {
+        let state = app.state::<DbState>();
+        let session = app.state::<SessionHistory>();
+        let app_data = app.state::<AppDataDir>();
+        let sort_mode = ClipboardSortMode::from_setting(sort_mode.as_deref());
+        history_page(&app, &state, &session, &app_data, limit, offset, content_type, sort_mode)
+    }).await
 }
 
 /// One page of history (database and session entries merged) in `sort_mode`.
@@ -92,12 +92,12 @@ pub fn history_page(
     if limit <= 0 {
         return Ok(Vec::new());
     }
-    let mut history = {
-        let items = session.0.lock().unwrap();
+    let mut history = crate::infrastructure::encryption::read_with_key(|| {
+        let items = session.0.read().unwrap();
         #[cfg(debug_assertions)]
         let measured = if offset <= 0 {
             crate::app::history_diagnostics::with_measured_db_lock(
-                _app, &state.conn, "get_clipboard_history", |conn| {
+                _app, &state.repo.reader, "get_clipboard_history", |conn| {
                     state.repo.history_with_session_from(
                         conn, items.iter().collect(), limit, 0, content_type.as_deref(), sort_mode,
                     )
@@ -114,8 +114,8 @@ pub fn history_page(
             offset.max(0),
             content_type.as_deref(),
             sort_mode,
-        ))?
-    };
+        ))
+    })?;
     for item in &mut history {
         prepare_list_item(item, &data_dir);
     }
@@ -176,18 +176,20 @@ pub(crate) fn current_history_entry(
         let entry = app.state::<DbState>().repo.get_entry_by_id(identity.id)?;
         return Ok(entry.filter(|entry| identity.matches(entry)));
     }
-    Ok(app.state::<SessionHistory>().0.lock().unwrap().iter()
+    Ok(app.state::<SessionHistory>().0.read().unwrap().iter()
         .find(|entry| identity.matches(entry)).cloned())
 }
 
-#[tauri::command(async)]
-pub fn get_clipboard_list_entry(app: AppHandle, id: i64, created_at: i64) -> AppResult<Option<ClipboardEntry>> {
-    let mut entry = current_history_entry(&app, EntryIdentity { id, created_at })?;
-    if let Some(entry) = &mut entry {
-        let directory = app.state::<AppDataDir>().0.lock().unwrap().clone();
-        prepare_list_item(entry, &directory);
-    }
-    Ok(entry)
+#[tauri::command]
+pub async fn get_clipboard_list_entry(app: AppHandle, id: i64, created_at: i64) -> AppResult<Option<ClipboardEntry>> {
+    super::blocking(move || {
+        let mut entry = crate::infrastructure::encryption::read_with_key(|| current_history_entry(&app, EntryIdentity { id, created_at }))?;
+        if let Some(entry) = &mut entry {
+            let directory = app.state::<AppDataDir>().0.lock().unwrap().clone();
+            prepare_list_item(entry, &directory);
+        }
+        Ok(entry)
+    }).await
 }
 
 #[cfg(test)]
@@ -277,67 +279,37 @@ mod delete_selection_tests;
 
 // async: off the main thread. A search reads every row of a large history
 // (0.1-0.2 s at 100k entries) and froze typing and scrolling meanwhile.
-#[tauri::command(async)]
-pub fn search_clipboard_history(
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
-    app_data: State<'_, AppDataDir>,
+#[tauri::command]
+pub async fn search_clipboard_history(
+    app: AppHandle,
     search_term: String,
     limit: i32,
+    offset: Option<i32>,
     tag_only: Option<bool>,
     note_only: Option<bool>,
     content_type: Option<String>,
 ) -> AppResult<Vec<ClipboardEntry>> {
-    let tag_only = tag_only.unwrap_or(false);
-    let note_only = note_only.unwrap_or(false);
-    let limit = limit.max(0);
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-    let data_dir = app_data.0.lock().unwrap().clone();
-    let mut history = state.repo.search_filtered(
-        &search_term,
-        limit,
-        tag_only,
-        note_only,
-        content_type.as_deref(),
-    )?;
-
-    {
-        let items = session.0.lock().unwrap();
-        let needle = search_term.trim().to_lowercase();
-        let mut ids: HashSet<i64> = history.iter().map(|item| item.id).collect();
-        let mut matches: Vec<_> = items
-            .iter()
-            .filter(|item| matches_type(item, content_type.as_deref()))
-            .filter(|item| entry_matches_search(item, &search_term, tag_only, note_only))
-            .collect();
-        matches.sort_by(|a, b| ClipboardSortMode::Recent.compare(a, b));
-        history.extend(
-            matches
-                .into_iter()
-                .filter(|item| item.id == 0 || ids.insert(item.id))
-                .take(limit as usize)
-                .map(|item| {
-                    let mut result = item.clone();
-                    result.ocr_match = item.content_type == "image"
-                        && !needle.is_empty()
-                        && !tag_only
-                        && !note_only
-                        && item
-                            .ocr_text
-                            .as_deref()
-                            .is_some_and(|text| text.to_lowercase().contains(&needle));
-                    result
-                }),
-        );
-    }
-    history.sort_by(|a, b| ClipboardSortMode::Recent.compare(a, b));
-    history.truncate(limit as usize);
-    for item in &mut history {
-        prepare_list_item(item, &data_dir);
-    }
-    Ok(history)
+    super::blocking(move || {
+        let state = app.state::<DbState>();
+        let session = app.state::<SessionHistory>();
+        let app_data = app.state::<AppDataDir>();
+        let tag_only = tag_only.unwrap_or(false);
+        let note_only = note_only.unwrap_or(false);
+        let limit = limit.max(0);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let data_dir = app_data.0.lock().unwrap().clone();
+        let mut history = crate::infrastructure::encryption::read_with_key(|| {
+            let items = session.0.read().unwrap();
+            state.repo.search_page(&search_term, limit, offset.unwrap_or(0), tag_only, note_only,
+                content_type.as_deref(), items.iter().collect())
+        })?;
+        for item in &mut history {
+            prepare_list_item(item, &data_dir);
+        }
+        Ok(history)
+    }).await
 }
 
 // async for the same reason: deleting an image looks for other references
@@ -345,31 +317,38 @@ pub fn search_clipboard_history(
 #[tauri::command]
 pub async fn delete_clipboard_entry(
     app_handle: AppHandle,
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
-    app_data: State<'_, AppDataDir>,
     id: i64,
     created_at: i64,
+    is_pinned: Option<bool>,
 ) -> AppResult<()> {
     let _guard = PASTE_LOCK.lock().await;
     let identity = EntryIdentity { id, created_at };
-    if id > 0 {
+    let handle = app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || -> AppResult<_> {
+        let state = handle.state::<DbState>();
+        let session = handle.state::<SessionHistory>();
+        let app_data = handle.state::<AppDataDir>();
         let data_dir = app_data.0.lock().unwrap().clone();
-        if !state.repo.delete_if_current(identity, Some(&data_dir))? {
-            return Err(AppError::Validation(SELECTION_CHANGED.into()));
+        if let Some(is_pinned) = is_pinned {
+            let item = ConfirmedEntry { id, created_at, is_pinned };
+            delete_selection(&state.repo, &mut session.0.write().unwrap(), &[item], &data_dir)?;
+        } else {
+            if id > 0 && !state.repo.delete_if_current(identity, Some(&data_dir))? {
+                return Err(AppError::Validation(SELECTION_CHANGED.into()));
+            }
+            let mut items = session.0.write().unwrap();
+            let before = items.len();
+            items.retain(|item| !identity.matches(item));
+            if id <= 0 && items.len() == before {
+                return Err(AppError::Validation(SELECTION_CHANGED.into()));
+            }
         }
-    }
-    let removed_session = {
-        let mut items = session.0.lock().unwrap();
-        let before = items.len();
-        items.retain(|item| !identity.matches(item));
-        items.len() != before
-    };
-    if id <= 0 && !removed_session {
-        return Err(AppError::Validation(SELECTION_CHANGED.into()));
-    }
+        Ok(())
+    }).await.map_err(|error| AppError::Internal(error.to_string()))??;
     paste_queue::remove_deleted_items(&app_handle, |queued| queued == identity).await;
-    crate::services::clipboard::sweep_session_files(&app_handle);
+    let handle = app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::services::clipboard::sweep_session_files(&handle))
+        .await.map_err(|error| AppError::Internal(error.to_string()))?;
     let _ = app_handle.emit("clipboard-removed", identity);
     Ok(())
 }
@@ -423,25 +402,28 @@ pub(crate) fn delete_selection(
 #[tauri::command]
 pub async fn delete_clipboard_entries(
     app_handle: AppHandle,
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
-    app_data: State<'_, AppDataDir>,
     items: Vec<ConfirmedEntry>,
 ) -> AppResult<usize> {
     if items.is_empty() {
         return Ok(0);
     }
     let _guard = PASTE_LOCK.lock().await;
-    let data_dir = app_data.0.lock().unwrap().clone();
-    let deleted = {
-        let mut session_items = session.0.lock().unwrap();
-        delete_selection(&state.repo, &mut session_items, &items, &data_dir)?
-    };
-    {
-        let identities: HashSet<_> = items.iter().map(ConfirmedEntry::identity).collect();
-        paste_queue::remove_deleted_items(&app_handle, |queued| identities.contains(&queued)).await;
-    }
-    crate::services::clipboard::sweep_session_files(&app_handle);
+    let identities: HashSet<_> = items.iter().map(ConfirmedEntry::identity).collect();
+    let handle = app_handle.clone();
+    let deleted = tauri::async_runtime::spawn_blocking(move || -> AppResult<_> {
+        let state = handle.state::<DbState>();
+        let session = handle.state::<SessionHistory>();
+        let app_data = handle.state::<AppDataDir>();
+        let data_dir = app_data.0.lock().unwrap().clone();
+        {
+            let mut session_items = session.0.write().unwrap();
+            delete_selection(&state.repo, &mut session_items, &items, &data_dir)
+        }
+    }).await.map_err(|error| AppError::Internal(error.to_string()))??;
+    paste_queue::remove_deleted_items(&app_handle, |queued| identities.contains(&queued)).await;
+    let handle = app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::services::clipboard::sweep_session_files(&handle))
+        .await.map_err(|error| AppError::Internal(error.to_string()))?;
     let _ = app_handle.emit("clipboard-changed", ());
     Ok(deleted)
 }
@@ -455,7 +437,7 @@ pub fn get_clipboard_entry_states(
     ids: Vec<i64>,
 ) -> AppResult<Vec<ConfirmedEntry>> {
     let mut states: Vec<ConfirmedEntry> = {
-        let session_items = session.0.lock().unwrap();
+        let session_items = session.0.read().unwrap();
         ids.iter()
             .filter(|id| **id < 0)
             .filter_map(|id| session_items.iter().find(|entry| entry.id == *id))
@@ -475,125 +457,48 @@ pub fn get_clipboard_entry_states(
 #[tauri::command]
 pub async fn clear_clipboard_history(
     app_handle: AppHandle,
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
-    app_data: State<'_, AppDataDir>,
 ) -> AppResult<()> {
     let _guard = PASTE_LOCK.lock().await;
-    let data_dir = app_data.0.lock().unwrap().clone();
-    state.repo.clear(Some(&data_dir))?;
-    {
-        let mut session_items = session.inner().0.lock().unwrap();
-        session_items.retain(|item| item.is_pinned || !item.tags.is_empty());
-    }
-    crate::services::clipboard::sweep_session_files(&app_handle);
+    let handle = app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || -> AppResult<_> {
+        let state = handle.state::<DbState>();
+        let session = handle.state::<SessionHistory>();
+        let app_data = handle.state::<AppDataDir>();
+        let data_dir = app_data.0.lock().unwrap().clone();
+        state.repo.clear(Some(&data_dir))?;
+        {
+            let mut session_items = session.inner().0.write().unwrap();
+            session_items.retain(|item| item.is_pinned || !item.tags.is_empty());
+        }
+        crate::services::clipboard::sweep_session_files(&handle);
+        Ok(())
+    }).await.map_err(|error| AppError::Internal(error.to_string()))??;
     let _ = app_handle.emit("clipboard-changed", ());
     paste_queue::prune_deleted_items(&app_handle).await
 }
 
-#[tauri::command(async)]
-pub fn get_tag_items(state: State<'_, DbState>, tag: String) -> AppResult<Vec<ClipboardEntry>> {
-    let mut history = state
-        .tag_repo
-        .get_entries_by_tag(&tag)
-        .map_err(AppError::from)?;
-
-    for item in &mut history {
-        if (item.content_type == "text"
-            || item.content_type == "code"
-            || item.content_type == "url"
-            || item.content_type == "rich_text")
-            && item.content.chars().count() > 50000
-        {
-            item.content = format!(
-                "{}... [Content Truncated]",
-                item.content.chars().take(50000).collect::<String>()
-            );
-        }
-    }
-
-    Ok(history)
-}
-
 #[tauri::command]
-pub fn get_all_tags_info(
-    state: State<'_, DbState>,
-) -> AppResult<std::collections::HashMap<String, i32>> {
-    state.tag_repo.get_all_with_counts().map_err(AppError::from)
-}
-
-#[tauri::command]
-pub fn rename_tag_globally(
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
-    old_name: String,
-    new_name: String,
-) -> AppResult<()> {
-    {
-        let mut session_items = session.inner().0.lock().unwrap();
-        for item in session_items.iter_mut() {
-            for tag in item.tags.iter_mut() {
-                if *tag == old_name {
-                    *tag = new_name.clone();
-                }
-            }
-            item.tags.sort();
-            item.tags.dedup();
-        }
-    }
-
-    state
-        .tag_repo
-        .rename(&old_name, &new_name)
-        .map_err(AppError::from)
-}
-
-#[tauri::command]
-pub fn delete_tag_from_all(
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
-    tag_name: String,
-) -> AppResult<()> {
-    // Deleting a tag removes it from entries; the entries themselves stay.
-    {
-        let mut session_items = session.inner().0.lock().unwrap();
-        for item in session_items.iter_mut() {
-            item.tags.retain(|tag| tag != &tag_name);
-        }
-    }
-
-    state
-        .tag_repo
-        .delete_globally(&tag_name)
-        .map_err(AppError::from)
-}
-
-#[tauri::command]
-pub fn create_new_tag(state: State<'_, DbState>, tag_name: String) -> AppResult<()> {
-    state.tag_repo.create(&tag_name).map_err(AppError::from)
-}
-
-#[tauri::command]
-pub fn get_clipboard_content(
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
+pub async fn get_clipboard_content(
+    app: AppHandle,
     id: i64,
     created_at: Option<i64>,
 ) -> AppResult<String> {
-    if id <= 0 {
-        let session_items = session.inner().0.lock().unwrap();
-        if let Some(item) = session_items.iter().find(|item| {
-            item.id == id && created_at.is_none_or(|expected| item.created_at == expected)
-        }) {
-            return Ok(item.content.clone());
+    super::blocking(move || {
+        let state = app.state::<DbState>();
+        let session = app.state::<SessionHistory>();
+        if id <= 0 {
+            let session_items = session.inner().0.read().unwrap();
+            if let Some(item) = session_items.iter().find(|item| {
+                item.id == id && created_at.is_none_or(|expected| item.created_at == expected)
+            }) {
+                return Ok(item.content.clone());
+            }
         }
-    }
 
-    state
-        .repo
-        .get_entry_content_at(id, created_at)
-        .map_err(AppError::from)?
-        .ok_or_else(|| AppError::Validation("Entry not found".to_string()))
+        crate::infrastructure::encryption::read_with_key(|| state.repo.get_entry_content_at(id, created_at))
+            .map_err(AppError::from)?
+            .ok_or_else(|| AppError::Validation("Entry not found".to_string()))
+    }).await
 }
 
 

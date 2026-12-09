@@ -4,11 +4,10 @@ import { listen } from "@tauri-apps/api/event";
 import type { ClipboardEntry } from "../../shared/types";
 import { entryKey, entryMatchesType, isEntry, type EntryKey, type TypeFilter } from "../../shared/lib/clipboardTypes";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
-import { compareEntries, insertEntry, promoteEntry, readNextHistoryPage, refreshCount, removedEntries, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
+import { insertEntry, promoteEntry, readNextHistoryPage, refreshCount, removedEntries, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 import { createHistoryPublication, EMPTY_HISTORY } from "./historyPublication";
 
 const PAGE_SIZE = 80;
-const SEARCH_LIMIT = 300;
 /** A page whose offset went stale while loading is asked for again, this often at most. */
 const MAX_PAGE_ATTEMPTS = 3;
 
@@ -20,6 +19,7 @@ export const useHistory = (
   visibilityRevision: number,
   longHidden: boolean,
 ) => {
+  const [failedQuery, setFailedQuery] = useState<string | null>(null);
   const [page, setPage] = useState(EMPTY_HISTORY);
   const [publication] = useState(() => createHistoryPublication(canPublish, setPage));
   const [removed] = useState(removedEntries);
@@ -30,51 +30,35 @@ export const useHistory = (
   const queryRef = useRef(query);
   queryRef.current = query;
   const requestedQuery = useRef<string | null>(null);
+  const readPage = useCallback((offset: number, limit: number) =>
+    invoke<ClipboardEntry[]>(term ? "search_clipboard_history" : "get_clipboard_history", {
+      offset, limit, contentType: typeFilter ?? undefined, ...(term && { searchTerm: term }),
+    }), [term, typeFilter]);
 
   const fetchFirstPage = useCallback(
     async (keepLoaded = false) => {
       if (!isTauriRuntime()) return;
       const revision = publication.startQuery();
+      setFailedQuery(null);
       try {
-        if (term) {
-          // One more than shown tells whether the results were cut off.
-          const found = await invoke<ClipboardEntry[]>("search_clipboard_history", {
-            searchTerm: term,
-            limit: SEARCH_LIMIT + 1,
-            contentType: typeFilter ?? undefined,
-          });
-          if (query === queryRef.current) publication.replaceQuery(revision, {
-            rows: reuseRows(publication.current.rows, found.slice(0, SEARCH_LIMIT).sort(compareEntries)),
-            hasMore: found.length > SEARCH_LIMIT,
-            settledQuery: query,
-          });
-        } else {
-          const count = keepLoaded ? refreshCount(publication.current.rows.length, PAGE_SIZE) : PAGE_SIZE;
-          while (query === queryRef.current && revision === publication.queryRevision) {
-            const rowsRevision = publication.rowsRevision;
-            const found = await invoke<ClipboardEntry[]>("get_clipboard_history", {
-              limit: count + 1,
-              offset: 0,
-              contentType: typeFilter ?? undefined,
-            });
-            if (query !== queryRef.current || revision !== publication.queryRevision) return;
-            if (rowsRevision !== publication.rowsRevision) continue;
-            publication.replaceQuery(revision, {
-              rows: reuseRows(publication.current.rows, found.slice(0, count)),
-              hasMore: found.length > count,
-              settledQuery: query,
-            });
-            return;
-          }
-        }
+        const count = keepLoaded ? refreshCount(publication.current.rows.length, PAGE_SIZE) : PAGE_SIZE;
+        const found = await publication.readFirstPage(revision, MAX_PAGE_ATTEMPTS, () => readPage(0, count + 1));
+        if (!found || query !== queryRef.current) return;
+        publication.replaceQuery(revision, {
+          rows: reuseRows(publication.current.rows, found.slice(0, count)),
+          hasMore: found.length > count,
+          settledQuery: query,
+        });
       } catch (error) {
+        if (query !== queryRef.current || revision !== publication.queryRevision) return;
+        setFailedQuery(query);
         publication.queryFailed(revision);
         console.error("History failed to load", error);
       } finally {
         publication.endQuery(revision);
       }
     },
-    [publication, query, term, typeFilter]
+    [publication, query, readPage]
   );
 
   const refetch = useCallback(
@@ -113,7 +97,7 @@ export const useHistory = (
 
   const loadMore = useCallback(async () => {
     const { loading, hasMore, settledQuery } = publication.current;
-    if (!canPublish() || term || loading || !hasMore || settledQuery !== query ||
+    if (!canPublish() || loading || !hasMore || settledQuery !== query ||
         publication.refreshPending || publication.queryInFlight || optimisticDeletes.current) return;
     publication.update({ loading: true });
     try {
@@ -121,9 +105,7 @@ export const useHistory = (
         const revision = publication.queryRevision;
         const rowsRevision = publication.rowsRevision;
         const { rows, more } = await readNextHistoryPage(publication.current.rows, PAGE_SIZE,
-          (offset, limit) => invoke<ClipboardEntry[]>("get_clipboard_history", {
-            offset, limit, contentType: typeFilter ?? undefined,
-          }));
+          readPage);
         if (revision !== publication.queryRevision || query !== queryRef.current || optimisticDeletes.current) return;
         // A copy or deletion landed while the page loaded: the backend may
         // have counted it or not, so the offset is asked for again.
@@ -139,7 +121,7 @@ export const useHistory = (
     } finally {
       publication.update({ loading: false });
     }
-  }, [canPublish, publication, query, term, typeFilter]);
+  }, [canPublish, publication, query, readPage]);
 
   /** Rows removed here (an optimistic delete) leave the next page's offset right. */
   const removeItems = useCallback(
@@ -157,7 +139,7 @@ export const useHistory = (
     optimisticDeletes.current += 1;
     removeItems([identity]);
     try {
-      await invoke("delete_clipboard_entry", { ...identity });
+      await invoke("delete_clipboard_entry", { ...identity, isPinned: item.is_pinned });
     } catch (error) {
       if (wasLoaded && queryRef.current === settledQuery) {
         if (term) {
@@ -196,6 +178,7 @@ export const useHistory = (
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const retry = () => void fetchRef.current(true);
+    let ocrTimer: number | undefined;
     const applyEntry = (entry: ClipboardEntry, previous?: EntryKey) => {
       if (previous) removed.remember(previous);
       if (termRef.current) {
@@ -227,10 +210,15 @@ export const useHistory = (
       listen("clipboard-changed", () => void fetchRef.current(true)),
       // A searched word may be in an image that has only now been read.
       listen("clipboard-ocr-ready", () => {
-        if (termRef.current) void fetchRef.current(true);
+        if (!termRef.current || (filterRef.current && filterRef.current !== "image") || ocrTimer !== undefined) return;
+        ocrTimer = window.setTimeout(() => {
+          ocrTimer = undefined;
+          if (termRef.current && (!filterRef.current || filterRef.current === "image")) retry();
+        }, 150);
       }),
     ];
     return () => {
+      window.clearTimeout(ocrTimer);
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
   }, [publication, removed]);
@@ -244,6 +232,7 @@ export const useHistory = (
 
   return {
     items: visible,
+    loadFailed: failedQuery === query,
     hasMore: page.hasMore,
     loading: page.loading,
     loaded: page.settledQuery !== null,

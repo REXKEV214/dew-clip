@@ -102,6 +102,12 @@ pub fn image_extension_from_magic(bytes: &[u8]) -> Option<&'static str> {
         Some("webp")
     } else if bytes.starts_with(b"BM") {
         Some("bmp")
+    } else if bytes.get(4..8) == Some(b"ftyp") && bytes.len() >= 16 {
+        let end = u32::from_be_bytes(bytes[..4].try_into().ok()?) as usize;
+        let brands = bytes.get(8..end.min(bytes.len()))?;
+        brands.chunks_exact(4).enumerate().any(|(i, brand)| {
+            i != 1 && matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs")
+        }).then_some("heic")
     } else {
         None
     }
@@ -118,6 +124,34 @@ pub fn write_attachment(dir: &std::path::Path, bytes: &[u8], ext: &str) -> Optio
 static PENDING_ATTACHMENTS: std::sync::LazyLock<
     Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
 > = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+pub(crate) fn is_image_backup_dir(path: &std::path::Path) -> bool {
+    path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix("img_"))
+        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(crate) fn managed_attachment(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    path.parent().is_some_and(|parent| parent == dir || (parent.parent() == Some(dir)
+        && is_image_backup_dir(parent) && parent.symlink_metadata().is_ok_and(|meta| meta.is_dir())))
+}
+
+/// Keep Finder's basename while isolating files with different contents.
+pub(crate) fn copy_named_image(source: &std::path::Path, dir: &std::path::Path,
+    pending: Option<&mut PendingAttachments>) -> Option<(std::path::PathBuf, i64)> {
+    std::fs::create_dir_all(dir).ok()?;
+    let mut copy = tempfile::NamedTempFile::new_in(dir).ok()?;
+    let len = std::io::copy(&mut std::fs::File::open(source).ok()?, &mut copy).ok()?;
+    let hash = hash_image_file(copy.path())?;
+    let folder = dir.join(format!("img_{:016x}", hash as u64));
+    std::fs::create_dir_all(&folder).ok()?;
+    if !folder.symlink_metadata().ok()?.is_dir() { return None; }
+    let path = folder.join(source.file_name()?);
+    if let Some(pending) = pending { pending.protect(&path); }
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == len) {
+        copy.persist(&path).ok()?;
+    }
+    Some((path, hash))
+}
 
 #[derive(Default)]
 pub(crate) struct PendingAttachments(Vec<std::path::PathBuf>);
@@ -163,6 +197,10 @@ impl Drop for PendingAttachments {
 /// A capture is still writing or committing this file: never delete it yet.
 pub(crate) fn is_attachment_pending(path: &std::path::Path) -> bool {
     PENDING_ATTACHMENTS.lock().unwrap().contains_key(path)
+}
+
+pub(crate) fn media_writes_pending(root: &std::path::Path) -> bool {
+    PENDING_ATTACHMENTS.lock().unwrap().keys().any(|path| path.starts_with(root))
 }
 
 fn write_attachment_file(
@@ -242,8 +280,18 @@ fn hash_image_file(path: &std::path::Path) -> Option<i64> {
     (read == size).then(|| hasher.finish() as i64)
 }
 
+pub(crate) const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub(crate) fn open_read_only(path: &std::path::Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(DB_BUSY_TIMEOUT)?;
+    conn.execute_batch("PRAGMA query_only=ON")?;
+    Ok(conn)
+}
+
 pub fn init_db(path: &str) -> Result<Connection> {
     let mut conn = Connection::open(path)?;
+    conn.busy_timeout(DB_BUSY_TIMEOUT)?;
 
     // Performance and space pragmas
     conn.execute_batch(
@@ -251,7 +299,6 @@ pub fn init_db(path: &str) -> Result<Connection> {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA auto_vacuum = FULL;
-        PRAGMA busy_timeout = 5000;
         PRAGMA mmap_size = 268435456;
         PRAGMA temp_store = MEMORY;
         PRAGMA cache_size = -64000;
@@ -284,6 +331,7 @@ pub(crate) fn attachment_extension(image_bytes: &[u8], extension: &str) -> &'sta
             "jpg" | "jpeg" => "jpg",
             "webp" => "webp",
             "bmp" => "bmp",
+            "heic" | "heif" => "heic",
             _ => "png",
         },
     )
@@ -335,10 +383,13 @@ pub fn resolve_entry_file_path(
     // Only an attachment of an older data folder moves with it. A missing
     // file of the user's own must not resolve to an unrelated attachment
     // that happens to share its name.
-    if path.parent().and_then(|parent| parent.file_name()) != Some(std::ffi::OsStr::new("attachments")) {
-        return None;
-    }
-    let candidate = data_dir.join("attachments").join(path.file_name()?);
+    let parent = path.parent()?;
+    let attachments = std::ffi::OsStr::new("attachments");
+    let mut folder = data_dir.join(attachments);
+    if is_image_backup_dir(parent) && parent.parent()?.file_name() == Some(attachments) {
+        folder.push(parent.file_name()?);
+    } else if parent.file_name() != Some(attachments) { return None; }
+    let candidate = folder.join(path.file_name()?);
     candidate.is_file().then_some(candidate)
 }
 
@@ -356,16 +407,19 @@ pub(crate) const LEGACY_AUTOSTART_PENDING_KEY: &str = "app.autostart_pending";
 /// Retains the user's choice while login item cleanup is pending.
 pub const AUTOSTART_OFF_PENDING_KEY: &str = "app.autostart_off_pending";
 
-pub fn is_internal_autostart_setting(key: &str) -> bool {
+pub const DEFAULT_WAKE_HOTKEY: &str = "Ctrl+Z";
+pub(crate) const WAKE_HOTKEY_MIGRATED: &str = "app.wake_hotkey_migrated";
+
+pub fn is_managed_setting(key: &str) -> bool {
     matches!(
         key,
-        AUTOSTART_FIRST_RUN_KEY | AUTOSTART_OFF_PENDING_KEY | LEGACY_AUTOSTART_PENDING_KEY
+        AUTOSTART_FIRST_RUN_KEY | AUTOSTART_OFF_PENDING_KEY | LEGACY_AUTOSTART_PENDING_KEY | WAKE_HOTKEY_MIGRATED
     )
 }
 
 /// Defaults for every DewClip setting. `INSERT OR IGNORE`: saved values win.
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
-    ("app.hotkey", "Alt+Z"),
+    ("app.hotkey", DEFAULT_WAKE_HOTKEY),
     ("app.silent_start", "false"),
     ("app.window_position_mode", "follow_mouse"),
     ("app.hide_tray_icon", "false"),
@@ -398,6 +452,20 @@ pub fn seed_defaults(conn: &Connection) -> Result<()> {
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
             [*key, *value],
         )?;
+    }
+    let first_migration = conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, 'true')",
+        [WAKE_HOTKEY_MIGRATED],
+    )? != 0;
+    if first_migration {
+        use crate::app::commands::hotkey_cmd::parse_shortcut;
+        let sequential = SqliteSettingsRepository::get_raw(conn, "app.sequential_hotkey")?;
+        if sequential.as_deref().and_then(parse_shortcut) != parse_shortcut(DEFAULT_WAKE_HOTKEY) {
+            conn.execute(
+                "UPDATE settings SET value = ?1 WHERE key = 'app.hotkey' AND value = 'Alt+Z'",
+                [DEFAULT_WAKE_HOTKEY],
+            )?;
+        }
     }
     Ok(())
 }

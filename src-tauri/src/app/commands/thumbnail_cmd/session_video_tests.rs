@@ -39,7 +39,7 @@ impl VideoSession {
             video,
             key,
             owner: EntryIdentity::from_entry(&entry),
-            history: SessionHistory(Mutex::new([entry].into())),
+            history: SessionHistory(std::sync::RwLock::new([entry].into())),
             previews: SessionPreviews::default(),
         }
     }
@@ -81,7 +81,7 @@ fn external_video_covers_and_failed_jobs_expire_with_the_session_entry() {
             fs::write(dir.join(format!(".ql-{}", clip.key)), []).unwrap();
             assert!(clip.build().is_err());
             assert!(cover.with_extension("none").is_file());
-            clip.history.0.lock().unwrap().clear();
+            clip.history.0.write().unwrap().clear();
         }
         clip.previews
             .sweep(&clip.session, &clip.history, end)
@@ -115,7 +115,7 @@ fn text_capture_is_published_while_a_session_video_cover_is_in_flight() {
             )
         });
         generating.recv().unwrap();
-        let mut entry = clip.history.0.lock().unwrap().pop_front().unwrap();
+        let mut entry = clip.history.0.write().unwrap().pop_front().unwrap();
         entry.id = -501;
         entry.content_type = "text".into();
         entry.content = "fresh capture".into();

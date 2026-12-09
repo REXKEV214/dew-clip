@@ -537,9 +537,14 @@ fn automatic_checks_wait_until_due_and_until_the_network_has_had_time_after_wake
         ..Default::default()
     };
     let due = checked_at + CHECK_INTERVAL_MS;
+    let version = Version::new(1, 0, 0);
+    assert_eq!(progress.next_poll(&version, checked_at, now), Some(Duration::from_millis(CHECK_INTERVAL_MS as u64)));
+    assert_eq!(progress.next_poll(&version, due - 1, now), Some(Duration::from_millis(1)));
+    assert_eq!(progress.next_poll(&version, checked_at - 1, now), Some(Duration::ZERO));
     assert!(progress.cache.due(checked_at - 1));
     assert!(progress.begin(false, due - 1, now).is_none());
     progress.wake_until = Some(now + WAKE_DELAY);
+    assert_eq!(progress.next_poll(&version, due, now), Some(WAKE_DELAY));
     assert!(progress.begin(false, due, now).is_none());
     assert!(progress.begin(false, due, now + WAKE_DELAY).is_some());
 }
@@ -583,10 +588,26 @@ fn rate_limit_backoff_starts_fresh_when_the_clock_moves_backwards() {
         &mut conn,
     );
     let rolled_back = failed_at - CHECK_INTERVAL_MS;
+    assert_eq!(progress.next_poll(&Version::new(1, 0, 0), rolled_back, now), Some(retry_after));
     assert!(progress.begin(false, rolled_back, now).is_none());
     let due = rolled_back + retry_after.as_millis() as i64;
     assert!(progress.begin(false, due - 1, now).is_none());
     assert!(progress.begin(false, due, now).is_some());
+}
+
+#[test]
+fn deferred_download_wakes_before_the_next_daily_check() {
+    let mut progress = UpdateProgress { onboarding_done: true, ..Default::default() };
+    let current = Version::new(1, 0, 0);
+    let release = downloadable_release("2.0.0", b"package");
+    progress.deferred = Some(DownloadDeferral {
+        version: release.version.clone(), reason: Deferred::Failed, retry_at_ms: 2500,
+    });
+    progress.cache.checked_at = Some(1000);
+    progress.cache.release = Some(release);
+    assert_eq!(progress.next_poll(&current, 1000, Instant::now()), Some(Duration::from_millis(1500)));
+    progress.onboarding_done = false;
+    assert_eq!(progress.next_poll(&current, 1000, Instant::now()), None);
 }
 
 #[test]
@@ -735,6 +756,20 @@ fn upgrade_clears_obsolete_skip_and_seeds_enabled_without_overwriting_a_choice()
     assert!(SqliteSettingsRepository::get_raw(&conn, SKIPPED_KEY)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn wake_shortcut_is_seeded_preserved_on_upgrade_and_restored_on_reset() {
+    let dirs = TestDirectory::new();
+    let mut conn = settings_db();
+    let wake = |conn: &Connection| SqliteSettingsRepository::get_raw(conn, "app.hotkey").unwrap().unwrap();
+    crate::database::seed_defaults(&conn).unwrap();
+    assert_eq!(wake(&conn), "Ctrl+Z");
+    conn.execute("UPDATE settings SET value = 'Alt+Z' WHERE key = 'app.hotkey'", []).unwrap();
+    crate::database::seed_defaults(&conn).unwrap();
+    assert_eq!(wake(&conn), "Alt+Z");
+    UpdateProgress::default().reset(&mut conn, &dirs.updates()).unwrap();
+    assert_eq!(wake(&conn), "Ctrl+Z");
 }
 
 #[test]

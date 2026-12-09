@@ -13,6 +13,7 @@ export const CONTENT_UNAVAILABLE = "content_unavailable";
 
 const copyContentMessage = (error: unknown): string | null => {
   const text = String(error);
+  if (text.includes("clipboard_write_failed")) return "clipboard_write_failed";
   if (text.includes("file_missing")) return "file_missing";
   if (text.includes(CONTENT_UNAVAILABLE)) return "content_load_failed";
   return null;
@@ -25,6 +26,12 @@ export const copyOnlyFailureMessage = (error: unknown, t: Translate) => {
 
 /** Error codes from a paste that stopped before anything was deleted, and their messages. */
 const STOPPED_PASTE_MESSAGES: Record<string, string> = {
+  paste_copied_only: "paste_copied_only",
+  sequential_release_modifiers: "sequential_release_modifiers",
+  ocr_busy: "ocr_busy",
+  ocr_unavailable: "ocr_unavailable",
+  ocr_invalid_image: "ocr_invalid_image",
+  ocr_image_too_large: "ocr_image_too_large",
   paste_target_unavailable: "paste_target_unavailable",
   paste_keystroke_failed: "paste_keystroke_failed",
   clipboard_snapshot_failed: "clipboard_snapshot_failed",
@@ -54,7 +61,7 @@ export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfter
       if (text.includes("accessibility_permission_required")) return;
       if (text.includes("ocr_no_text")) return pushToast(t("ocr_no_text"));
       const stopped = stoppedPasteMessage(text);
-      if (stopped) return pushToast(t(stopped), stopped === "file_missing" ? undefined : 3000);
+      if (stopped) return pushToast(t(stopped), 3000);
       pushToast(t("copy_failed") + text, 3000);
     },
     [pushToast, t]
@@ -117,7 +124,7 @@ export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfter
           deleteAfterUse: false,
           moveToTop: false,
         });
-        pushToast(t("copied_to_clipboard"), 3000);
+        pushToast(t("copied_to_clipboard"), 1500);
       } catch (error) {
         pushToast(copyOnlyFailureMessage(error, t), 3000);
       }

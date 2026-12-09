@@ -26,7 +26,7 @@ struct WatchedEntryInfo {
     keep_path: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FileVersion {
     modified: SystemTime,
     pub len: u64,
@@ -67,7 +67,7 @@ fn session_entry<T>(
 ) -> Result<T, AppError> {
     session
         .0
-        .lock()
+        .read()
         .unwrap()
         .iter()
         .find(|item| item.id == id)
@@ -416,9 +416,9 @@ const FILE_MISSING: &str = "file_missing";
 /// The file an entry names (its first line), found where the history list
 /// finds it, including attachments of a data folder that has since moved.
 fn entry_file_path(app_handle: &tauri::AppHandle, content: &str) -> Option<std::path::PathBuf> {
-    let first_line = content.lines().next().unwrap_or(content);
     match app_data_dir(app_handle) {
-        Some(data_dir) => crate::database::resolve_entry_file_path(first_line, &data_dir),
+        Some(data_dir) => crate::database::resolve_entry_file_path(content, &data_dir)
+            .or_else(|| crate::database::resolve_entry_file_path(content.split_once('\n')?.0, &data_dir)),
         None => get_existing_file_path(content),
     }
 }
@@ -620,7 +620,7 @@ fn touch_external_file_preview(
         Ok(Some(entry))
     } else {
         let session = watch.app.state::<crate::app_state::SessionHistory>();
-        let mut history = session.0.lock().unwrap();
+        let mut history = session.0.write().unwrap();
         if let Some(entry) = history
             .iter_mut()
             .find(|entry| watch.version.matches(entry))
@@ -735,6 +735,7 @@ fn update_database_with_changes(
         return Ok(None);
     }
     if id > 0 {
+        let data_dir = app_data_dir(&watch.app);
         let state = watch.app.state::<DbState>();
         let conn = state.conn.lock().unwrap();
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -746,13 +747,13 @@ fn update_database_with_changes(
         }
         state
             .repo
-            .update_entry_content_with_conn(&tx, id, &new_content, preview)?;
+            .update_entry_content_with_conn(&tx, id, &new_content, preview, data_dir.as_deref())?;
         let entry = state.repo.get_entry_by_id_with_conn(&tx, id)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(entry)
     } else {
         let session = watch.app.state::<crate::app_state::SessionHistory>();
-        let mut history = session.0.lock().unwrap();
+        let mut history = session.0.write().unwrap();
         let Some(entry) = history
             .iter_mut()
             .find(|entry| watch.version.matches(entry))
@@ -847,6 +848,7 @@ fn store_edited_image(
     };
     let ext = crate::database::attachment_extension(&bytes, "png");
     let hash = crate::database::stable_bytes_hash(&bytes);
+    let _writer = crate::database::ATTACHMENT_WRITERS.read().unwrap();
     let path = pending
         .write(&root.join("attachments"), &bytes, ext, hash)
         .ok_or("could not save edited image")?;
@@ -898,7 +900,7 @@ mod tests {
             Some("<b>full body</b>")
         );
         entry.id = -1;
-        let session = SessionHistory(Mutex::new([entry].into()));
+        let session = SessionHistory(std::sync::RwLock::new([entry].into()));
         assert_eq!(session_entry(&session, -1, |item| item.content.clone()).unwrap(), "full body");
         assert!(matches!(session_entry(&session, -2, |_| ()), Err(AppError::Validation(_))));
     }

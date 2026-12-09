@@ -144,6 +144,7 @@ const AppSelector = ({
     };
 
     const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
         if (event.key === "ArrowDown") {
             event.preventDefault();
             setSelectedIndex((current) => (

@@ -185,8 +185,8 @@ fn database_used_bytes(conn: &Connection) -> rusqlite::Result<u64> {
     )
 }
 
-fn history_used_bytes(conn: &Connection, root: &Path) -> AppResult<u64> {
-    Ok(database_used_bytes(conn)?.saturating_add(path_bytes(&root.join("attachments"))?))
+fn history_used_bytes(repo: &SqliteClipboardRepository, conn: &Connection, root: &Path) -> AppResult<u64> {
+    Ok(database_used_bytes(conn)?.saturating_add(repo.referenced_attachment_bytes(conn, root)?))
 }
 
 fn protected_over_limit(
@@ -195,7 +195,7 @@ fn protected_over_limit(
     root: &Path,
     max_bytes: u64,
 ) -> AppResult<bool> {
-    Ok(history_used_bytes(conn, root)? > max_bytes
+    Ok(database_used_bytes(conn)?.saturating_add(path_bytes(&root.join("attachments"))?) > max_bytes
         && repo.protected_history_bytes(conn, &root.join("attachments"), max_bytes)? > max_bytes)
 }
 
@@ -220,7 +220,7 @@ fn apply_batch<'a>(
             if !checkpoint(conn)? {
                 return Err(AppError::Database("WAL checkpoint busy".into()));
             }
-            let before = history_used_bytes(conn, root)?;
+            let before = history_used_bytes(repo, conn, root)?;
             if before <= max_bytes
                 || repo.protected_history_bytes(conn, &root.join("attachments"), max_bytes)?
                     > max_bytes
@@ -243,7 +243,7 @@ fn apply_batch<'a>(
         if !checkpointed {
             return Err(AppError::Database("WAL checkpoint busy".into()));
         }
-        let after = history_used_bytes(conn, root)?;
+        let after = history_used_bytes(repo, conn, root)?;
         return Ok(after > max_bytes && after < before);
     }
     Ok(full_batch)
@@ -279,7 +279,7 @@ fn run_maintenance(app: &AppHandle, wait: bool) -> AppResult<(usize, bool)> {
                 };
                 let root = app.state::<AppDataDir>().0.lock().unwrap().clone();
                 let session = app.state::<SessionHistory>();
-                let session = session.0.lock().unwrap();
+                let session = session.0.read().unwrap();
                 let db = app.state::<DbState>();
                 let conn = db.conn.lock().unwrap();
                 // A settings reset or a looser limit can arrive between batches.
@@ -356,12 +356,16 @@ pub(crate) fn start_sweeper(app: AppHandle) {
     std::thread::spawn(move || {
         let mut session_sweep = Instant::now();
         let startup = session_sweep + STARTUP_DELAY;
+        let mut reconciliation = session_sweep;
         let mut maintenance = startup;
         let mut after_capture: Option<Instant> = None;
         loop {
             let now = Instant::now();
             if now >= session_sweep {
-                crate::services::clipboard::sweep_session_files(&app);
+                let due = now >= reconciliation;
+                if crate::services::clipboard::sweep_files(&app, due) && due {
+                    reconciliation = now + Duration::from_millis(DAY_MS);
+                }
                 session_sweep = now + SESSION_SWEEP_INTERVAL;
             }
             if now >= maintenance || after_capture.is_some_and(|due| now >= due) {

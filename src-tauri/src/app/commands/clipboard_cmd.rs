@@ -35,7 +35,7 @@ pub async fn toggle_clipboard_pin(
     let data_dir = app_data_dir.0.lock().unwrap().clone();
     let (mut entry, persisted) = {
         let _attachments = database::ATTACHMENT_WRITERS.read().unwrap();
-        let mut session_items = session.0.lock().unwrap();
+        let mut session_items = session.0.write().unwrap();
         let conn = state.conn.lock().unwrap();
         if id > 0 {
             if !state.repo.set_pin_if_current_with_conn(&conn, identity, is_pinned)? {
@@ -202,6 +202,13 @@ mod tests {
         let cropped = pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap();
         assert_eq!((cropped.image_width, cropped.image_height), (Some(8), Some(16)));
         assert_eq!(image::image_dimensions(cropped.content).unwrap(), (8, 16));
+        let (named, _) = database::copy_named_image(&crop, path.parent().unwrap(), None).unwrap();
+        entry.content = named.to_str().unwrap().into();
+        let promoted = pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap();
+        assert!(std::path::Path::new(&promoted.content).starts_with(root.join("attachments")));
+        assert_eq!(std::path::Path::new(&promoted.content).file_name(), crop.file_name());
+        std::fs::remove_file(named).unwrap();
+        assert!(pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap_err().to_string().contains("attachment_copy_failed"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
@@ -217,12 +224,13 @@ pub async fn update_item_content(
 ) -> AppResult<()> {
     let preview = truncate_chars_with_suffix(&new_content, 500, "...");
     let identity = EntryIdentity { id, created_at };
-    if id > 0 && !state.repo.update_entry_content_if_current(id, created_at, &new_content, &preview)? {
+    let data_dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
+    if id > 0 && !state.repo.update_entry_content_if_current(id, created_at, &new_content, &preview, Some(&data_dir))? {
         return Err(AppError::Validation(SELECTION_CHANGED.into()));
     }
 
     {
-        let mut session_items = session.inner().0.lock().unwrap();
+        let mut session_items = session.inner().0.write().unwrap();
         if let Some(item) = session_items.iter_mut().find(|item| identity.matches(item)) {
             item.content = new_content.clone();
             item.preview = preview.clone();

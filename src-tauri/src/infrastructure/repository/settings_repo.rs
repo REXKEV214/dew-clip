@@ -108,6 +108,10 @@ impl SqliteSettingsRepository {
 
 impl SettingsRepository for SqliteSettingsRepository {
     fn set(&self, key: &str, value: &str) -> Result<()> {
+        if is_sensitive_key(key) && !cfg!(feature = "portable") {
+            encryption::prepare_storage_key();
+        }
+        let final_value = Self::encode_value(key, value)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if is_sensitive_key(key) && value.is_empty() {
@@ -117,8 +121,6 @@ impl SettingsRepository for SqliteSettingsRepository {
             // whose secret can't be decrypted unable to fix it.
             Self::get_raw(&tx, key)?;
         }
-        let final_value = Self::encode_value(key, value)?;
-
         tx.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
             params![key, final_value],
@@ -127,11 +129,11 @@ impl SettingsRepository for SqliteSettingsRepository {
     }
 
     fn get(&self, key: &str) -> Result<Option<String>> {
-        Self::get_raw(&self.conn.lock().unwrap(), key)
+        encryption::read_with_key(|| Self::get_raw(&self.conn.lock().unwrap(), key))
     }
 
     fn get_all(&self) -> Result<HashMap<String, String>> {
-        Self::all_from(&self.conn.lock().unwrap())
+        encryption::read_with_key(|| Self::all_from(&self.conn.lock().unwrap()))
     }
 
     fn undecryptable_keys(&self) -> Result<Vec<String>> {

@@ -1,6 +1,4 @@
 use crate::app_state::{PasteQueue, SequentialSessionKind};
-use crate::database::DbState;
-use crate::infrastructure::repository::settings_repo::SettingsRepository;
 use crate::services::recording_pause::{self, RecordingPauseStatus};
 use crate::services::updater::UpdateState;
 use serde::Deserialize;
@@ -14,15 +12,25 @@ pub const TRAY_ID: &str = "main_tray";
 const ICON: &[u8] = include_bytes!("../../icons/tray-icon.png");
 
 #[derive(Deserialize)]
+struct PauseOption {
+    minutes: Option<i64>,
+    text: String,
+}
+
+impl PauseOption {
+    fn menu_id(&self) -> String {
+        format!("pause_{}", self.minutes.unwrap_or(0))
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Labels {
     open: String,
     quit: String,
+    settings: String,
     pause: String,
-    five_minutes: String,
-    fifteen_minutes: String,
-    one_hour: String,
-    until_resumed: String,
+    pause_options: Vec<PauseOption>,
     resume: String,
     resume_timed: String,
     paused_tooltip: String,
@@ -92,19 +100,14 @@ fn labels(english: bool) -> &'static Labels {
 }
 
 fn resolve_tray_english(app: &AppHandle) -> tauri::Result<bool> {
-    let saved = app
-        .state::<DbState>()
-        .settings_repo
-        .get("app.language")
-        .map_err(|error| tauri::Error::Anyhow(error.into()))?;
-    Ok(match saved.as_deref() {
-        Some("en") => true,
-        Some("zh") => false,
+    let settings = app.state::<crate::app_state::SettingsState>();
+    let saved = settings.language.lock().unwrap();
+    Ok(match saved.as_str() {
+        "en" => true,
+        "zh" => false,
         _ => {
             #[cfg(target_os = "macos")]
-            return Ok(!objc2_foundation::NSLocale::preferredLanguages()
-                .firstObject()
-                .is_some_and(|lang| lang.to_string().to_ascii_lowercase().starts_with("zh")));
+            return Ok(!crate::app::setup::system_language_is_chinese());
             #[cfg(not(target_os = "macos"))]
             true
         }
@@ -140,13 +143,8 @@ fn rebuild_tray(app: &AppHandle, tray: &TrayIcon) -> tauri::Result<()> {
         )?)?;
     } else {
         let pause = Submenu::new(app, &labels.pause, true)?;
-        for (id, label) in [
-            ("pause_five_minutes", &labels.five_minutes),
-            ("pause_fifteen_minutes", &labels.fifteen_minutes),
-            ("pause_one_hour", &labels.one_hour),
-            ("pause_until_resumed", &labels.until_resumed),
-        ] {
-            pause.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+        for option in &labels.pause_options {
+            pause.append(&MenuItem::with_id(app, option.menu_id(), &option.text, true, None::<&str>)?)?;
         }
         menu.append(&pause)?;
     }
@@ -161,6 +159,7 @@ fn rebuild_tray(app: &AppHandle, tray: &TrayIcon) -> tauri::Result<()> {
     if let Some(label) = labels.update(update.as_ref().map(|(version, ready)| (version.as_str(), *ready))) {
         menu.append(&MenuItem::with_id(app, "show_update", label, true, None::<&str>)?)?;
     }
+    menu.append(&MenuItem::with_id(app, "settings", &labels.settings, true, None::<&str>)?)?;
     menu.append(&quit)?;
     tray.set_menu(Some(menu))?;
     #[cfg(target_os = "macos")]
@@ -181,6 +180,12 @@ pub fn setup_tray(app: &App, hide_tray: bool) -> tauri::Result<()> {
                 }
                 "quit" => {
                     crate::app::system::request_app_exit(app);
+                    return;
+                }
+                "settings" => {
+                    if crate::app::window_manager::focus_clipboard_window(app.clone()).is_ok() {
+                        let _ = app.emit_to("main", "open-settings", ());
+                    }
                     return;
                 }
                 "show_update" => {
@@ -210,11 +215,10 @@ pub fn setup_tray(app: &App, hide_tray: bool) -> tauri::Result<()> {
                     });
                     return;
                 }
-                "pause_five_minutes" => recording_pause::pause_recording(app.clone(), Some(5)),
-                "pause_fifteen_minutes" => recording_pause::pause_recording(app.clone(), Some(15)),
-                "pause_one_hour" => recording_pause::pause_recording(app.clone(), Some(60)),
-                "pause_until_resumed" => recording_pause::pause_recording(app.clone(), None),
-                _ => return,
+                id => {
+                    let Some(option) = labels(true).pause_options.iter().find(|option| option.menu_id() == id) else { return };
+                    recording_pause::pause_recording(app.clone(), option.minutes)
+                }
             };
             if let Err(error) = result {
                 crate::error!("Could not pause recording: {error}");
@@ -257,51 +261,19 @@ mod tests {
     #[test]
     fn tray_labels_cover_both_languages_and_pause_states() {
         let en = labels(true);
-        assert_eq!(
-            [
-                &*en.open,
-                &*en.pause,
-                &*en.five_minutes,
-                &*en.fifteen_minutes,
-                &*en.one_hour,
-                &*en.until_resumed,
-                &*en.quit
-            ],
-            [
-                "Open DewClip",
-                "Pause Recording",
-                "For 5 Minutes",
-                "For 15 Minutes",
-                "For 1 Hour",
-                "Until Resumed",
-                "Quit"
-            ]
-        );
+        assert_eq!([&*en.open, &*en.pause, &*en.quit, &*en.settings],
+            ["Open DewClip","Pause Recording","Quit","Settings…"]);
+        assert_eq!(en.pause_options.iter().map(|o| (o.minutes, o.text.as_str())).collect::<Vec<_>>(),
+            [(Some(5), "For 5 Minutes"), (Some(15), "For 15 Minutes"), (Some(60), "For 1 Hour"), (None, "Until Resumed")]);
         assert_eq!(en.resume(None), "Resume Recording");
         assert_eq!(en.resume(Some(5)), "Resume Recording (~5 min left)");
         assert_eq!(en.tooltip(false), "DewClip");
         assert_eq!(en.tooltip(true), "DewClip (Recording Paused)");
         let zh = labels(false);
-        assert_eq!(
-            [
-                &*zh.open,
-                &*zh.pause,
-                &*zh.five_minutes,
-                &*zh.fifteen_minutes,
-                &*zh.one_hour,
-                &*zh.until_resumed,
-                &*zh.quit
-            ],
-            [
-                "打开 DewClip",
-                "暂停记录",
-                "暂停 5 分钟",
-                "暂停 15 分钟",
-                "暂停 1 小时",
-                "直到手动恢复",
-                "退出"
-            ]
-        );
+        assert_eq!([&*zh.open, &*zh.pause, &*zh.quit, &*zh.settings],
+            ["打开 DewClip","暂停记录","退出","设置…"]);
+        assert_eq!(zh.pause_options.iter().map(|o| (o.minutes, o.text.as_str())).collect::<Vec<_>>(),
+            [(Some(5), "暂停 5 分钟"), (Some(15), "暂停 15 分钟"), (Some(60), "暂停 1 小时"), (None, "直到手动恢复")]);
         assert_eq!(zh.resume(None), "恢复记录");
         assert_eq!(zh.resume(Some(5)), "恢复记录（约剩 5 分钟）");
         assert_eq!(zh.tooltip(false), "DewClip");

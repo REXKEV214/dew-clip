@@ -1,4 +1,5 @@
 import React from "react";
+import { MotionConfig } from "framer-motion";
 import ReactDOM from "react-dom/client";
 import "./index.css";
 import App from "./App";
@@ -17,7 +18,9 @@ applyEffectiveTheme(resolveInitialTheme(mirroredAppearance()));
 const renderApp = () => ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <MotionConfig reducedMotion="user">
+        <React.Suspense fallback={null}><App /></React.Suspense>
+      </MotionConfig>
     </ErrorBoundary>
   </React.StrictMode>
 );

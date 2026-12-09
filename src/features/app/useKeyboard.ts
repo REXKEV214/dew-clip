@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ClipboardEntry, SidePanelKind } from "../../shared/types";
 import { cycleTypeFilter, type TypeFilter } from "../../shared/lib/clipboardTypes";
-import { isBrowserFindSuppressed } from "../../shared/lib/blockBrowserAccelerators";
+import { isBrowserFindSuppressed, isRecordingHotkey } from "../../shared/lib/blockBrowserAccelerators";
 import { resolveKey } from "./keyboardRules";
 
 interface KeyboardOptions {
@@ -18,6 +18,7 @@ interface KeyboardOptions {
   copy: (entry: ClipboardEntry) => void;
   remove: (entry: ClipboardEntry) => void;
   focusSearch: () => void;
+  openSettings?: () => void;
   searchPending: () => boolean;
   flushSearch: () => void;
   isSearchComposing: (inSearch: boolean) => boolean;
@@ -42,7 +43,6 @@ export const isField = (target: EventTarget | null) =>
   (target.matches("input, textarea, select") || target.isContentEditable);
 
 export const hasOpenDialog = () => document.querySelector("[aria-modal='true']") !== null;
-export const isRecordingHotkey = () => document.querySelector("[data-hotkey-recording='true']") !== null;
 
 const hasActiveTextSelection = (target: EventTarget | null) =>
   target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
@@ -62,7 +62,18 @@ export const useKeyboard = (options: KeyboardOptions) => {
       if ((event.key === "Enter" || event.key === " ") && event.target instanceof Element &&
           event.target.closest(".window-close")) return;
       const inSearch = event.target instanceof HTMLElement && event.target.classList.contains("searchbox-input");
-      if (event.keyCode === 229 || current.isSearchComposing(inSearch) || current.isComposing()) return;
+      if (event.isComposing || event.keyCode === 229 || current.isSearchComposing(inSearch) || current.isComposing()) return;
+      if (event.key === "Tab" && !inSearch && event.target instanceof Element &&
+          event.target !== document.body && event.target !== document.documentElement &&
+          !event.target.closest(".list-area")) return;
+      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "," &&
+          current.openSettings && !hasOpenDialog() && !isRecordingHotkey()) {
+        event.preventDefault();
+        current.openSettings();
+        return;
+      }
+      const inFavorite = event.target instanceof Element && Boolean(event.target.closest(".favorites-panel"));
+      const selectedIndex = current.selectedIndex;
       const action = resolveKey(event, {
         dialogOpen: hasOpenDialog(),
         recordingHotkey: isRecordingHotkey(),
@@ -71,9 +82,9 @@ export const useKeyboard = (options: KeyboardOptions) => {
         inField: isField(event.target),
         panel: current.panel,
         blocked: current.blocked,
-        listKeys: current.enabled,
+        listKeys: current.enabled && !inFavorite,
         itemCount: current.items.length,
-        selectedIndex: current.selectedIndex,
+        selectedIndex,
         batchCount: current.batchCount,
         canSelectAll: current.canSelectAll,
         searchPending: current.searchPending(),
@@ -81,7 +92,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
       });
       if (action.type === "ignore") return;
       event.preventDefault();
-      const selected = current.selectedIndex === null ? undefined : current.items[current.selectedIndex];
+      const selected = selectedIndex === null ? undefined : current.items[selectedIndex];
 
       switch (action.type) {
         case "closeWindow":

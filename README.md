@@ -17,32 +17,32 @@ English · [简体中文](README.zh-CN.md)
 ## Features
 
 ### History & Search
-- **Automatic multi-type capture**: Records plain text, rich text, code, links, images, and copied files or videos, showing source app icons and timestamps. Identical copies merge automatically (rich text with different HTML formatting is kept separately).
-- **Live search & type filters**: Filters as you type across text content, file and video names, source app names, and OCR text extracted from images, with quick tabs for Text, Images, Videos, Files, Links, and Code.
-- **Instant side-panel preview**: Hover or select a card and hold <kbd>Space</kbd> to preview full text, original images, or videos without leaving the panel.
+- **Automatic multi-type capture**: Records plain text, rich text (including large preview images and RTF), code, links, images (including HEIC), and copied files or videos, showing source app icons and timestamps. Identical copies merge automatically (rich text with different HTML formatting is kept separately), and images copied from Finder keep their original file name and paste as both a file and an image.
+- **Multi-word live search & type filters**: Matches every space-separated word across text content, file and video names, source app names, and OCR text extracted from images (with Unicode case folding), backed by an in-memory full-text index. Results page like the main list, keep pinned items first, highlight every matched word (including source app names), and pair with quick tabs for Text, Images, Videos, Files, Links, and Code.
+- **Instant & sticky side-panel preview**: Hover or select a history card or favorite and tap <kbd>Space</kbd> to keep the preview open (tap <kbd>Space</kbd> again or press <kbd>Esc</kbd> to close), or hold <kbd>Space</kbd> and release to close. Previews show full text, original images with recognized OCR text (for history images), videos, and full file lists with paths for multi-file copies.
 
 ### Fast Paste, Batch & Sequential Paste
-- **Keyboard-first pasting**: Press <kbd>↩</kbd> to paste, <kbd>⇧</kbd> <kbd>↩</kbd> to paste as plain text, <kbd>⌘</kbd> <kbd>1</kbd>–<kbd>⌘</kbd> <kbd>9</kbd> to paste any of the top nine items (hold <kbd>⌘</kbd> to show number badges), or <kbd>⌘</kbd> <kbd>C</kbd> to copy without pasting.
-- **Format choices & editing**: Right-click text items to paste in original format, plain text, or Markdown (converting HTML to Markdown and wrapping code in fenced blocks). Edit text in place to save, save and paste, or save as a new entry.
+- **Keyboard-first pasting**: Press <kbd>↩</kbd> to paste, <kbd>⇧</kbd> <kbd>↩</kbd> to paste as plain text, <kbd>⌘</kbd> <kbd>1</kbd>–<kbd>⌘</kbd> <kbd>9</kbd> to paste any of the top nine items (hold <kbd>⌘</kbd> to show number badges), or <kbd>⌘</kbd> <kbd>C</kbd> to copy without pasting. Auto-paste follows your current macOS keyboard layout; without Accessibility permission, items still copy to the clipboard so you can paste manually with <kbd>⌘</kbd> <kbd>V</kbd>.
+- **Format choices, file actions & editing**: Right-click text items to paste in original format, plain text, or Markdown (converting HTML to Markdown and wrapping code in fenced blocks); right-click files, videos, and saved images to **Show in Finder**, **Copy Path**, or **Save Image As…** (for images). Edit text in place to save, save and paste, or save as a new entry. Deleting a pinned history item asks for confirmation first.
 - **Batch actions**: Select multiple items to delete together, or reorder them and join text with newlines, spaces, or punctuation for a single paste that restores your previous clipboard afterward.
 - **Sequential paste**: Start a collecting session from the header or menu bar so each copy queues up automatically, or launch a one-off round from Batch mode. Reorder or trim the queue in the side panel, then paste step by step with <kbd>⌥</kbd> <kbd>V</kbd> (customizable; active only while items are queued).
 
 ### Favorites
 - **Saved phrases & media**: Save phrases manually or right-click text, images, videos, and files in history to add them. Media favorites are copied into DewClip's data folder so they stay available even if the original file moves or history is cleared; the add dialog stays open while copying and shows the reason if copying fails.
-- **Titles, tags & search**: When adding from history, a small dialog lets you set an optional title and tags (with suggestions from tags you already use)—press **Return** right away to skip them, or update the current title and tags if that text is already a favorite. Drag to reorder, filter by tag, and search live across titles, tags, phrase text, and media file names.
+- **Keyboard control, context menu, titles & tags**: When adding from history, a small dialog lets you set an optional title and tags (with suggestions from tags you already use)—press **Return** right away to skip them, or update the current title and tags if that text is already a favorite. Favorites support full keyboard navigation (<kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>↩</kbd>, <kbd>⇧</kbd> <kbd>↩</kbd>, <kbd>⌘</kbd> <kbd>C</kbd>, <kbd>⌘</kbd> <kbd>1</kbd>–<kbd>⌘</kbd> <kbd>9</kbd>, <kbd>⌘</kbd> <kbd>⌫</kbd>, and <kbd>Space</kbd> preview), a right-click action menu, delete confirmation, drag reordering, tag filtering, renaming a tag across all favorites, and multi-word live search across titles, tags, phrase text, and media file names.
 
 ### On-Device OCR & Translation
-- **Local image OCR**: Uses Apple Vision on your Mac to recognize Simplified Chinese, Traditional Chinese, and English text in copied images for search and one-click "Paste as Text".
+- **Local image OCR**: Uses Apple Vision on your Mac to recognize Simplified Chinese, Traditional Chinese, and English text in copied images (including HEIC) for search, viewing in the image preview panel, and one-click "Paste as Text".
 - **Chinese ↔ English translation**: Translates text and rich text entries. Uses on-device Apple Translation by default on macOS 26+, or switch to DeepL or any OpenAI-compatible API (including local loopback servers such as Ollama).
 
 ### Window, Appearance & Menu Bar
 - **Native macOS appearance**: Choose **System**, **Light**, or **Dark** appearance, 6 theme colors, and adjustable glass transparency across both the main panel and the copy notification capsule.
 - **Flexible window behavior**: Summons over native full-screen spaces, opens at cursor / last position / fixed position, and supports both **Always on Top** and **Normal Window** pin modes.
-- **Copy notification & menu bar**: Optional top-of-screen copy capsule (Glass Pill, Black Notch, or Black Pill with adjustable duration), hideable menu bar or Dock icons, live English / Simplified Chinese switching (including the menu bar menu), and quick **Pause Recording** timers right from the menu bar.
+- **Copy notification & menu bar**: Optional top-of-screen copy capsule (Glass Pill, Black Notch, or Black Pill with adjustable duration, created only when enabled), hideable menu bar or Dock icons, live English / Simplified Chinese switching (including the menu bar menu), **Settings…** in the menu bar, and quick **Pause Recording** timers from both the main window header and the menu bar.
 
 ## Installation
 
-Download `DewClip_1.3.1.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
+Download `DewClip_1.4.0.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
 
 1. Open the `.dmg` and drag `DewClip.app` into **Applications**.
 2. Launch DewClip from **Applications**.
@@ -57,21 +57,22 @@ Download `DewClip_1.3.1.dmg` (Apple silicon) from [GitHub Releases](https://gith
 
 | Action | Shortcut | Notes |
 | --- | --- | --- |
-| Show / hide panel | <kbd>⌥</kbd> <kbd>Z</kbd> | Default for new installs; customizable in Settings |
-| Move selection | <kbd>↑</kbd> / <kbd>↓</kbd> | Navigate items in the history list |
-| Paste selected item | <kbd>↩</kbd> or click | Copies only if Accessibility permission is not granted |
-| Paste as plain text | <kbd>⇧</kbd> <kbd>↩</kbd> | Pastes the selected item without formatting |
-| Quick paste top 9 items | <kbd>⌘</kbd> <kbd>1</kbd>–<kbd>⌘</kbd> <kbd>9</kbd> | Hold <kbd>⌘</kbd> briefly to show number badges |
-| Copy without pasting | <kbd>⌘</kbd> <kbd>C</kbd> | Places the selected item on the clipboard |
-| Quick preview | Hold <kbd>Space</kbd> | Previews the hovered or selected card; release to close |
-| Focus search | <kbd>⌘</kbd> <kbd>F</kbd> | Searches history, or Favorites when focus is in Favorites |
-| Switch type filter | <kbd>Tab</kbd> / <kbd>⇧</kbd> <kbd>Tab</kbd> | Cycle through All and content type tabs |
+| Show / hide panel | <kbd>⌃</kbd> <kbd>Z</kbd> | Default for new installs and migrated once from <kbd>⌥</kbd> <kbd>Z</kbd>; customizable in Settings (intercepts terminal `Ctrl+Z` while active) |
+| Move selection | <kbd>↑</kbd> / <kbd>↓</kbd> | Navigate items in History, or in Favorites when Favorites has focus |
+| Paste selected item | <kbd>↩</kbd> or click | Works in History and Favorites; copies only if Accessibility permission is not granted |
+| Paste as plain text | <kbd>⇧</kbd> <kbd>↩</kbd> | Pastes the selected text item without formatting (History and Favorites) |
+| Quick paste top 9 items | <kbd>⌘</kbd> <kbd>1</kbd>–<kbd>⌘</kbd> <kbd>9</kbd> | Works in History (hold <kbd>⌘</kbd> for badges) and Favorites |
+| Copy without pasting | <kbd>⌘</kbd> <kbd>C</kbd> | Places the selected History or Favorite item on the clipboard |
+| Quick preview | Tap or hold <kbd>Space</kbd> | Tap to keep open (tap <kbd>Space</kbd> or press <kbd>Esc</kbd> to close), or hold and release to close; works on text, images (with OCR text), videos, files, and Favorites |
+| Focus search | <kbd>⌘</kbd> <kbd>F</kbd> | Searches History, or Favorites when focus is in Favorites (opening Favorites focuses it automatically) |
+| Switch type filter | <kbd>Tab</kbd> / <kbd>⇧</kbd> <kbd>Tab</kbd> | Cycle through All and content type tabs when focus is in the History list or search box |
 | Batch select all | <kbd>⌘</kbd> <kbd>A</kbd> | Enters Batch mode and selects all loaded items |
 | Paste next in sequence | <kbd>⌥</kbd> <kbd>V</kbd> | Default; active only while items are in the queue |
-| Delete item | <kbd>⌘</kbd> <kbd>⌫</kbd> or <kbd>Delete</kbd> | Deletes selected item, or confirms batch deletion |
+| Delete item | <kbd>⌘</kbd> <kbd>⌫</kbd> or <kbd>Delete</kbd> | Deletes selected History item (asks before deleting pinned items) or confirms batch deletion; <kbd>⌘</kbd> <kbd>⌫</kbd> deletes the selected Favorite (with confirmation) |
+| Open Settings | <kbd>⌘</kbd> <kbd>,</kbd> | Opens Settings from the main window |
 | Close window | <kbd>⌘</kbd> <kbd>W</kbd> | Hides and unpins the window; prompts if edits are unsaved |
-| Dismiss / unpin | <kbd>Esc</kbd> | Closes open editors, panels, or search, then hides and unpins |
-| Item actions | Right-click a card | Open, Paste as, Add to Favorites, Batch Actions, Add to Sequential Queue (while Sequential Paste is active), Stop Recording This App, Share |
+| Dismiss / unpin | <kbd>Esc</kbd> | Closes open editors, previews, panels, or search, then hides and unpins |
+| Item actions | Right-click a card or favorite | History: Open, Paste as, Add to Favorites, Batch Actions, Show in Finder, Copy Path, Save Image As…, Add to Sequential Queue (while active), Stop Recording This App, Share. Favorites: Paste, Paste as Plain Text, Copy Only, Edit, Open, Show in Finder, Delete |
 
 ## System Requirements & Permissions
 
@@ -88,8 +89,9 @@ Download `DewClip_1.3.1.dmg` (Apple silicon) from [GitHub Releases](https://gith
 
 ## Data, Storage & Privacy
 
-- **Local-first storage**: History and favorites are stored locally in `~/Library/Application Support/io.github.rexkev214.dewclip` (thumbnail cache in `~/Library/Caches/io.github.rexkev214.dewclip` and downloaded update installers in `~/Library/Caches/io.github.rexkev214.dewclip/updates/`). In **Settings → Data**, you can move the data folder to an empty directory, turn off **Keep History** (keeping new items in memory for the current session only), configure **Keep History For** (7 days to 1 year, or Forever) and an optional **Storage Limit** (500 MB to 5 GB), inspect storage usage, and clear the thumbnail cache. Pinned items, tagged items, and favorites are preserved during automatic cleanup.
-- **Privacy protections**: Password-manager concealed and transient clipboard items (`org.nspasteboard.ConcealedType`, `TransientType`, `AutoGeneratedType`, and similar markers) are never recorded. You can also add apps to **Ignored Apps** (or right-click any card and choose **Stop Recording This App**) and pause recording temporarily from the menu bar.
+- **Local-first storage**: History and favorites are stored locally in `~/Library/Application Support/io.github.rexkev214.dewclip` (thumbnail cache in `~/Library/Caches/io.github.rexkev214.dewclip` and downloaded update installers in `~/Library/Caches/io.github.rexkev214.dewclip/updates/`). In **Settings → Data**, you can move the data folder to an empty folder (including one that only contains Finder's `.DS_Store`), turn off **Keep History** (keeping new items in memory for the current session only), configure **Keep History For** (7 days to 1 year, or Forever) and an optional **Storage Limit** (500 MB to 5 GB), inspect storage usage, and clear the thumbnail cache. Pinned items and favorites are preserved during automatic cleanup (older history items that already have tags are also kept), and unreferenced files older than 24 hours in `attachments/` are cleaned up daily.
+- **Backup, restore & startup recovery**: In **Settings → Data**, you can export a portable ZIP backup containing a database snapshot, history attachments, favorite media, and user settings. Exports exclude third-party translation API keys, other sensitive settings, encrypted/protected items (and media used only by them), caches, downloaded updates, your Keychain master key, and in-memory session items; re-enter translation API keys after restoring. Restoring checks the archive before restarting, swaps it in atomically, keeps a complete dated copy of your previous data beside the data folder (`DewClip-before-restore-...`), and swaps back if startup fails. If a custom data folder is disconnected or the database cannot be opened at launch, DewClip lets you **Retry**, **Choose Folder…**, or **Use Default Location** instead of quitting.
+- **Privacy protections**: Password-manager concealed and transient clipboard items (`org.nspasteboard.ConcealedType`, `TransientType`, `AutoGeneratedType`, and similar markers) are never recorded. You can also add apps to **Ignored Apps** (or right-click any card and choose **Stop Recording This App**) and pause recording temporarily from the main window header or the menu bar.
 - **Local key protection**: Third-party translation API keys are stored encrypted in the local database using a master key kept in your macOS Keychain.
 
 ### Network Use
@@ -107,13 +109,17 @@ DewClip has no accounts, no analytics, and no cloud sync. It only connects to th
 <details>
 <summary><strong>How do I update DewClip?</strong></summary>
 
-**Updating to 1.3.1 from 1.2.0 or 1.3.0**
+**Updating to 1.4.0 from 1.2.0 or 1.3.x**
 
-DewClip 1.2.0 and 1.3.0 download 1.3.1 in the background and notify you when it is ready—click **Install and Reopen** to update. Because 1.3.1 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved (the database gains two optional columns and an index automatically; nothing to do). If you are updating from 1.2.0, reopening also automatically moves an existing **Launch at Login** setting to the new login agent (for apps in `/Applications` or `~/Applications`, including subfolders); macOS may show a "Background Items Added" notification once, and if you had Launch at Login turned off (in DewClip or in **System Settings → General → Login Items & Extensions**), it stays off. If you keep DewClip outside `/Applications` and `~/Applications`, toggle **Launch at Login** off and back on in **Settings → General** after updating from 1.2.0.
+DewClip 1.2.0 and 1.3.x download 1.4.0 in the background and notify you when it is ready—click **Install and Reopen** to update. Because 1.4.0 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved (the database stays on schema version 21, adding one file/video index and dropping four unused legacy indexes; the full-text search index is built in memory after launch).
+
+- **Wake shortcut update**: If your saved wake shortcut is the previous default <kbd>⌥</kbd> <kbd>Z</kbd>, 1.4.0 updates it once to <kbd>⌃</kbd> <kbd>Z</kbd> (skipped if Sequential Paste already uses <kbd>⌃</kbd> <kbd>Z</kbd>; custom shortcuts stay as they are). Because <kbd>⌃</kbd> <kbd>Z</kbd> is registered globally, it intercepts `Ctrl+Z` in apps such as Terminal (job suspension). If you prefer <kbd>⌥</kbd> <kbd>Z</kbd> or another combination, change it in **Settings → General**—DewClip will not change it again.
+- **First-run orphan attachment cleanup**: On its first launch after upgrading (and daily thereafter), DewClip removes files in `attachments/` that are older than 24 hours and no longer referenced by any history entry or favorite.
+- **Coming from 1.2.0**: Reopening also automatically moves an existing **Launch at Login** setting to the user login agent (for apps in `/Applications` or `~/Applications`, including subfolders); macOS may show a "Background Items Added" notification once, and if you had Launch at Login turned off (in DewClip or in **System Settings → General → Login Items & Extensions**), it stays off. If you keep DewClip outside `/Applications` and `~/Applications`, toggle **Launch at Login** off and back on in **Settings → General** after updating from 1.2.0.
 
 **Updating manually (from a DMG, or from 1.0.x / 1.1.x)**
 
-Download `DewClip_1.3.1.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
+Download `DewClip_1.4.0.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
 
 **How in-app updates work**
 

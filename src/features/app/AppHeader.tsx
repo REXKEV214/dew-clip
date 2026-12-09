@@ -1,4 +1,5 @@
-import { ArrowLeft, ListOrdered, Pin, Settings as SettingsIcon, Star, Trash2, X } from "lucide-react";
+import { ArrowLeft, ListOrdered, Pause, Pin, Settings as SettingsIcon, Star, Trash2, X } from "lucide-react";
+import type { trayTranslations } from "../../locales";
 import { showNativeMenu } from "../../shared/lib/nativeMenu";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
 import type { Translate, WindowPinMode } from "../../shared/types";
@@ -21,6 +22,8 @@ interface AppHeaderProps {
   onCloseWindow: (source: "button") => void;
   onClearHistory: () => void;
   onOpenSettings: () => void;
+  pauseLabels?: typeof trayTranslations.en;
+  onPause?: (minutes: number | null) => void;
 }
 
 const AppHeader = ({
@@ -40,7 +43,7 @@ const AppHeader = ({
   onSelectPinMode,
   onCloseWindow,
   onClearHistory,
-  onOpenSettings,
+  onOpenSettings, pauseLabels, onPause,
 }: AppHeaderProps) => {
   const alwaysOnTop = pinMode === "always_on_top";
   const pinTooltip = t(isWindowPinned
@@ -50,7 +53,7 @@ const AppHeader = ({
     ? (sequentialCount === 1 ? "sequential_btn_active_tip_one" : "sequential_btn_active_tip")
     : (sequentialCount === 1 ? "sequential_btn_active_no_key_one" : "sequential_btn_active_no_key");
   const sequentialTooltip = sequentialActive
-    ? t(activeTooltip).replace("{count}", String(sequentialCount)).replace("{hotkey}", sequentialHotkey)
+    ? t(activeTooltip).replace("{count}", String(sequentialCount)).replace("{hotkey}", () => sequentialHotkey)
     : t("sequential_btn_tip");
 
   return <header className="app-header" onMouseDown={startWindowDrag}>
@@ -81,6 +84,13 @@ const AppHeader = ({
       <>
         <span className="app-name">DewClip</span>
         <div className="header-actions">
+          {pauseLabels && onPause && <button type="button" className="icon-button" title={pauseLabels.pause}
+            aria-label={pauseLabels.pause} onClick={event => {
+              const box = event.currentTarget.getBoundingClientRect();
+              void showNativeMenu(pauseLabels.pauseOptions.map(({ text, minutes }) => ({
+                text, action: () => onPause(minutes),
+              })), { x: box.left, y: box.bottom + 4 });
+            }}><Pause size={15} /></button>}
           <button
             type="button"
             className={`favorites-button${favoritesOpen ? " is-active" : ""}`}

@@ -2,6 +2,12 @@ import { describe, expect, test } from "vitest";
 import { assetUrlToFilePath, toLocalFilePath } from "./localImageSrc";
 
 describe("toLocalFilePath", () => {
+  test("a Finder filename with literal percent escapes survives preview and asset URLs", () => {
+    const path = "/tmp/attachments/img_123456789abcdef0/Photo%20album.png";
+    expect(toLocalFilePath(path)).toBe(path);
+    expect(assetUrlToFilePath(`asset://localhost/${encodeURIComponent(path)}`)).toBe(path);
+  });
+
   test("file URLs keep the root of a macOS path", () => {
     expect(toLocalFilePath("file:///Users/me/a%20b.png")).toBe("/Users/me/a b.png");
     expect(toLocalFilePath("file://localhost/Users/me/a.png")).toBe("/Users/me/a.png");

@@ -4,7 +4,7 @@ import type { SettingsStore } from "../app/useSettings";
 import type { AppCleanupPolicy } from "./types";
 import { IGNORED_APPS_KEY, addIgnoredApp, canonicalizeAppPaths, listIgnoredApps, parseAppPolicies, removeIgnoredApp } from "./utils/ignoredApps";
 
-export const useIgnoredApps = ({ values, remember, t }: SettingsStore, pushToast: (message: string) => void) => {
+export const useIgnoredApps = ({ values, remember, t }: SettingsStore, pushToast: (message: string, duration?: number) => void) => {
   const raw = values[IGNORED_APPS_KEY];
   const latest = useRef(raw);
   const pending = useRef(Promise.resolve());
@@ -35,7 +35,7 @@ export const useIgnoredApps = ({ values, remember, t }: SettingsStore, pushToast
       latest.current = policies;
       remember(IGNORED_APPS_KEY, policies);
       if (toast) pushToast(toast);
-    }).catch((error) => pushToast(`${t("ignored_apps_save_failed")} ${String(error)}`));
+    }).catch((error) => pushToast(`${t("ignored_apps_save_failed")} ${String(error)}`, 3000));
   }, [pushToast, remember, t]);
 
   const add = useCallback((name: string, path: string, toast?: string) => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -15,7 +15,7 @@ import RecordingPauseBanner, { useRecordingPause } from "./features/app/Recordin
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
-import { blurPanelButtonOnShow, createPanelShows } from "./features/app/panelShows";
+import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows } from "./features/app/panelShows";
 import { useHistorySelection } from "./features/app/useHistorySelection";
 import { useSidePanel } from "./features/app/useSidePanel";
 import { usePasteActions } from "./features/app/usePasteActions";
@@ -26,13 +26,9 @@ import { UpdateBanner, UpdateDialog } from "./features/app/UpdateNotice";
 import { useShortcutBadges } from "./features/app/useShortcutBadges";
 import ClipboardCard from "./features/clipboard/ClipboardCard";
 import ClipboardList, { type CardSelection, type ClipboardListHandle } from "./features/clipboard/ClipboardList";
-import FavoritesPanel, { type FavoritesPanelHandle } from "./features/favorites/FavoritesPanel";
+import type { FavoritesPanelHandle } from "./features/favorites/FavoritesPanel";
 import AddFavoriteDialog from "./features/favorites/AddFavoriteDialog";
-import EditPanel from "./features/edit/EditPanel";
-import TranslatePanel from "./features/translate/TranslatePanel";
 import type { TranslationConfig } from "./features/translate/config";
-import BatchPanel from "./features/batch/BatchPanel";
-import QueuePanel from "./features/queue/QueuePanel";
 import { useSequentialQueue } from "./features/queue/useSequentialQueue";
 import {
   allVisibleSelected,
@@ -47,9 +43,7 @@ import {
   type EntryKey,
   type EntryState,
 } from "./features/batch/batchSelection";
-import PreviewPanel from "./features/preview/PreviewPanel";
-import { panelAfterPreview, useSpacePreview } from "./features/preview/useSpacePreview";
-import SettingsPage from "./features/settings/components/SettingsPage";
+import { panelAfterPreview, useSpacePreview, type PreviewEntry } from "./features/preview/useSpacePreview";
 import { useIgnoredApps } from "./features/settings/useIgnoredApps";
 import PermissionOnboarding from "./shared/components/PermissionOnboarding";
 import { ConfirmDialog, ToastContainer } from "./shared/components/Overlays";
@@ -59,8 +53,18 @@ import type { TypeFilter } from "./shared/lib/clipboardTypes";
 import { isTauriRuntime } from "./shared/lib/tauriRuntime";
 import { getHotkeyDisplayTokens } from "./shared/lib/hotkeyDisplay";
 import { formatError } from "./shared/lib/errorMessage";
+import { trayTranslations } from "./locales";
+import { useItemRemoval } from "./features/app/useItemRemoval";
 import { mirrorAppearance } from "./shared/lib/appearance";
 import type { ClipboardEntry, SidePanelKind } from "./shared/types";
+
+const FavoritesPanel = lazy(() => import("./features/favorites/FavoritesPanel"));
+const EditPanel = lazy(() => import("./features/edit/EditPanel"));
+const TranslatePanel = lazy(() => import("./features/translate/TranslatePanel"));
+const BatchPanel = lazy(() => import("./features/batch/BatchPanel"));
+const QueuePanel = lazy(() => import("./features/queue/QueuePanel"));
+const PreviewPanel = lazy(() => import("./features/preview/PreviewPanel"));
+const SettingsPage = lazy(() => import("./features/settings/components/SettingsPage"));
 
 /** How much the CSS tint shows on systems with frosted glass only. */
 const FROSTED_TINT_MAX = 0.72;
@@ -91,13 +95,14 @@ const App = () => {
   const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
   const { isWindowPinned, windowPinnedRef, pinMode, togglePinned, selectPinMode } = useWindowPin(settings, pushToast);
   const [settingFixedPosition, setSettingFixedPosition] = useState(false);
-  const updateError = () => pushToast(t("update_failed"));
-  const updates = useUpdateStatus(() => !settingFixedPosition && !hasOpenDialog(), updateError);
+  const updateError = () => pushToast(t("update_failed"), 3000);
+  const canOpenUpdate = useCallback(() => !settingFixedPosition && !hasOpenDialog(), [settingFixedPosition]);
+  const updates = useUpdateStatus(canOpenUpdate, updateError);
   const { dialogRelease, snapshot: updateStatus } = updates;
   const [editing, setEditing] = useState<ClipboardEntry | null>(null);
   const [batchItems, setBatchItems] = useState<ClipboardEntry[]>([]);
   const [batchDeleting, setBatchDeleting] = useState(false);
-  const [previewEntry, setPreviewEntry] = useState<ClipboardEntry | null>(null);
+  const [previewEntry, setPreviewEntry] = useState<PreviewEntry | null>(null);
   const [hasNativeGlass, setHasNativeGlass] = useState(true);
   const [translationConfig, setTranslationConfig] = useState<TranslationConfig | null>(null);
   const canTranslate = translationConfig?.available ?? false;
@@ -113,14 +118,14 @@ const App = () => {
     [],
   );
 
-  const { items, hasMore, loading, loaded, settled, readyForViewport, loadMore, refetch, removeItems, deleteOne } = useHistory(
+  const { items, hasMore, loading, loaded, loadFailed, settled, readyForViewport, loadMore, refetch, removeItems, deleteOne } = useHistory(
     search,
     typeFilter,
     canPublishHistory,
     visibilityRevision,
     longHidden,
   );
-  const { panel, open: openPanel, close: closePanel } = useSidePanel();
+  const { panel, requestedKind, open: openPanel, close: closePanel, closePreview } = useSidePanel();
   const batchMode = panel.kind === "batch";
   const searchPending = isSearchPending(settled);
   const openQueuePanel = useCallback(() => {
@@ -135,7 +140,7 @@ const App = () => {
   const batchItemsRef = useRef(batchItems);
   batchItemsRef.current = batchItems;
 
-  const { selectedIndex, setSelectedIndex, clearSelection } = useHistorySelection(
+  const { selection, getSelectedIndex, setSelectedIndex, clearSelection } = useHistorySelection(
     items, search, typeFilter, Boolean(search) && !searchPending && !batchMode
   );
 
@@ -233,14 +238,13 @@ const App = () => {
     [pushToast, t]
   );
 
-  const deleteEntry = useCallback(
-    (item: ClipboardEntry) => {
-      void deleteOne(item).catch((error) => {
-        pushToast(t("delete_failed") + String(error), 3000);
-      });
-    },
-    [deleteOne, pushToast, t]
-  );
+  const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
+
+  const deleteEntry = useCallback((item: ClipboardEntry) => {
+    const remove = () => void deleteOne(item).catch(error =>
+      pushToast(String(error).includes("selection_changed") ? t("batch_selection_changed") : t("delete_failed") + String(error), 3000));
+    requestRemoval(item.is_pinned ? "pinned" : "history", remove);
+  }, [requestRemoval, deleteOne, pushToast, t]);
 
   const closeSidePanel = useCallback(() => {
     setEditing(null);
@@ -323,7 +327,7 @@ const App = () => {
   const panelUnderPreview = useRef<SidePanelKind | null | undefined>(undefined);
 
   const showPreview = useCallback(
-    (entry: ClipboardEntry) => {
+    (entry: PreviewEntry) => {
       panelUnderPreview.current = panel.kind;
       setPreviewEntry(entry);
       void openPanel("preview");
@@ -336,9 +340,8 @@ const App = () => {
     if (previous === undefined) return;
     panelUnderPreview.current = undefined;
     setPreviewEntry(null);
-    const restore = panelAfterPreview(previous, sequentialActiveRef.current);
-    void (restore ? openPanel(restore) : closePanel());
-  }, [closePanel, openPanel]);
+    closePreview(panelAfterPreview(previous, sequentialActiveRef.current));
+  }, [closePreview]);
 
   const toggleFavorites = useCallback(() => {
     if (panel.kind === "favorites") {
@@ -351,6 +354,16 @@ const App = () => {
   }, [closeSidePanel, openPanel, panel.kind]);
 
   const leaveSettings = useCallback(() => setShowSettings(false), []);
+  const openSettings = useCallback(() => {
+    if (hasOpenDialog() || settingFixedPosition) return;
+    closeSidePanel();
+    startTransition(() => setShowSettings(true));
+  }, [closeSidePanel, settingFixedPosition]);
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const listener = listen("open-settings", openSettings);
+    return () => void listener.then(off => off());
+  }, [openSettings]);
 
   // 常用's editor: Esc closes it before the panel, so unsaved text isn't lost.
   const [favoriteEditing, setFavoriteEditing] = useState(false);
@@ -362,7 +375,9 @@ const App = () => {
   const cancelPreview = useSpacePreview({
     enabled: !showSettings && !settingFixedPosition && !typingInPanel && !batchMode,
     items,
-    selectedIndex,
+    get selectedIndex() { return getSelectedIndex(); },
+    favoriteAtFocus: () => favoritesRef.current?.previewAtFocus(),
+    get open() { return requestedKind.current === "preview"; },
     onOpen: showPreview,
     onClose: hidePreview,
   });
@@ -386,6 +401,11 @@ const App = () => {
 
   const dismiss = useCallback((inSearch: boolean) => {
     if (settingFixedPosition) return true;
+    if (requestedKind.current === "preview") {
+      cancelPreview.current();
+      hidePreview();
+      return true;
+    }
     if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !hasSearchText())) {
       if (!favoritesRef.current?.dismiss()) closeSidePanel();
       return true;
@@ -402,14 +422,14 @@ const App = () => {
       leaveSettings();
       return true;
     }
-    if (selectedIndex !== null) {
+    if (getSelectedIndex() !== null) {
       clearSelection();
       return true;
     }
     return false;
   }, [
-    clearSearch, clearSelection, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
-    selectedIndex, settingFixedPosition, showSettings,
+    cancelPreview, hidePreview, clearSearch, clearSelection, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
+    getSelectedIndex, requestedKind, settingFixedPosition, showSettings,
   ]);
 
   // 编辑, 翻译 and 常用's editor take typing: the list's keys stay off while they are open.
@@ -419,7 +439,8 @@ const App = () => {
   useKeyboard({
     items,
     enabled: listKeys,
-    selectedIndex,
+    openSettings,
+    get selectedIndex() { return getSelectedIndex(); },
     setSelectedIndex,
     typeFilter,
     setTypeFilter,
@@ -474,14 +495,13 @@ const App = () => {
         const dialogOpen = hasOpenDialog();
         // A button left focused (the close button, Back) shows a focus ring when the panel reopens.
         blurPanelButtonOnShow(dialogOpen);
-        // Each opening starts unfiltered. The search text and open dialog stay in place.
         setTypeFilter(null);
         clearSelection();
         listRef.current?.resetForShow(show);
         if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
       }
       publishHistoryRef.current = true;
-      setLongHidden(hiddenAt.current !== null && Date.now() - hiddenAt.current > 5 * 60_000);
+      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, resetSearch));
       hiddenAt.current = null;
       reviseVisibility((revision) => revision + 1);
       setHistoryShow(show);
@@ -508,7 +528,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [cancelPreview, clearSelection, openQueuePanel]);
+  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -573,8 +593,7 @@ const App = () => {
   const batchIds = useMemo(() => new Set(batchItems.map((item) => item.id)), [batchItems]);
 
   // No highlighted card in batch mode: it would look ticked.
-  const selectedId = !batchMode && selectedIndex !== null ? items[selectedIndex]?.id : undefined;
-  const cardSelection = useMemo(() => ({ selectedId, batchMode, batchIds }), [selectedId, batchMode, batchIds]);
+  const cardSelection = useMemo(() => ({ batchMode, batchIds }), [batchMode, batchIds]);
   const allSelected = useMemo(() => allVisibleSelected(batchItems, items), [batchItems, items]);
 
   // Stable between keystrokes in the search box, so typing doesn't re-render the list.
@@ -637,17 +656,17 @@ const App = () => {
           onSelectPinMode={(mode) => selectPinMode(mode, true)}
           onCloseWindow={windowClose.requestCloseWindow}
           onClearHistory={clearHistory}
-          onOpenSettings={() => {
-            closeSidePanel();
-            setShowSettings(true);
-          }}
+          onOpenSettings={openSettings}
+          pauseLabels={recordingPause?.paused ? undefined : trayTranslations[settings.language]}
+          onPause={(minutes) => void invoke("pause_recording", { durationMinutes: minutes })
+            .catch(() => pushToast(t("pause_failed"), 3000))}
         />
 
         {recordingPause?.paused && (
           <RecordingPauseBanner
             t={t}
             resumeAt={recordingPause.resumeAt}
-            onResume={() => void invoke("resume_recording").catch((error) => pushToast(t("save_failed") + formatError(error, t)))}
+            onResume={() => void invoke("resume_recording").catch((error) => pushToast(t("save_failed") + formatError(error, t), 3000))}
           />
         )}
         <UpdateBanner t={t} status={updateStatus} showSettings={showSettings}
@@ -655,6 +674,7 @@ const App = () => {
 
         {showSettings ? (
           <SettingsPage
+            show={historyShow}
             settings={settings}
             updates={updates}
             ignoredApps={ignoredApps}
@@ -681,6 +701,9 @@ const App = () => {
               />
               <TypeTabs t={t} value={typeFilter} onChange={setTypeFilter} />
             </div>
+            {loadFailed && <div role="alert" className="history-load-error">
+              {t("history_load_failed")} <button type="button" className="link-button" onClick={() => void refetch(true)}>{t("history_retry")}</button>
+            </div>}
             <div
               className="list-area"
               {...(import.meta.env.DEV && "__DEWCLIP_HISTORY_DIAGNOSTICS__" in window ? {
@@ -698,7 +721,7 @@ const App = () => {
                 loading={loading}
                 show={historyShow}
                 queryReady={readyForViewport && !searchPending}
-                selectedIndex={selectedIndex}
+                historySelection={selection}
                 selection={cardSelection}
                 onLoadMore={loadMoreItems}
                 renderItem={renderItem}
@@ -710,8 +733,8 @@ const App = () => {
 
       {panel.kind && (
         <aside className="side-panel">
-          {panel.kind === "favorites" && (
-            <FavoritesPanel
+          {(panel.kind === "favorites" || (panel.kind === "preview" && panelUnderPreview.current === "favorites")) && (
+            <FavoritesPanel hidden={panel.kind !== "favorites"} requestRemoval={requestRemoval}
               ref={favoritesRef}
               t={t}
               pushToast={pushToast}

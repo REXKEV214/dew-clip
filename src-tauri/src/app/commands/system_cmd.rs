@@ -75,29 +75,30 @@ fn open_path_in_file_manager(path: &std::path::Path) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn scan_installed_apps() -> Vec<serde_json::Value> {
-    #[cfg(target_os = "macos")]
-    {
-        crate::infrastructure::macos_api::apps::scan_installed_apps()
-    }
+pub async fn scan_installed_apps() -> AppResult<Vec<serde_json::Value>> {
+    tauri::async_runtime::spawn_blocking(crate::infrastructure::macos_api::apps::scan_installed_apps)
+        .await.map_err(|error| AppError::Internal(error.to_string()))
 }
 
 #[tauri::command]
-pub async fn get_system_default_app(content_type: String) -> String {
-    crate::infrastructure::macos_api::apps::get_system_default_app(&content_type)
+pub async fn get_system_default_app(content_type: String) -> AppResult<String> {
+    tauri::async_runtime::spawn_blocking(move || crate::infrastructure::macos_api::apps::get_system_default_app(&content_type))
+        .await.map_err(|error| AppError::Internal(error.to_string()))
 }
 
 #[tauri::command]
-pub async fn get_associated_apps(extension: String) -> Vec<serde_json::Value> {
-    crate::infrastructure::macos_api::apps::get_associated_apps(&extension)
+pub async fn get_associated_apps(extension: String) -> AppResult<Vec<serde_json::Value>> {
+    tauri::async_runtime::spawn_blocking(move || crate::infrastructure::macos_api::apps::get_associated_apps(&extension))
+        .await.map_err(|error| AppError::Internal(error.to_string()))
 }
 
 #[tauri::command]
-pub async fn canonicalize_app_paths(paths: Vec<String>) -> Vec<String> {
-    paths
+pub async fn canonicalize_app_paths(paths: Vec<String>) -> AppResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || paths
         .iter()
         .map(|path| crate::infrastructure::app_path::normalize_app_path(path).into_owned())
-        .collect()
+        .collect())
+        .await.map_err(|error| AppError::Internal(error.to_string()))
 }
 
 pub(crate) fn icon_cache_dir(app: &AppHandle) -> AppResult<std::path::PathBuf> {
@@ -141,8 +142,8 @@ pub fn get_data_path(state: State<'_, AppDataDir>) -> AppResult<String> {
 
 
 #[tauri::command]
-pub fn open_folder(path: String) -> AppResult<()> {
-    open_path_in_file_manager(std::path::Path::new(&path))
+pub async fn open_folder(path: String) -> AppResult<()> {
+    super::blocking(move || open_path_in_file_manager(std::path::Path::new(&path))).await
 }
 
 
@@ -175,50 +176,6 @@ pub(crate) fn is_autostart_enabled(
     })
 }
 
-#[tauri::command]
-pub fn set_windows_clipboard_history(enabled: bool) -> AppResult<()> {
-    {
-        let _ = enabled;
-        Ok(())
-    }
-}
-
-#[tauri::command]
-pub fn get_windows_clipboard_history() -> AppResult<bool> {
-    {
-        Ok(true)
-    }
-}
-
-#[tauri::command]
-pub fn set_win_clipboard_disabled(disabled: bool) -> AppResult<()> {
-    set_windows_clipboard_history(!disabled)
-}
-
-#[tauri::command]
-pub fn trigger_registry_win_v_optimization(enable: bool) -> AppResult<bool> {
-    {
-        let _ = enable;
-        Ok(false)
-    }
-}
-
-#[tauri::command]
-pub fn is_registry_win_v_optimized() -> AppResult<bool> {
-    Ok(get_registry_win_v_optimized_status())
-}
-
-pub fn get_registry_win_v_optimized_status() -> bool {
-    false
-}
-
-#[tauri::command]
-pub fn restart_explorer() -> AppResult<()> {
-    Ok(())
-}
-
-
-
 fn launch_after_exit(pid: u32, replacement: &std::path::Path) -> std::process::Command {
     // Wait for the old database connections and singleton socket to close.
     let mut command = std::process::Command::new("/bin/sh");
@@ -230,23 +187,23 @@ fn launch_after_exit(pid: u32, replacement: &std::path::Path) -> std::process::C
     command
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn relaunch(app: AppHandle) -> AppResult<()> {
     launch_after_exit(std::process::id(), &std::env::current_exe()?).spawn()?;
-    crate::app::system::request_app_exit(&app);
+    if app.try_state::<crate::database::DbState>().is_some() {
+        crate::app::system::request_app_exit(&app);
+    } else {
+        crate::app::system::ALLOW_APP_EXIT.store(true, std::sync::atomic::Ordering::SeqCst);
+        app.exit(0);
+    }
     Ok(())
 }
 
-#[tauri::command]
-pub fn check_is_admin() -> bool {
-    false
-}
-
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_data_path(app_handle: AppHandle, new_path: String) -> AppResult<()> {
     if crate::app::setup::portable_data_dir().is_some() {
         return Err(AppError::Validation(
-            "便携版的数据保存在程序旁的 data 文件夹，不能更换位置。".to_string(),
+            "data_directory_portable".to_string(),
         ));
     }
     let source = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
@@ -255,7 +212,7 @@ pub fn set_data_path(app_handle: AppHandle, new_path: String) -> AppResult<()> {
         .map_err(AppError::from)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_macos_permissions() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -264,18 +221,15 @@ pub fn check_macos_permissions() -> bool {
 }
 
 #[tauri::command]
-pub fn request_macos_permissions(
+pub async fn request_macos_permissions(
     app_handle: AppHandle,
-) -> crate::infrastructure::macos_api::permissions::PermissionRequest {
-    #[cfg(target_os = "macos")]
-    {
-        return crate::infrastructure::macos_api::permissions::request_accessibility_permission(
-            &app_handle.config().identifier,
-        );
-    }
+) -> AppResult<crate::infrastructure::macos_api::permissions::PermissionRequest> {
+    super::blocking(move || Ok(crate::infrastructure::macos_api::permissions::request_accessibility_permission(
+        &app_handle.config().identifier,
+    ))).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_macos_accessibility_binary_path() -> String {
     #[cfg(target_os = "macos")]
     {
@@ -287,7 +241,11 @@ pub fn get_macos_accessibility_binary_path() -> String {
 }
 
 #[tauri::command]
-pub fn open_macos_accessibility_settings() -> AppResult<()> {
+pub async fn open_macos_accessibility_settings() -> AppResult<()> {
+    super::blocking(open_accessibility_settings).await
+}
+
+fn open_accessibility_settings() -> AppResult<()> {
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;

@@ -6,6 +6,12 @@ import { listen } from "@tauri-apps/api/event";
 import { FileText, GripVertical, Pencil, Play, Plus, Search, Trash2, X } from "lucide-react";
 import type { FavoriteItem, Translate } from "../../shared/types";
 import { isEditableEntry } from "../../shared/lib/clipboardTypes";
+import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
+import type { RequestItemRemoval } from "../app/useItemRemoval";
+import { copyOnlyFailureMessage } from "../app/usePasteActions";
+import AppModal from "../../shared/components/AppModal";
+import type { PreviewEntry } from "../preview/useSpacePreview";
+import { favoriteKey } from "./favoriteKeyboard";
 import { useImageThumbnail, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { useLiveSearch } from "../../shared/hooks/useLiveSearch";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
@@ -14,11 +20,13 @@ import { HighlightedParts } from "../clipboard/HighlightedParts";
 import type { UnsavedChangesHandle } from "../app/useWindowClose";
 import { fileName, findMatchedFilePath, hasMatch, matchedExcerpt, splitMatches } from "../clipboard/searchHighlight";
 import { FAVORITE_TABS, inTab, matchesVisible, mergeOrder, type FavoriteTab } from "./favoriteList";
-import { collectSortedTags, MAX_CARD_VISIBLE_TAGS, normalizeTitle } from "./favoriteTags";
+import { collectSortedTags, MAX_CARD_VISIBLE_TAGS, normalizeTag, normalizeTitle } from "./favoriteTags";
 import { composing, FavoriteFields, useFavoriteFields } from "./FavoriteFields";
 import { FavoriteEditorPreview, moreFiles } from "./FavoriteEditorPreview";
 
 interface FavoritesPanelProps {
+  hidden: boolean;
+  requestRemoval: RequestItemRemoval;
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
   onPasteFailed: (error: unknown) => void;
@@ -30,6 +38,7 @@ export interface FavoritesPanelHandle extends UnsavedChangesHandle {
   isSaving: () => boolean;
   focusSearchIfWithin: () => boolean;
   isSearchComposing: () => boolean;
+  previewAtFocus: () => PreviewEntry | null | undefined;
   /** Esc: close the editor or clear the search before closing the panel. */
   dismiss: () => boolean;
 }
@@ -198,7 +207,7 @@ export const FavoriteRow = ({
   onSaveEdit,
   onCancelEdit,
   onDelete,
-  onDragEnd,
+  onDragEnd, selected, onContextMenu, onFocus,
 }: {
   editorRef?: Ref<UnsavedChangesHandle>;
   item: FavoriteItem;
@@ -214,6 +223,9 @@ export const FavoriteRow = ({
   onCancelEdit: () => void;
   onDelete: () => void;
   onDragEnd: () => void;
+  selected?: boolean;
+  onContextMenu?: () => void;
+  onFocus?: () => void;
 }) => {
   const dragControls = useDragControls();
   const isText = isEditableEntry(item.content_type);
@@ -235,7 +247,15 @@ export const FavoriteRow = ({
       dragListener={false}
       dragControls={dragControls}
       onDragEnd={onDragEnd}
-      className="favorite-row"
+      className={`favorite-row${selected ? " is-selected" : ""}`}
+      data-favorite-id={item.id}
+      tabIndex={-1}
+      onFocus={onFocus}
+      onContextMenu={event => {
+        if (editing || !onContextMenu) return;
+        event.preventDefault();
+        onContextMenu();
+      }}
       whileDrag={{ scale: 1.02 }}
     >
       {editing ? (
@@ -336,10 +356,12 @@ export const FavoriteRow = ({
 };
 
 const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
-  t, pushToast, onPasteFailed, onEditingChange,
+  t, pushToast, onPasteFailed, onEditingChange, hidden, requestRemoval,
 }, ref) => {
   const [items, setItems] = useState<FavoriteItem[]>([]);
   const [adding, setAdding] = useState(false);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [rename, setRename] = useState<{ old: string; draft: string } | null>(null);
   const [tab, setTab] = useState<FavoriteTab>("text");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -358,14 +380,18 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
   const orderRef = useRef(items);
   orderRef.current = items;
 
-  const refresh = useCallback(() => {
-    invoke<FavoriteItem[]>("list_favorites").then(setItems).catch(console.error);
+  const refreshRevision = useRef(0);
+  const refresh = useCallback(async () => {
+    const revision = ++refreshRevision.current;
+    const latest = await invoke<FavoriteItem[]>("list_favorites");
+    if (refreshRevision.current === revision) setItems(latest);
   }, []);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    refresh();
-    const subscription = listen("favorites-changed", refresh);
+    const reload = () => void refresh().catch(console.error);
+    reload();
+    const subscription = listen("favorites-changed", reload);
     return () => void subscription.then((off) => off());
   }, [refresh]);
 
@@ -378,6 +404,10 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
     (item) => matchesVisible(item, tab, selectedTag, query) || (item.id === editingId && inTab(item, tab))
   ), [items, tab, selectedTag, query, editingId]);
   const isEditing = adding || editingId !== null;
+  const selected = visible.findIndex(item => item.id === selectedId);
+  useLayoutEffect(() => {
+    if (!hidden) panelRef.current?.focus({ preventScroll: true });
+  }, [hidden]);
 
   // A tag with nothing left under it in this tab falls back to 全部.
   useEffect(() => {
@@ -418,12 +448,21 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
     hasUnsavedChanges: () => editorRef.current?.hasUnsavedChanges() ?? false,
     isSaving: () => savingRef.current,
     focusSearchIfWithin: () => {
-      if (!panelRef.current?.contains(document.activeElement)) return false;
+      if (hidden || !panelRef.current?.contains(document.activeElement)) return false;
       searchInputRef.current?.focus({ preventScroll: true });
       searchInputRef.current?.select();
       return true;
     },
     isSearchComposing: () => document.activeElement === searchInputRef.current && search.isComposing(),
+    previewAtFocus: () => {
+      if (hidden || !panelRef.current?.contains(document.activeElement)) return undefined;
+      const hover = panelRef.current.querySelector<HTMLElement>(".favorite-row:hover")?.dataset.favoriteId;
+      const item = visible.find(candidate => candidate.id === Number(hover)) ?? visible[selected];
+      return item ? {
+        ...item, favorite: true, is_pinned: false, timestamp: item.created_at, html_content: item.html_content ?? undefined,
+        content: isEditableEntry(item.content_type) ? item.content : item.paths.join("\n"),
+      } : null;
+    },
     dismiss: () => {
       if (isEditing) {
         if (!saving) closeEditor();
@@ -506,8 +545,60 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
       .finally(finishSaving);
   };
 
+  const pasteItem = (item: FavoriteItem, plain = false, copyOnly = false) =>
+    void invoke("paste_favorite", { id: item.id, createdAt: item.created_at, plain, copyOnly })
+      .then(() => { if (copyOnly) pushToast(t("copied_to_clipboard")); })
+      .catch(error => {
+        if (String(error).includes("favorite_changed")) pushToast(t("favorite_item_changed"), 3000);
+        else if (copyOnly) pushToast(copyOnlyFailureMessage(error, t), 3000);
+        else onPasteFailed(error);
+      });
+
+  const editItem = (item: FavoriteItem) => {
+    setAdding(false);
+    setEditingId(item.id);
+  };
+  const deleteItem = (item: FavoriteItem, handoff?: ModalHandoff) => requestRemoval("favorite", () => {
+    void invoke("delete_favorite", { id: item.id, createdAt: item.created_at }).catch(error =>
+      pushToast(String(error).includes("favorite_changed") ? t("favorite_item_changed") : t("delete_failed") + String(error), 3000));
+  }, handoff);
+
+  const menuFor = (item: FavoriteItem) => {
+    const menu: NativeMenuItem[] = [{ text: t("paste_action"), action: () => pasteItem(item) }];
+    if (isEditableEntry(item.content_type)) menu.push({ text: t("paste_plain_action"), action: () => pasteItem(item, true) });
+    menu.push({ text: t("copy_action"), action: () => pasteItem(item, false, true) },
+      { text: t("edit"), action: () => editItem(item) });
+    if (item.paths.length || item.content_type === "url") {
+      menu.push({ text: t("open"), action: () => void invoke("open_content", {
+        id: 0, contentType: item.content_type, content: item.paths.length ? item.paths.join("\n") : item.content,
+      }).catch(error => pushToast(t("open_failed") + String(error), 3000)) });
+    }
+    if (item.paths.length) menu.push({ text: t("reveal_files"), action: () =>
+      void invoke("reveal_local_files", { paths: item.paths }).catch(error =>
+        pushToast(t(String(error).includes("file_missing") ? "file_missing" : "reveal_failed"), 3000)) });
+    menu.push({ text: t("delete"), modalAction: handoff => { deleteItem(item, handoff); return true; } });
+    void showNativeMenu(menu);
+  };
+
   return (
-    <div className="side-panel-body" ref={panelRef}>
+    <div className="side-panel-body favorites-panel" tabIndex={-1} ref={panelRef} style={hidden ? { display: "none" } : undefined}
+      onKeyDown={event => {
+        if (event.defaultPrevented || isEditing || rename || search.isComposing() || query !== search.draft.trim()) return;
+        const target = event.target as HTMLElement;
+        const action = favoriteKey(event.nativeEvent, visible.length, selected);
+        if (!action) return;
+        if (target.closest("button, a, [role=tab]") && !event.metaKey) return;
+        if (action.type === "delete" && target === searchInputRef.current) return;
+        if (action.type === "copy" && (window.getSelection()?.toString() ||
+            (target instanceof HTMLInputElement && target.selectionStart !== target.selectionEnd))) return;
+        event.preventDefault();
+        const item = visible[action.index];
+        if (action.type === "select") {
+          setSelectedId(item.id);
+          panelRef.current?.querySelector<HTMLElement>(`[data-favorite-id="${item.id}"]`)?.focus();
+        } else if (action.type === "delete") deleteItem(item);
+        else pasteItem(item, action.type === "plain", action.type === "copy");
+      }}>
       <div className="panel-title" onMouseDown={startWindowDrag}>
         <h2>{t("favorites_title")}</h2>
         <button
@@ -602,10 +693,32 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
                 </button>
               );
             })}
+            {selectedTag && <button type="button" className="glass-button is-compact"
+              onClick={() => setRename({ old: selectedTag, draft: selectedTag })}>{t("rename_tag")}</button>}
           </div>
         )}
       </div>
 
+      <AppModal open={rename !== null} onClose={() => { if (!savingRef.current) setRename(null); }} ariaLabel={t("rename_tag")}>
+        {rename && <form onSubmit={event => {
+          event.preventDefault();
+          const name = normalizeTag(rename.draft);
+          if (!name || savingRef.current) return;
+          savingRef.current = true;
+          setSaving(true);
+          void invoke("rename_favorite_tag", { old: rename.old, new: name }).then(refresh).then(() => {
+            setSelectedTag(name);
+            setRename(null);
+          }).catch(error => pushToast(t(String(error).includes("favorite_invalid_tag") ? "favorite_invalid_tag" : "favorite_rename_failed"), 3000)).finally(finishSaving);
+        }}>
+          <label>{t("tag_name")}<input data-autofocus className="glass-field" value={rename.draft}
+            disabled={saving} onChange={event => setRename({ ...rename, draft: event.target.value })}
+            onKeyDown={event => { if (event.key === "Enter" && composing(event)) event.preventDefault(); }} /></label>
+          <div className="modal-actions"><button type="button" className="glass-button" disabled={saving}
+            onClick={() => setRename(null)}>{t("cancel")}</button>
+          <button className="glass-button is-primary" disabled={saving || !normalizeTag(rename.draft)}>{t("rename_tag")}</button></div>
+        </form>}
+      </AppModal>
       <div className="panel-scroll">
         {adding && (
           <FavoriteEditor
@@ -662,18 +775,14 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
                 editorRef={editingId === item.id ? editorRef : undefined}
                 saving={saving}
                 pushToast={pushToast}
-                onPaste={() => {
-                  invoke("paste_favorite", { id: item.id }).catch(onPasteFailed);
-                }}
-                onEdit={() => {
-                  setAdding(false);
-                  setEditingId(item.id);
-                }}
+                selected={item.id === selectedId}
+                onFocus={() => setSelectedId(item.id)}
+                onContextMenu={() => menuFor(item)}
+                onPaste={() => pasteItem(item)}
+                onEdit={() => editItem(item)}
                 onCancelEdit={closeEditor}
                 onSaveEdit={(mode, value) => saveEdit(item, mode, value)}
-                onDelete={() => {
-                  invoke("delete_favorite", { id: item.id }).catch(fail);
-                }}
+                onDelete={() => deleteItem(item)}
                 onDragEnd={() => {
                   if (searching) return;
                   invoke("reorder_favorites", { ids: orderRef.current.map((favorite) => favorite.id) }).catch(fail);

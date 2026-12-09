@@ -68,7 +68,7 @@ impl Policy<'_> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn free_space(path: &std::path::Path) -> std::io::Result<u64> {
+pub(crate) fn free_space(path: &std::path::Path) -> std::io::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -80,7 +80,7 @@ pub(super) fn free_space(path: &std::path::Path) -> std::io::Result<u64> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn free_space(_path: &std::path::Path) -> std::io::Result<u64> {
+pub(crate) fn free_space(_path: &std::path::Path) -> std::io::Result<u64> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 

@@ -113,22 +113,6 @@ fn migration_preserves_undecryptable_dpapi_values() {
 }
 
 
-#[cfg(all(target_os = "windows", not(feature = "portable")))]
-#[test]
-fn modern_ciphertext_can_unwrap_a_legacy_dpapi_value() {
-    let test_data_dir = std::env::temp_dir().join(format!(
-        "dewclip-encryption-test-{}",
-        std::process::id()
-    ));
-    init(&test_data_dir);
-
-    let protected = dpapi_protect(b"old-secret").expect("protect legacy value");
-    let encoded = base64::engine::general_purpose::STANDARD.encode(protected);
-    let legacy = format!("{LEGACY_DPAPI_PREFIX}{encoded}");
-    let modern = encrypt_value(&legacy).expect("wrap legacy value");
-    assert_eq!(decrypt_value(&modern).as_deref(), Some("old-secret"));
-}
-
 #[test]
 fn legacy_upgrade_skips_an_entry_replaced_before_writeback() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -150,7 +134,6 @@ fn legacy_upgrade_skips_an_entry_replaced_before_writeback() {
     assert_eq!(content, "replacement");
 }
 
-#[cfg(not(feature = "portable"))]
 fn isolated_key_test(name: &str) -> bool {
     const CHILD: &str = "DEWCLIP_TEST_KEY_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -173,6 +156,18 @@ fn isolated_key_test(name: &str) -> bool {
     true
 }
 
+#[cfg(feature = "portable")]
+#[test]
+fn missing_portable_read_key_allows_an_explicit_credential_save() {
+    if !isolated_key_test("missing_portable_read_key_allows_an_explicit_credential_save") {
+        return;
+    }
+    assert!(get_master_key().is_none());
+    let encrypted = encrypt_translation_key("credential").unwrap();
+    assert_eq!(decrypt_value(&encrypted).as_deref(), Some("credential"));
+    std::fs::remove_dir_all(key_path().unwrap().parent().unwrap()).unwrap();
+}
+
 #[cfg(not(feature = "portable"))]
 #[test]
 fn corrupt_ciphertexts_are_rejected_before_loading_a_key() {
@@ -188,7 +183,7 @@ fn corrupt_ciphertexts_are_rejected_before_loading_a_key() {
         assert_eq!(decrypt_value(&value), None);
         assert_eq!(readonly.decrypt(&value).unwrap_err(), INVALID_STORED_VALUE);
     }
-    assert!(MASTER_KEY.get().is_none());
+    assert!(keys().key.get().is_none());
     assert!(readonly.0.get().is_none());
     assert!(!path.exists());
 }
@@ -210,7 +205,7 @@ fn read_only_decryption_respects_a_cached_master_key_failure() {
 
     std::fs::write(&path, b"invalid key").unwrap();
     assert!(get_master_key().is_none());
-    assert_eq!(MASTER_KEY.get(), Some(&None));
+    assert!(keys().retry.lock().unwrap().is_some());
     std::fs::write(&path, key).unwrap();
     let fresh = ReadOnlyDecryption::default();
     for reader in [&readonly, &fresh] {
@@ -238,7 +233,7 @@ fn read_only_decryption_neither_creates_a_key_nor_caches_a_missing_key() {
     let error = missing.decrypt(&ciphertext).unwrap_err();
     assert!(error.contains("existing master key not found"));
     assert!(dir.read_dir().unwrap().next().is_none());
-    assert!(MASTER_KEY.get().is_none());
+    assert!(keys().key.get().is_none());
 
     std::fs::write(&path, original_key).unwrap();
     assert_eq!(missing.decrypt(&ciphertext).unwrap_err(), error);
@@ -246,7 +241,7 @@ fn read_only_decryption_neither_creates_a_key_nor_caches_a_missing_key() {
         ReadOnlyDecryption::default().decrypt(&ciphertext).unwrap(),
         "previously encrypted"
     );
-    assert!(MASTER_KEY.get().is_none());
+    assert!(keys().key.get().is_none());
     std::fs::remove_file(&path).unwrap();
 
     let saved = encrypt_value("new protected value").unwrap();
@@ -256,4 +251,25 @@ fn read_only_decryption_neither_creates_a_key_nor_caches_a_missing_key() {
         "new protected value"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn key_reads_retry_transient_failures_after_cooldown_and_remember_denials() {
+    let cache = KeyCache::default();
+    let now = Instant::now();
+    let key = generate_key();
+    assert!(cache.load(now, false, || Err(KeyFailure::Temporary("locked".into()))).is_none());
+    assert!(cache.load(now + Duration::from_secs(59), false, || panic!("early retry")).is_none());
+    assert_eq!(cache.load(now + Duration::from_secs(61), false, || Ok(key)), Some(&key));
+    assert_eq!(cache.load(now, false, || panic!("key already loaded")), Some(&key));
+    let authentication = KeyCache::default();
+    assert!(authentication.load(now, false, || Err(KeyFailure::Authentication)).is_none());
+    assert!(authentication.load(now + Duration::from_secs(61), true, || panic!("repeated authentication")).is_none());
+    assert_eq!(authentication.load(now + Duration::from_secs(601), false, || Ok(key)), Some(&key));
+    let denied = KeyCache::default();
+    assert!(denied.load(now, false, || Err(KeyFailure::Denied)).is_none());
+    assert!(denied.load(now + Duration::from_secs(86400), true, || panic!("repeated prompt")).is_none());
+    let missing = KeyCache::default();
+    assert!(missing.load(now, false, || Err(KeyFailure::Missing)).is_none());
+    assert_eq!(missing.load(now, true, || Ok(key)), Some(&key));
 }

@@ -2,6 +2,11 @@ use crate::database::AUTOSTART_FIRST_RUN_KEY;
 use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
 
 pub fn run_migrations(conn: &Connection) -> Result<()> {
+    migrate_storage(conn)?;
+    super::history_search_index::ensure_schema(conn)
+}
+
+pub(crate) fn migrate_storage(conn: &Connection) -> Result<()> {
     run_versioned_migrations(conn)?;
     ensure_application_schema(conn)
 }
@@ -506,6 +511,12 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
              path TEXT PRIMARY KEY,
              delete_after INTEGER NOT NULL
          );
+         CREATE INDEX IF NOT EXISTS idx_history_media_content ON clipboard_history(content_type, content)
+             WHERE content_type IN ('file','video');
+         DROP INDEX IF EXISTS idx_clipboard_history_pinned_order_time;
+         DROP INDEX IF EXISTS idx_clipboard_history_list_order;
+         DROP INDEX IF EXISTS idx_clipboard_history_type_list_order;
+         DROP INDEX IF EXISTS idx_clipboard_history_timestamp;
          CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY);
          -- Titles and tags of favorites. A row whose
          -- favorite_created_at no longer matches belongs to a deleted favorite.
@@ -515,8 +526,11 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
              title TEXT NOT NULL DEFAULT '',
              tags TEXT NOT NULL DEFAULT '[]',
              updated_at INTEGER NOT NULL
-         );",
-    )
+         );
+         DELETE FROM favorite_meta WHERE NOT EXISTS (SELECT 1 FROM favorites f
+             WHERE f.id=favorite_id AND f.created_at=favorite_created_at);",
+    )?;
+    Ok(())
 }
 
 fn has_column(conn: &Connection, table_name: &str, column_name: &str) -> Result<bool> {

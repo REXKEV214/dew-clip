@@ -40,6 +40,14 @@
   border-radius: var(--radius-control);
 }
 
+.preview-files, .preview-text {
+  -webkit-user-select: text;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.preview-files { padding-inline-start: 1.4em; }
+.preview-files li { margin-bottom: 0.6em; }
+
 .preview-text {
   font-size: 15px;
   line-height: 1.6;

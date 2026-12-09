@@ -1,5 +1,5 @@
 use crate::database::{
-    calc_image_hash, calc_image_hash_from_bytes, calc_text_hash,
+    calc_image_hash, calc_text_hash,
     has_sensitive_tag, is_text_type, save_image_bytes_to_file_with_extension, save_image_to_file,
 };
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use urlencoding::decode;
+
+mod search;
 
 struct StoredCapture {
     content: String,
@@ -36,26 +38,43 @@ fn decode_for_cleanup(value: &str) -> Result<std::borrow::Cow<'_, str>, String> 
     Ok(std::borrow::Cow::Borrowed(value))
 }
 
-pub struct AttachmentNames(regex::RegexSet);
+pub struct AttachmentNames(Vec<(usize, regex::RegexSet)>);
 
 impl AttachmentNames {
-    pub fn new(paths: &[PathBuf]) -> Option<Self> {
-        let patterns = paths.iter().map(|path| {
-            let name = path.file_name()?.to_str()?;
-            let encoded = urlencoding::encode(name);
-            let escaped = name.replace('&', "&amp;");
-            Some(format!("{}|{}|{}", regex::escape(name), regex::escape(&encoded), regex::escape(&escaped)))
-        }).collect::<Option<Vec<_>>>()?;
-        regex::RegexSet::new(patterns).ok().map(Self)
+    pub fn new(paths: &[PathBuf]) -> Result<Self, String> {
+        const CHUNK_SIZE: usize = 64;
+        let mut sets = Vec::new();
+        for (index, chunk) in paths.chunks(CHUNK_SIZE).enumerate() {
+            let mut patterns = Vec::with_capacity(chunk.len());
+            for path in chunk {
+                let parent = path.parent().ok_or("invalid_attachment_name")?;
+                let name = if crate::database::is_image_backup_dir(parent) {
+                    parent.parent().and_then(|dir| path.strip_prefix(dir).ok()).and_then(|name| name.to_str())
+                } else {
+                    path.file_name().and_then(|name| name.to_str())
+                }.ok_or("invalid_attachment_name")?;
+                let mut alternatives = vec![regex::escape(name)];
+                let encoded = urlencoding::encode(name);
+                if encoded != name {
+                    alternatives.push(regex::escape(&encoded));
+                }
+                if name.contains('&') {
+                    alternatives.push(regex::escape(&name.replace('&', "&amp;")));
+                }
+                patterns.push(alternatives.join("|"));
+            }
+            let regex = regex::RegexSet::new(patterns).map_err(|e| e.to_string())?;
+            sets.push((index * CHUNK_SIZE, regex));
+        }
+        Ok(Self(sets))
     }
 
     pub fn references(&self, value: &str, found: &mut HashSet<usize>) {
-        found.extend(self.0.matches(value));
-        if value.contains('%') {
-            if let Ok(decoded) = decode(value) {
-                if let std::borrow::Cow::Owned(decoded) = decoded {
-                    found.extend(self.0.matches(&decoded));
-                }
+        let decoded = value.contains('%').then(|| decode(value).ok()).flatten();
+        for (offset, regex) in &self.0 {
+            found.extend(regex.matches(value).into_iter().map(|i| offset + i));
+            if let Some(std::borrow::Cow::Owned(text)) = &decoded {
+                found.extend(regex.matches(text).into_iter().map(|i| offset + i));
             }
         }
     }
@@ -180,9 +199,9 @@ const DECODED_PREVIEW: &str =
     "CASE WHEN preview GLOB 'enc1:*' OR preview GLOB 'plain:*' OR preview GLOB 'dpapi:*'
           THEN dewclip_decode(preview) ELSE preview END";
 
-fn history_columns() -> String {
+fn history_columns(id_column: &str) -> String {
     format!(
-        "id, content_type,
+        "{id_column} AS id, content_type,
          CASE WHEN content_type IN ('text','code','url','rich_text') AND instr(content, char(0)) = 0
               THEN substr({DECODED_CONTENT}, 1, 2001) ELSE {DECODED_CONTENT} END,
          source_app, sort_at, {DECODED_PREVIEW}, is_pinned, tags, use_count,
@@ -194,12 +213,23 @@ fn history_columns() -> String {
 fn register_history_functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("dewclip_ocr_hits", 2, flags, |ctx| {
+        let words: Arc<Vec<String>> = ctx.get_or_create_aux(1, |value| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(serde_json::from_str(value.as_str()?)?)
+        })?;
+        let text = ctx.get_raw(0).as_str()?.to_lowercase();
+        let hits: Vec<_> = words.iter().filter(|word| text.contains(word.as_str())).collect();
+        Ok((!hits.is_empty()).then(|| serde_json::to_string(&hits).unwrap()))
+    })?;
     conn.create_scalar_function("dewclip_decode", 1, flags, |ctx| {
         Ok(encryption::decrypt_stored_value(ctx.get_raw(0).as_str()?).ok())
     })?;
     conn.create_scalar_function("dewclip_decodable", 1, flags, |ctx| {
         let value = ctx.get_raw(0).as_str()?;
         Ok(!encryption::is_encrypted_value(value) || encryption::decrypt_stored_value(value).is_ok())
+    })?;
+    conn.create_scalar_function("dewclip_lower", 1, flags, |ctx| {
+        Ok(ctx.get_raw(0).as_str_or_null()?.map(str::to_lowercase))
     })?;
     conn.create_scalar_function("dewclip_file_names_match", 2, flags, |ctx| {
         let content = ctx.get_raw(0).as_str_or_null()?;
@@ -270,6 +300,7 @@ pub trait ClipboardRepository {
 
 pub struct SqliteClipboardRepository {
     conn: Arc<Mutex<Connection>>,
+    pub(crate) reader: Arc<Mutex<Connection>>,
     history_functions_registered: std::sync::OnceLock<()>,
 }
 
@@ -277,7 +308,15 @@ pub struct SqliteClipboardRepository {
 
 impl SqliteClipboardRepository {
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn, history_functions_registered: std::sync::OnceLock::new() }
+        Self { reader: conn.clone(), conn, history_functions_registered: std::sync::OnceLock::new() }
+    }
+
+    pub(crate) fn with_reader(conn: Arc<Mutex<Connection>>, path: &std::path::Path) -> rusqlite::Result<Self> {
+        let reader = crate::database::open_read_only(path)?;
+        reader.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456")?;
+        register_history_functions(&reader)?;
+        register_history_functions(&conn.lock().unwrap())?;
+        Ok(Self { conn, reader: Arc::new(Mutex::new(reader)), history_functions_registered: ().into() })
     }
 
     pub fn encrypt_entry_with_conn(&self, conn: &Connection, id: i64) -> Result<(), String> {
@@ -443,13 +482,30 @@ impl SqliteClipboardRepository {
         is_external: bool,
         attachments_dir: &std::path::Path,
     ) -> Result<Vec<PathBuf>, String> {
+        Self::attachment_paths(content_raw, html_raw, is_external, |path| {
+            crate::database::managed_attachment(path, attachments_dir)
+        })
+    }
+
+    pub(crate) fn attachment_paths(
+        content_raw: &str,
+        html_raw: Option<&str>,
+        is_external: bool,
+        owned: impl Fn(&std::path::Path) -> bool,
+    ) -> Result<Vec<PathBuf>, String> {
         let mut paths = HashSet::new();
 
         let content = decode_for_cleanup(content_raw)?;
-        if is_external {
+        // A Finder image can have a newline in its basename. A file list has
+        // another absolute path after the line break.
+        if is_external && owned(std::path::Path::new(content.as_ref()))
+            && !content.lines().skip(1).any(|line| std::path::Path::new(line.trim()).is_absolute())
+        {
+            paths.insert(PathBuf::from(content.as_ref()));
+        } else if is_external {
             for line in content.lines() {
                 let path = PathBuf::from(line.trim());
-                if path.parent() == Some(attachments_dir) {
+                if owned(&path) {
                     paths.insert(path);
                 }
             }
@@ -459,7 +515,7 @@ impl SqliteClipboardRepository {
             let html = decode_for_cleanup(html_raw_value)?;
             if let Some(payload) = Self::extract_rich_image_fallback_payload(&html) {
                 if let Some(path) = Self::fallback_payload_to_path(&payload) {
-                    if path.parent() == Some(attachments_dir) {
+                    if owned(&path) {
                         paths.insert(path);
                     }
                 }
@@ -479,7 +535,7 @@ impl SqliteClipboardRepository {
                     .build().convert(&html).map_err(|e| e.to_string())?;
                 for source in attributes.lock().unwrap().iter() {
                     if let Some(path) = Self::fallback_payload_to_path(source) {
-                        if path.parent() == Some(attachments_dir) {
+                        if owned(&path) {
                             paths.insert(path);
                         }
                     }
@@ -520,7 +576,7 @@ impl SqliteClipboardRepository {
 
     fn history_page_sql(kind: Option<&str>, mode: ClipboardSortMode) -> String {
         let order = mode.order_clause();
-        let columns = history_columns();
+        let columns = history_columns("id");
         let filter = type_filter_sql(kind);
         format!(
             "SELECT {columns}, 0 FROM clipboard_history
@@ -570,7 +626,8 @@ impl SqliteClipboardRepository {
         kind: Option<&str>,
         mode: ClipboardSortMode,
     ) -> Result<Vec<ClipboardEntry>, String> {
-        let conn = self.history_connection()?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
+        self.ensure_history_functions(&conn)?;
         Self::fetch_history(&conn, since, limit.max(0), offset.max(0), kind, mode)
             .map_err(|e| e.to_string())
     }
@@ -586,7 +643,7 @@ impl SqliteClipboardRepository {
         if limit <= 0 {
             return Ok(Vec::new());
         }
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.history_with_session_from(&conn, session, limit, offset, kind, mode)
     }
 
@@ -602,6 +659,9 @@ impl SqliteClipboardRepository {
         self.ensure_history_functions(conn)?;
         let offset = offset.max(0);
         let result = (|| -> rusqlite::Result<Vec<ClipboardEntry>> {
+            // Ranking and fetching must see the same committed rows.
+            let snapshot = conn.unchecked_transaction()?;
+            let conn = &snapshot;
             session.retain(|entry| matches_type(entry, kind));
             if !session.is_empty() {
                 // A legacy positive ID can also be present in memory. The
@@ -680,65 +740,6 @@ impl SqliteClipboardRepository {
         result.map_err(|e| e.to_string())
     }
 
-    pub fn search_filtered(
-        &self,
-        query: &str,
-        limit: i32,
-        tag_only: bool,
-        note_only: bool,
-        kind: Option<&str>,
-    ) -> Result<Vec<ClipboardEntry>, String> {
-        let term = query.trim().to_lowercase();
-        if limit <= 0 || (term.is_empty() && (tag_only || !note_only)) {
-            return Ok(Vec::new());
-        }
-        let escaped = term
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        let term_pattern = format!("%{escaped}%");
-        let ocr_match =
-            "content_type = 'image' AND COALESCE(ocr_text LIKE :pattern ESCAPE '\\', 0)";
-        let condition = if tag_only {
-            "EXISTS(SELECT 1 FROM entry_tags WHERE entry_id = ch.id AND tag COLLATE NOCASE = :term)"
-                .to_owned()
-        } else if note_only {
-            "TRIM(note) != '' AND note LIKE :pattern ESCAPE '\\'".to_owned()
-        } else {
-            format!(
-                "((content_type IN ('text','code','url','rich_text')
-                    AND (({DECODED_CONTENT}) LIKE :pattern ESCAPE '\\'
-                         OR ({DECODED_PREVIEW}) LIKE :pattern ESCAPE '\\'))
-                  OR (content_type IN ('file','video') AND dewclip_file_names_match({DECODED_CONTENT}, :term))
-                  OR ({ocr_match}) OR source_app LIKE :pattern ESCAPE '\\'
-                  OR note LIKE :pattern ESCAPE '\\'
-                  OR EXISTS(SELECT 1 FROM entry_tags WHERE entry_id = ch.id AND tag LIKE :pattern ESCAPE '\\'))"
-            )
-        };
-        let ocr_match = if tag_only || note_only {
-            "0"
-        } else {
-            ocr_match
-        };
-        let columns = history_columns();
-        let filter = type_filter_sql(kind);
-        let sql = format!(
-            "SELECT {columns}, ({ocr_match}) FROM clipboard_history ch
-             WHERE {filter} AND {condition} AND {HISTORY_READABLE}
-             ORDER BY sort_at DESC, id DESC LIMIT :limit"
-        );
-        let conn = self.history_connection()?;
-        let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-        let rows = if tag_only {
-            stmt.query_map(rusqlite::named_params! { ":kind": kind, ":term": term, ":limit": limit }, Self::list_row)
-        } else if note_only {
-            stmt.query_map(rusqlite::named_params! { ":kind": kind, ":pattern": term_pattern, ":limit": limit }, Self::list_row)
-        } else {
-            stmt.query_map(rusqlite::named_params! { ":kind": kind, ":pattern": term_pattern, ":term": term, ":limit": limit }, Self::list_row)
-        }.map_err(|e| e.to_string())?;
-        rows.collect::<rusqlite::Result<_>>()
-            .map_err(|e| e.to_string())
-    }
 
     pub fn save_with_conn(
         &self,
@@ -750,6 +751,9 @@ impl SqliteClipboardRepository {
         if entry.id > 0 { self.validate_entry_with_conn(conn, entry.id)?; }
         let stored = self.prepare_capture(entry, data_dir, precomputed_content_hash)?;
         let transaction = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        if entry.id > 0 {
+            self.queue_replaced_attachments(&transaction, entry.id, data_dir, &stored.content, stored.html_content.as_deref())?;
+        }
         let id = Self::write_capture_row(&transaction, entry, &stored)?;
         self.sync_entry_tags_with_conn(&transaction, id, &stored.tags)?;
         transaction.commit().map_err(|e| e.to_string())?;
@@ -762,7 +766,7 @@ impl SqliteClipboardRepository {
     ) -> Result<StoredCapture, String> {
         // Encrypt only when explicitly marked as sensitive
         let should_encrypt = has_sensitive_tag(&entry.tags);
-        let (final_content, is_external) = Self::capture_storage_content(entry, data_dir);
+        let (final_content, is_external) = Self::capture_storage_content(entry, data_dir)?;
         let content_hash = precomputed_content_hash
             .unwrap_or_else(|| Self::capture_hash(entry, &final_content));
         let encode = |value: &str| {
@@ -784,7 +788,7 @@ impl SqliteClipboardRepository {
 
     fn capture_storage_content(
         entry: &ClipboardEntry, data_dir: Option<&std::path::Path>,
-    ) -> (String, bool) {
+    ) -> Result<(String, bool), String> {
         let mut final_content = entry.content.clone();
         let mut final_is_external = entry.is_external;
 
@@ -811,27 +815,23 @@ impl SqliteClipboardRepository {
                         .extension()
                         .and_then(|ext| ext.to_str())
                         .unwrap_or("png");
-                    if let Some(copied) = std::fs::read(path).ok().and_then(|bytes| {
-                        save_image_bytes_to_file_with_extension(&bytes, dir, extension)
-                    }) {
-                        final_content = copied;
-                        final_is_external = true;
-                    }
+                    let copied = if path.parent().is_some_and(crate::database::is_image_backup_dir) {
+                        crate::database::copy_named_image(path, &dir.join("attachments"), None)
+                            .map(|(path, _)| path.to_string_lossy().into_owned())
+                    } else {
+                        std::fs::read(path).ok().and_then(|bytes| save_image_bytes_to_file_with_extension(&bytes, dir, extension))
+                    };
+                    final_content = copied.ok_or("attachment_copy_failed")?;
+                    final_is_external = true;
                 }
             }
         }
-        (final_content, final_is_external)
+        Ok((final_content, final_is_external))
     }
 
     fn capture_hash(entry: &ClipboardEntry, final_content: &str) -> i64 {
         if entry.content_type == "image" {
-            if entry.content.starts_with("data:") {
-                calc_image_hash(&entry.content).unwrap_or(0)
-            } else if let Ok(bytes) = std::fs::read(&entry.content) {
-                calc_image_hash_from_bytes(&bytes).unwrap_or(0)
-            } else {
-                0
-            }
+            calc_image_hash(final_content).unwrap_or(0)
         } else {
             calc_text_hash(final_content) as i64
         }
@@ -1041,8 +1041,9 @@ impl SqliteClipboardRepository {
     /// What a selection refers to now: ID, capture time and pin state of the
     /// rows that still exist.
     pub fn entry_states(&self, ids: &[i64]) -> Result<Vec<ConfirmedEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
+        let snapshot = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut stmt = snapshot
             .prepare_cached("SELECT created_at, is_pinned FROM clipboard_history WHERE id = ?")
             .map_err(|e| e.to_string())?;
         let mut states = Vec::new();
@@ -1129,6 +1130,27 @@ impl SqliteClipboardRepository {
         Ok(deleted)
     }
 
+    fn queue_replaced_attachments(
+        &self, conn: &Connection, id: i64, data_dir: Option<&std::path::Path>,
+        new_content: &str, new_html: Option<&str>,
+    ) -> Result<(), String> {
+        let root = data_dir.or_else(|| conn.path().and_then(|p| std::path::Path::new(p).parent()));
+        let Some(root) = root else { return Ok(()); };
+        let (content, html, external) = conn.query_row(
+            "SELECT CASE WHEN content IS NOT ?2 THEN content ELSE '' END,
+                    CASE WHEN html_content IS NOT ?3 THEN html_content END,
+                    content IS NOT ?2 AND (is_external = 1 OR content_type IN ('image', 'video', 'file', 'audio'))
+             FROM clipboard_history WHERE id = ?1",
+            params![id, new_content, new_html],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?)),
+        ).map_err(|e| e.to_string())?;
+        if external || html.is_some() {
+            let paths = self.collect_attachment_paths_for_cleanup(&content, html.as_deref(), external, &root.join("attachments"))?;
+            Self::queue_attachment_deletions(conn, &paths, now_ms())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn queue_attachment_deletions(
         conn: &Connection,
         files: &[PathBuf],
@@ -1166,6 +1188,65 @@ impl SqliteClipboardRepository {
         Ok(())
     }
 
+    fn disk_attachments(data_dir: &std::path::Path) -> std::io::Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        let folder = data_dir.join("attachments");
+        match folder.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            let metadata = path.symlink_metadata()?;
+            if metadata.is_file() && path.to_str().is_some() {
+                files.push((path, metadata));
+            } else if metadata.is_dir() && crate::database::is_image_backup_dir(&path) {
+                for child in std::fs::read_dir(path)? {
+                    let child = child?.path();
+                    let metadata = child.symlink_metadata()?;
+                    if metadata.is_file() && child.to_str().is_some() {
+                        files.push((child, metadata));
+                    }
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    pub(crate) fn referenced_attachment_bytes(
+        &self, conn: &Connection, data_dir: &std::path::Path,
+    ) -> crate::error::AppResult<u64> {
+        let files = Self::disk_attachments(data_dir)?;
+        if files.is_empty() { return Ok(0); }
+        let paths: Vec<_> = files.iter().map(|(path, _)| path.clone()).collect();
+        let patterns = AttachmentNames::new(&paths)?;
+        let (referenced, _) = self.stored_attachment_references(conn, &patterns, files.len())?;
+        Ok(referenced.into_iter().map(|index| files[index].1.len()).sum())
+    }
+
+    pub(crate) fn disk_reconciliation_candidates(
+        &self, conn: &Connection, data_dir: &std::path::Path,
+    ) -> Result<Vec<PathBuf>, String> {
+        let mut stmt = conn.prepare("SELECT path FROM pending_attachment_deletions")
+            .map_err(|e| e.to_string())?;
+        let queued = stmt.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
+            .map_err(|e| e.to_string())?.collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(|e| e.to_string())?;
+        let mut candidates = Vec::new();
+        for (path, metadata) in Self::disk_attachments(data_dir).map_err(|e| e.to_string())? {
+            if queued.contains(&path) {
+                continue;
+            }
+            let modified = metadata.modified().map_err(|e| e.to_string())?;
+            if modified.elapsed().is_ok_and(|age| age >= std::time::Duration::from_secs(86400)) {
+                candidates.push(path);
+            }
+        }
+        Ok(candidates)
+    }
+
     pub fn sweep_attachment_deletions<'a>(
         &self,
         conn: &Connection,
@@ -1187,112 +1268,110 @@ impl SqliteClipboardRepository {
         } else {
             paths
                 .into_iter()
-                .filter(|path| path.parent() == Some(&folder))
+                .filter(|path| crate::database::managed_attachment(path, &folder))
                 .collect()
         };
         session_files.extend(pending.iter().cloned());
-        let Some((unused, session_references)) =
-            self.unreferenced_files(conn, &session_files, session)
-        else {
+        if session_files.is_empty() {
             return Ok(());
-        };
-        for path in session_files {
+        }
+        let patterns = AttachmentNames::new(&session_files)?;
+        let mut session_references = HashSet::new();
+        for entry in session {
+            patterns.references(&entry.content, &mut session_references);
+            if let Some(html) = &entry.html_content {
+                patterns.references(html, &mut session_references);
+            }
+        }
+        if session_references.len() == session_files.len() {
+            return Ok(());
+        }
+        let (stored, unknown) = self.stored_attachment_references(conn, &patterns, session_files.len())
+            .map_err(|error| error.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (index, path) in session_files.into_iter().enumerate() {
             // A file a capture has not committed yet stays queued for the next sweep.
-            if crate::database::is_attachment_pending(&path) {
+            if crate::database::is_attachment_pending(&path) || session_references.contains(&index) {
                 continue;
             }
-            if unused.contains(&path) {
+            if !stored.contains(&index) {
+                if unknown {
+                    if pending.contains(&path) {
+                        Self::queue_attachment_deletions(&tx, &[path], now_ms() + 86_400_000)?;
+                    }
+                    continue;
+                }
                 crate::app::commands::thumbnail_cmd::remove_cached_thumbnails(&path);
                 match std::fs::remove_file(&path) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        if let Some(parent) = path.parent().filter(|p| crate::database::is_image_backup_dir(p)) {
+                            let _ = std::fs::remove_dir(parent);
+                        }
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e.to_string()),
                 }
             }
             // A remaining persistent owner will enqueue this file when it
             // leaves, while a session reference may disappear from memory.
-            if pending.contains(&path) && !session_references.contains(&path) {
-                conn.execute(
+            if pending.contains(&path) {
+                tx.execute(
                     "DELETE FROM pending_attachment_deletions WHERE path = ?",
                     [path.to_string_lossy()],
                 )
                 .map_err(|e| e.to_string())?;
             }
         }
-        Ok(())
+        tx.commit().map_err(|e| e.to_string())
     }
 
-    fn unreferenced_files<'a>(
-        &self,
-        conn: &Connection,
-        candidates: &[PathBuf],
-        session: impl Iterator<Item = &'a ClipboardEntry>,
-    ) -> Option<(HashSet<PathBuf>, HashSet<PathBuf>)> {
+    fn stored_attachment_references(
+        &self, conn: &Connection, patterns: &AttachmentNames, count: usize,
+    ) -> rusqlite::Result<(HashSet<usize>, bool)> {
         let mut referenced = HashSet::new();
-        let mut referenced_by_session = HashSet::new();
-        if !candidates.is_empty() {
-            let patterns = AttachmentNames::new(candidates)?;
-            for entry in session {
-                patterns.references(&entry.content, &mut referenced_by_session);
-                if let Some(html) = &entry.html_content {
-                    patterns.references(html, &mut referenced_by_session);
+        let mut unknown = false;
+        let mut stmt = conn.prepare(
+            "SELECT content, html_content, preview, 1, 0,
+                    CASE WHEN content_type IN ('text', 'code', 'url', 'rich_text') THEN content_hash END FROM clipboard_history
+             UNION ALL SELECT content, html_content, preview, is_encrypted,
+                    content_type IN ('image', 'video', 'file'), NULL FROM favorites",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let content = row.get_ref(0)?.as_str()?;
+            let html = row.get_ref(1)?.as_str_or_null()?;
+            let envelope: bool = row.get(3)?;
+            let favorite_media: bool = row.get(4)?;
+            let decode = |value| if envelope { decode_for_cleanup(value) } else { Ok(std::borrow::Cow::Borrowed(value)) };
+            let content = match decode(content) {
+                Ok(content) => Some(content),
+                Err(_) => {
+                    let preview = row.get_ref(2)?.as_str()?;
+                    let hash: Option<i64> = row.get(5)?;
+                    // 预览可能被截断，只有与完整正文的哈希一致时才能代替正文。
+                    decode(preview).ok().filter(|text| Some(calc_text_hash(text) as i64) == hash)
                 }
-            }
-            referenced.extend(&referenced_by_session);
-            if referenced.len() == candidates.len() {
-                return Some((HashSet::new(), candidates.iter().cloned().collect()));
-            }
-            let mut stmt = conn
-                .prepare(
-                    "SELECT content, html_content, preview, 1, 0 FROM clipboard_history
-                 UNION ALL SELECT content, html_content, preview, is_encrypted,
-                    content_type IN ('image', 'video', 'file') FROM favorites",
-                )
-                .ok()?;
-            let mut rows = stmt.query([]).ok()?;
-            while let Some(row) = rows.next().ok()? {
-                let content: &str = row.get_ref(0).ok()?.as_str().ok()?;
-                let html: Option<&str> = row.get_ref(1).ok()?.as_str_or_null().ok()?;
-                let preview: &str = row.get_ref(2).ok()?.as_str().ok()?;
-                let has_envelope = row.get::<_, bool>(3).ok()?;
-                let (content, html) = if has_envelope {
-                    decode_for_cleanup(preview).ok()?;
-                    (
-                        decode_for_cleanup(content).ok()?,
-                        html.map(decode_for_cleanup).transpose().ok()?,
-                    )
-                } else {
-                    (content.into(), html.map(Into::into))
-                };
-                if row.get::<_, bool>(4).ok()? {
-                    // Copied favorite media uses relative paths under favorites/.
-                    for path in content.lines().filter(|path| {
-                        path.starts_with("file://") || std::path::Path::new(path).is_absolute()
-                    }) {
+            };
+            if let Some(content) = content {
+                if favorite_media {
+                    for path in content.lines().filter(|p| p.starts_with("file://") || std::path::Path::new(p).is_absolute()) {
                         patterns.references(path, &mut referenced);
                     }
                 } else {
                     patterns.references(&content, &mut referenced);
                 }
-                if let Some(html) = html {
-                    patterns.references(&html, &mut referenced);
-                }
-                if referenced.len() == candidates.len() {
-                    break;
+            } else {
+                unknown = true;
+            }
+            if let Some(html) = html {
+                match decode(html) {
+                    Ok(html) => patterns.references(&html, &mut referenced),
+                    Err(_) => unknown = true,
                 }
             }
+            if referenced.len() == count { break; }
         }
-        let unused = candidates
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !referenced.contains(i))
-            .map(|(_, path)| path.clone())
-            .collect();
-        let session_paths = referenced_by_session
-            .into_iter()
-            .map(|index| candidates[index].clone())
-            .collect();
-        Some((unused, session_paths))
+        Ok((referenced, unknown))
     }
 
     pub fn delete_metadata_with_conn(&self, conn: &Connection, id: i64) -> Result<(), String> {
@@ -1341,19 +1420,26 @@ impl SqliteClipboardRepository {
         content: &str,
         hash: Option<i64>,
     ) -> Result<Option<i64>, String> {
-        conn.query_row(
-            "SELECT id FROM (
-                SELECT id, sort_at FROM clipboard_history
+        let named = |value: &str| std::path::Path::new(value).parent().is_some_and(crate::database::is_image_backup_dir);
+        let mut statement = conn.prepare(
+            "SELECT id, content FROM (
+                SELECT id, content, sort_at FROM clipboard_history
                 WHERE content_type = 'image' AND content_hash = ?1 AND ?1 <> 0
                 UNION ALL
-                SELECT id, sort_at FROM clipboard_history
+                SELECT id, content, sort_at FROM clipboard_history
                 WHERE content_type = 'image' AND content_hash = 0 AND content = ?2
-             ) ORDER BY sort_at DESC, id DESC LIMIT 1",
-            params![hash, content],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())
+             ) ORDER BY sort_at DESC, id DESC",
+        ).map_err(|e| e.to_string())?;
+        let mut matches = statement.query(params![hash, content]).map_err(|e| e.to_string())?;
+        while let Some(row) = matches.next().map_err(|e| e.to_string())? {
+            let stored: String = row.get(1).map_err(|e| e.to_string())?;
+            let path = decode_for_cleanup(&stored)?;
+            // Equal bytes can be two different Finder files. Keep both names.
+            if content == path || (!named(content) && !named(&path)) {
+                return row.get(0).map(Some).map_err(|e| e.to_string());
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn store_capture_html(
@@ -1362,6 +1448,7 @@ impl SqliteClipboardRepository {
         version: &crate::domain::models::EntryVersion,
         original: &str,
         html: String,
+        data_dir: Option<&std::path::Path>,
     ) -> Result<Option<ClipboardEntry>, String> {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let Some(mut entry) = self.get_entry_by_id_with_conn(&tx, version.id)? else {
@@ -1375,6 +1462,7 @@ impl SqliteClipboardRepository {
         } else {
             encryption::encode_plain_for_storage(&html)
         };
+        self.queue_replaced_attachments(&tx, entry.id, data_dir, &entry.content, Some(&stored))?;
         tx.execute(
             "UPDATE clipboard_history SET html_content = ?1 WHERE id = ?2",
             params![stored, entry.id],
@@ -1452,6 +1540,14 @@ impl SqliteClipboardRepository {
 
         let hash = calc_text_hash(content) as i64;
 
+        if matches!(content_type, Some("file" | "video")) {
+            return conn.query_row(
+                "SELECT id FROM clipboard_history WHERE content_type=?1 AND content_hash=?2
+                 UNION ALL SELECT id FROM clipboard_history
+                 WHERE content_type IN ('file','video') AND content_type=?1 AND content=?3 LIMIT 1",
+                params![content_type, hash, content], |row| row.get(0),
+            ).optional().map_err(|error| error.to_string());
+        }
         if let Some(ct) = content_type {
             let mut stmt = conn.prepare(
                 "SELECT id FROM clipboard_history \
@@ -1490,10 +1586,14 @@ impl SqliteClipboardRepository {
     ) -> crate::error::AppResult<Vec<EntryIdentity>> {
         let tx = conn.unchecked_transaction()?;
         let identities: Vec<_> = {
+            let activity = if cutoff.is_some() {
+                "AND sort_at < ?1 AND last_used_at < ?1 AND created_at < ?1"
+            } else {
+                "AND ?1 IS NULL"
+            };
             let mut stmt = tx.prepare_cached(&format!(
-                "SELECT id, created_at FROM clipboard_history AS history
-                 WHERE {DELETABLE_HISTORY}
-                   AND (?1 IS NULL OR MAX(sort_at, last_used_at, created_at) < ?1)
+                "SELECT id, created_at FROM clipboard_history AS history INDEXED BY idx_clipboard_history_recent
+                 WHERE {DELETABLE_HISTORY} {activity}
                  ORDER BY sort_at ASC, id ASC LIMIT ?2",
             ))?;
             let rows = stmt.query_map(params![cutoff, batch_size], |row| {
@@ -1704,7 +1804,13 @@ impl SqliteClipboardRepository {
         id: i64,
         content: &str,
         preview: &str,
+        data_dir: Option<&std::path::Path>,
     ) -> Result<(), String> {
+        if conn.is_autocommit() {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            self.update_entry_content_with_conn(&tx, id, content, preview, data_dir)?;
+            return tx.commit().map_err(|e| e.to_string());
+        }
         self.validate_entry_with_conn(conn, id)?;
         let (old_content_raw, content_type, tags_json, has_html) = conn
             .query_row(
@@ -1727,6 +1833,7 @@ impl SqliteClipboardRepository {
             return Ok(());
         }
 
+        self.queue_replaced_attachments(conn, id, data_dir, content, None)?;
         let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
         let should_encrypt = has_sensitive_tag(&tags);
 
@@ -1785,10 +1892,11 @@ impl SqliteClipboardRepository {
 
     pub fn update_entry_content_if_current(
         &self, id: i64, created_at: i64, content: &str, preview: &str,
+        data_dir: Option<&std::path::Path>,
     ) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         Ok(Self::mutate_if_current(&conn, EntryIdentity { id, created_at }, |tx| {
-            self.update_entry_content_with_conn(tx, id, content, preview)
+            self.update_entry_content_with_conn(tx, id, content, preview, data_dir)
         })?.is_some())
     }
 
@@ -1842,7 +1950,7 @@ impl SqliteClipboardRepository {
     }
 
     pub(crate) fn get_entry_content_at(&self, id: i64, created_at: Option<i64>) -> Result<Option<String>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         let stored = conn.query_row(
             "SELECT content FROM clipboard_history WHERE id = ?1 AND (?2 IS NULL OR created_at = ?2)",
             params![id, created_at],
@@ -2009,7 +2117,7 @@ impl ClipboardRepository for SqliteClipboardRepository {
     }
 
     fn get_entry_by_id(&self, id: i64) -> Result<Option<ClipboardEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.get_entry_by_id_with_conn(&conn, id)
     }
 
@@ -2018,13 +2126,13 @@ impl ClipboardRepository for SqliteClipboardRepository {
         content: &str,
         content_type: Option<&str>,
     ) -> Result<Option<i64>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.find_by_content_with_conn(&conn, content, content_type)
     }
 
     fn update_entry_content(&self, id: i64, content: &str, preview: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        self.update_entry_content_with_conn(&conn, id, content, preview)
+        self.update_entry_content_with_conn(&conn, id, content, preview, None)
     }
 
     fn update_entry_note(&self, id: i64, note: &str) -> Result<(), String> {
@@ -2044,12 +2152,12 @@ impl ClipboardRepository for SqliteClipboardRepository {
     }
 
     fn get_entry_content_full(&self, id: i64) -> Result<Option<(String, String)>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.get_entry_content_full_with_conn(&conn, id)
     }
 
     fn get_ocr_text(&self, id: i64) -> Result<Option<String>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.reader.lock().unwrap();
         self.get_ocr_text_with_conn(&conn, id)
     }
 
@@ -2057,7 +2165,7 @@ impl ClipboardRepository for SqliteClipboardRepository {
         &self,
         id: i64,
     ) -> Result<Option<(String, String, Option<String>, i64)>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.get_entry_content_with_html_with_conn(&conn, id)
     }
 }

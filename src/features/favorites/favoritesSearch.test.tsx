@@ -27,7 +27,7 @@ const edit = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => a
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   host = document.createElement("div");
@@ -35,7 +35,10 @@ beforeEach(() => {
   uninstall = installBrowserAcceleratorBlocker({ allowDevReload: false });
   root = createRoot(host);
   act(() => root.render(<App />));
-  act(() => host.querySelector<HTMLButtonElement>(".favorites-button")!.click());
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>(".favorites-button")!.click();
+    await vi.dynamicImportSettled();
+  });
 });
 
 afterEach(() => {
@@ -47,6 +50,9 @@ afterEach(() => {
 });
 
 test("Command+F chooses the search in the focused panel and selects its term", () => {
+  expect(document.activeElement).toBe(host.querySelector(".favorites-panel"));
+  expect(press("f", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(favoriteSearch());
   const tab = host.querySelector<HTMLButtonElement>(".favorite-tabs button")!;
   edit(favoriteSearch(), "Report");
   act(() => tab.focus());
@@ -58,6 +64,19 @@ test("Command+F chooses the search in the focused panel and selects its term", (
   act(() => mainButton.focus());
   expect(press("f", { metaKey: true }).defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(mainSearch());
+});
+
+test("Command+comma from favorites opens the lazy settings page with both backup actions", async () => {
+  expect(press(",", { metaKey: true }).defaultPrevented).toBe(true);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const dataSection = [...host.querySelectorAll<HTMLButtonElement>(".settings-section-header")]
+    .find(button => button.querySelector("h3")?.textContent === translations.en.section_data);
+  expect(dataSection?.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => dataSection!.click());
+  const actions = [...dataSection!.parentElement!.querySelectorAll("button")].map(button => button.textContent);
+  expect(actions).toContain(translations.en.backup_export);
+  expect(actions).toContain(translations.en.backup_restore);
+  expect(host.querySelector(".favorites-panel")).toBeNull();
 });
 
 test("Escape closes the editor, clears favorites search, then closes the panel", () => {

@@ -198,12 +198,33 @@ fn starts_with_an_unmarked_default_database_and_can_move_it_from_settings() {
 }
 
 #[test]
+fn finder_metadata_can_remain_in_a_move_target_without_accepting_user_files() {
+    let folder = Folder::new();
+    let source = folder.default_path();
+    let target = folder.custom_path();
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    drop(crate::database::init_db(source.join("clipboard.db").to_str().unwrap()).unwrap());
+    std::fs::write(target.join(".DS_Store"), b"finder").unwrap();
+    std::fs::write(target.join(".user-data"), b"keep").unwrap();
+    assert!(request_move(&source, &source, &target).is_err());
+    std::fs::remove_file(target.join(".user-data")).unwrap();
+    request_move(&source, &source, &target).unwrap();
+    apply_requested_move(&source, &source).unwrap();
+    assert_eq!(std::fs::read(target.join(".DS_Store")).unwrap(), b"finder");
+    assert!(target.join("clipboard.db").is_file());
+}
+
+#[test]
 fn unavailable_saved_directory_is_rejected() {
     let folder = Folder::new();
     let default = folder.default_path();
     std::fs::create_dir(&default).unwrap();
     std::fs::write(default.join("datapath.txt"), folder.custom_path().to_str().unwrap()).unwrap();
-    assert!(startup_directory(&default).is_err());
+    let error = startup_directory(&default).unwrap_err();
+    assert_eq!(error, "data_directory_unavailable");
+    assert!(localized_directory_error(&error, false).contains("unavailable"));
+    assert!(localized_directory_error(&error, true).contains("不可用"));
     assert!(!default.join("clipboard.db").exists());
 }
 

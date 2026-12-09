@@ -29,6 +29,10 @@ fn register_macos_wake_handler(app_handle: AppHandle) {
     use std::time::Duration;
 
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let clock_app = app_handle.clone();
+    let clock_handler = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+        updater::schedule_changed(&clock_app);
+    });
     let wake_handler = RcBlock::new(move |_notification: NonNull<NSNotification>| {
         let appearance_handle = app_handle.clone();
         if let Err(error) = app_handle.run_on_main_thread(move || {
@@ -57,6 +61,10 @@ fn register_macos_wake_handler(app_handle: AppHandle) {
 
     // NSNotificationCenter owns the returned observer for the process lifetime.
     unsafe {
+        let clock = objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(objc2_foundation::NSSystemClockDidChangeNotification), None, None, &clock_handler,
+        );
+        let _ = objc2::rc::Retained::into_raw(clock);
         let observer = center.addObserverForName_object_queue_usingBlock(
             Some(NSWorkspaceDidWakeNotification),
             None,
@@ -93,7 +101,33 @@ fn register_macos_pinned_escape_monitor(app_handle: AppHandle) {
     }
 }
 
+pub(crate) fn system_language_is_chinese() -> bool {
+    objc2_foundation::NSLocale::preferredLanguages()
+        .firstObject()
+        .is_some_and(|lang| lang.to_string().to_ascii_lowercase().starts_with("zh"))
+}
+
 pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let mut restored = None;
+    let result = initialize_app(app, &mut restored);
+    if let Some((root, safety)) = restored {
+        if result.is_ok() {
+            super::backup::finish(&root, &safety);
+            super::storage_recovery::restore_finished(app.handle(), &safety);
+        } else {
+            super::backup::request_rollback(&safety)?;
+            // A fresh process performs the exchange after all SQLite handles close.
+            super::commands::relaunch(app.handle().clone())?;
+            return Ok(());
+        }
+    }
+    result
+}
+
+fn initialize_app(
+    app: &mut App,
+    restored: &mut Option<(std::path::PathBuf, std::path::PathBuf)>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
     #[cfg(debug_assertions)]
     let diagnostics = app_handle.try_state::<Diagnostics>();
@@ -112,15 +146,16 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     let (app_dir, update_cache) = initialize_storage(
         app,
+        restored,
         #[cfg(debug_assertions)]
         diagnostics.as_deref(),
-    )?;
+    ).map_err(super::storage_recovery::StorageError::from)?;
     let db_path = app_dir.join("clipboard.db");
     let conn = open_history_database(
         &db_path,
         #[cfg(debug_assertions)]
         diagnostics.as_deref(),
-    )?;
+    ).map_err(super::storage_recovery::StorageError::from)?;
 
     let conn_arc = std::sync::Arc::new(std::sync::Mutex::new(conn));
     let settings_repo = SqliteSettingsRepository::new(conn_arc.clone());
@@ -133,7 +168,9 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // 5. App State Management
     crate::app::commands::thumbnail_cmd::init_thumbnail_cache(app.handle());
     crate::app::data_directory::prepare_session(&app_dir)?;
-    setup_state(app, conn_arc.clone(), &settings, app_dir.clone());
+    setup_state(app, conn_arc.clone(), &settings, app_dir.clone())
+        .map_err(super::storage_recovery::StorageError::from)?;
+    crate::infrastructure::repository::history_search_index::start(conn_arc.clone());
     #[cfg(target_os = "macos")]
     app.manage(LoginItemAccess::new(
         &app.config().identifier,
@@ -154,8 +191,6 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(update_state);
 
     app.manage(crate::services::recording_pause::RecordingPause::default());
-    crate::services::clipboard::start_session_file_sweeper(app.handle().clone());
-    spawn_sensitive_alignment(app_handle.clone());
 
     start_window_and_services(
         app, &settings, startup_verification,
@@ -166,6 +201,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
 fn initialize_storage(
     app: &App,
+    restored: &mut Option<(std::path::PathBuf, std::path::PathBuf)>,
     #[cfg(debug_assertions)] diagnostics: Option<&Diagnostics>,
 ) -> Result<(std::path::PathBuf, updater::UpdateCache), Box<dyn std::error::Error>> {
     let regular_storage_paths = || -> Result<_, Box<dyn std::error::Error>> {
@@ -184,6 +220,20 @@ fn initialize_storage(
     };
     #[cfg(not(debug_assertions))]
     let (mut app_dir, cache_dir) = regular_storage_paths()?;
+    if super::backup::complete_rollback(&app_dir)? {
+        super::storage_recovery::restore_failed(app.handle());
+    }
+    match super::backup::apply_requested(&app_dir) {
+        Ok(Some(safety)) => *restored = Some((app_dir.clone(), safety)),
+        Ok(None) => {}
+        Err(error) => {
+            super::storage_recovery::restore_failed(app.handle());
+            if let Err(e) = super::backup::dismiss_request(&app_dir) {
+                if e.kind() != std::io::ErrorKind::NotFound { return Err(e.into()); }
+            }
+            crate::error!("Restore failed before exchange: {error}");
+        }
+    }
     let mut update_cache = updater::UpdateCache::new(cache_dir);
     update_cache.exclude_data_dir(&app_dir);
 
@@ -216,7 +266,7 @@ fn initialize_storage(
             Err(error) => {
                 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                 crate::error!(">>> [STARTUP] {error}");
-                app.dialog().message(error).kind(MessageDialogKind::Error).show(|_| {});
+                app.dialog().message(crate::app::data_directory::localized_directory_error(&error, system_language_is_chinese())).kind(MessageDialogKind::Error).show(|_| {});
             }
         }
     }
@@ -242,14 +292,6 @@ fn open_history_database(
         conn
     };
 
-    #[cfg(not(feature = "portable"))]
-    {
-        match crate::infrastructure::encryption::migrate_legacy_ciphertexts(&conn) {
-            Ok(n) if n > 0 => info!(">>> [STARTUP] Migrated {} legacy cipher fields", n),
-            Ok(_) => {}
-            Err(e) => eprintln!(">>> [STARTUP] Legacy encryption migration warning: {}", e),
-        }
-    }
     Ok(conn)
 }
 
@@ -270,13 +312,13 @@ fn start_window_and_services(
     let start_services_normally = diagnostics.is_none();
     #[cfg(not(debug_assertions))]
     let start_services_normally = true;
+    crate::app::tray::setup_tray(app, settings.hide_tray_icon)?;
+    crate::services::clipboard::start_session_file_sweeper(app_handle.clone());
+    spawn_sensitive_alignment(app_handle.clone());
     if start_services_normally {
-        crate::app::capsule::create_window(&app_handle);
         start_services(app, settings, app_handle.clone());
     }
 
-    // 9. Tray Setup
-    crate::app::tray::setup_tray(app, settings.hide_tray_icon)?;
     updater::verify_on_startup(app_handle.clone(), startup_verification, start_services_normally);
     if start_services_normally {
         #[cfg(target_os = "macos")]
@@ -313,7 +355,7 @@ fn isolate_debug_directory(dir: std::path::PathBuf, macos_debug: bool) -> std::p
 
 fn resolve_data_dir(app: &App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     if let Some(portable_data) = portable_data_dir() {
-        return Ok(portable_data);
+        return Ok(super::storage_recovery::portable_location(&default_app_data_dir(app.path())?, &portable_data)?);
     }
     let app_dir = crate::app::data_directory::startup_directory(&default_app_data_dir(app.path())?)
         .map_err(std::io::Error::other)?;
@@ -380,6 +422,7 @@ pub(crate) fn portable_data_dir() -> Option<std::path::PathBuf> {
 
 
 pub struct StartupSettings {
+    pub language: String,
     pub persistent: bool,
     pub history_retention_days: u64,
     pub storage_limit_mb: u64,
@@ -428,6 +471,7 @@ pub(crate) fn load_settings(repo: &SqliteSettingsRepository) -> rusqlite::Result
             .filter(|v| v.is_finite() && *v > 0.0)
     };
     Ok(StartupSettings {
+        language: get("app.language", ""),
         persistent: get("app.persistent", "true") != "false",
         history_retention_days: get("app.history_retention_days", "0").parse().unwrap_or(0),
         storage_limit_mb: get("app.storage_limit_mb", "0").parse().unwrap_or(0),
@@ -446,7 +490,7 @@ pub(crate) fn load_settings(repo: &SqliteSettingsRepository) -> rusqlite::Result
         fixed_position: get(crate::app::window_positions::FIXED_KEY, ""),
         window_width: size("app.window_logical_width"),
         window_height: size("app.window_logical_height"),
-        main_hotkey: get("app.hotkey", "Alt+Z"),
+        main_hotkey: get("app.hotkey", crate::database::DEFAULT_WAKE_HOTKEY),
         first_open: !flag(updater::ONBOARDING_DONE_KEY, false),
         window_position_mode: crate::app::window_manager::normalize_position_mode(&get(
             "app.window_position_mode",
@@ -477,8 +521,8 @@ fn setup_state(
     conn_arc: std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
     s: &StartupSettings,
     app_dir: std::path::PathBuf,
-) {
-    let repo = SqliteClipboardRepository::new(conn_arc.clone());
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = SqliteClipboardRepository::with_reader(conn_arc.clone(), &app_dir.join("clipboard.db"))?;
     let settings_repo = SqliteSettingsRepository::new(conn_arc.clone());
     let tag_repo = SqliteTagRepository::new(conn_arc.clone());
     app.manage(crate::app::window_positions::WindowPositions::new(
@@ -493,11 +537,12 @@ fn setup_state(
 
     app.manage(settings_state_from(s));
 
-    app.manage(SessionHistory(std::sync::Mutex::new(
+    app.manage(SessionHistory(std::sync::RwLock::new(
         std::collections::VecDeque::new(),
     )));
     app.manage(AppDataDir(std::sync::Mutex::new(app_dir)));
     app.manage(PasteQueue::default());
+    Ok(())
 }
 
 pub(crate) fn settings_state_from(s: &StartupSettings) -> SettingsState {
@@ -505,6 +550,7 @@ pub(crate) fn settings_state_from(s: &StartupSettings) -> SettingsState {
     cleanup.set_global(&s.cleanup_rules);
     cleanup.set_apps(&s.app_cleanup_policies);
     SettingsState {
+        language: std::sync::Mutex::new(s.language.clone()),
         persistent: AtomicBool::new(s.persistent),
         history_retention_days: AtomicU64::new(s.history_retention_days),
         storage_limit_mb: AtomicU64::new(s.storage_limit_mb),

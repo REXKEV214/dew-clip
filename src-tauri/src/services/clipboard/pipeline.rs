@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 #[derive(Debug, Clone)]
 pub enum ClipboardData {
     Text(String),
-    RichText { text: String, html: String },
+    RichText { text: String, html: String, fallback: Option<(Vec<u8>, &'static str)>, rtf: Option<Vec<u8>> },
     Image { bytes: Vec<u8>, extension: String },
     Files(Vec<String>),
 }
@@ -105,7 +105,7 @@ impl PipelineStage for DiscoveryStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let (content_type, content, html_content) = match &mut ctx.data {
             ClipboardData::Text(t) => (detect_content_type(t), t.clone(), None),
-            ClipboardData::RichText { text, html } => {
+            ClipboardData::RichText { text, html, .. } => {
                 let line_plain = normalize_clipboard_line_endings(text);
                 let content = if looks_like_cf_html_header_text(&line_plain)
                     || (line_plain.is_empty() && !html.trim().is_empty())
@@ -126,17 +126,7 @@ impl PipelineStage for DiscoveryStage {
                 if f.len() == 1 {
                     let path = &f[0];
                     let lower = path.to_lowercase();
-                    if lower.ends_with(".gif") {
-                        ("image".to_string(), path.clone(), None)
-                    } else if lower.ends_with(".png")
-                        || lower.ends_with(".jpg")
-                        || lower.ends_with(".jpeg")
-                        || lower.ends_with(".bmp")
-                        || lower.ends_with(".webp")
-                    {
-                        // Preserve the original path. Decoding and re-encoding the
-                        // entire image on the clipboard watcher thread made large
-                        // copied files freeze capture and multiply memory usage.
+                    if super::has_image_extension(std::path::Path::new(path)) {
                         ("image".to_string(), path.clone(), None)
                     } else if lower.ends_with(".mp4")
                         || lower.ends_with(".mkv")
@@ -253,9 +243,13 @@ impl PipelineStage for TransformationStage {
             ctx.content_hash = Some(calc_text_hash(&entry.content) as i64);
         }
         if let Some(html) = &entry.html_content {
-            entry.html_content = Some(prepare_capture_html(
-                html, &storage_root, ctx.persistent, &mut ctx.pending_attachments,
-            ));
+            let Some(html) = prepare_capture_html(html, &storage_root, ctx.persistent,
+                &mut ctx.pending_attachments, &mut ctx.data) else {
+                crate::error!("Could not save rich text image attachment");
+                ctx.should_stop = true;
+                return;
+            };
+            entry.html_content = Some(html);
         }
     }
 }
@@ -274,15 +268,34 @@ fn capture_image_with_dimensions(
     Some(hash)
 }
 
-fn prepare_capture_html(
-    html: &str, root: &std::path::Path, persistent: bool, pending: &mut PendingAttachments,
-) -> String {
-    if persistent {
+pub(super) fn prepare_capture_html(
+    html: &str, root: &std::path::Path, persistent: bool,
+    pending: &mut PendingAttachments, data: &mut ClipboardData,
+) -> Option<String> {
+    let mut html = if persistent {
         let html = process_local_images_in_html(html, root, pending);
         externalize_rich_image_fallback(&html, root, pending)
     } else {
         embed_local_images(html)
+    };
+    if let ClipboardData::RichText { fallback, rtf, .. } = data {
+        if let Some((bytes, extension)) = fallback.take() {
+            let payload = if persistent {
+                let path = pending.write(&root.join("attachments"), &bytes, extension, stable_bytes_hash(&bytes))?;
+                path.to_string_lossy().into_owned()
+            } else {
+                use base64::Engine;
+                let mime = if extension == "jpg" { "jpeg" } else { extension };
+                format!("data:image/{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+            };
+            html = attach_rich_image_fallback(&html, &payload);
+        }
+        if let Some(data) = rtf.take() {
+            let format = crate::domain::models::NamedClipboardFormat { name: "Rich Text Format".into(), data };
+            html = attach_rich_named_formats(&html, &[format]);
+        }
     }
+    Some(html)
 }
 
 fn apply_cleaned_text(entry: &mut ClipboardEntry, cleaned: String) -> bool {
@@ -314,18 +327,14 @@ fn capture_image(
             if !metadata.is_file() || metadata.len() == 0 {
                 return None;
             }
-            if path.starts_with(&attachments) {
+            if crate::database::managed_attachment(path, &attachments) {
                 pending.protect(path);
                 return calc_image_hash(&entry.content);
             }
-            if metadata.len() > super::MAX_CAPTURE_IMAGE_BYTES as u64 {
-                return calc_image_hash(&entry.content);
-            }
-            let extension = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .unwrap_or("png");
-            (std::fs::read(path).ok()?, extension.to_string())
+            let (backup, hash) = crate::database::copy_named_image(path, &attachments, Some(pending))?;
+            entry.content = backup.to_str()?.to_owned();
+            entry.is_external = true;
+            return Some(hash);
         }
     };
     let hash = stable_bytes_hash(&bytes);
@@ -440,6 +449,9 @@ impl PipelineStage for PersistenceStage {
     fn process(&self, ctx: &mut PipelineContext) {
         let entry = ctx.entry.as_mut().unwrap();
         if ctx.persistent {
+            if crate::database::has_sensitive_tag(&entry.tags) && !cfg!(feature = "portable") {
+                crate::infrastructure::encryption::prepare_storage_key();
+            }
             let db = ctx.app_handle.state::<DbState>();
             let conn = db.conn.lock().unwrap();
             deduplicate_persistent(&db, &conn, entry, ctx.content_hash, ctx.formats_cleared);
@@ -457,7 +469,7 @@ impl PipelineStage for PersistenceStage {
             ctx.pending_attachments = PendingAttachments::default();
             drop(conn);
             let session = ctx.app_handle.state::<SessionHistory>();
-            session.0.lock().unwrap().retain(|item| {
+            session.0.write().unwrap().retain(|item| {
                 let duplicate = matches_capture(entry, item, ctx.formats_cleared);
                 if duplicate {
                     ctx.pending_removals.push(EntryIdentity::from_entry(item));
@@ -466,7 +478,7 @@ impl PipelineStage for PersistenceStage {
             });
         } else {
             let session = ctx.app_handle.state::<SessionHistory>();
-            let mut session = session.0.lock().unwrap();
+            let mut session = session.0.write().unwrap();
             if let Some(index) = session
                 .iter()
                 .rposition(|item| matches_capture(entry, item, ctx.formats_cleared))
@@ -607,7 +619,7 @@ fn complete_remote_images(job: RemoteImagesJob) {
         let db = job.app.state::<DbState>();
         let conn = db.conn.lock().unwrap();
         let stored = if changed {
-            db.repo.store_capture_html(&conn, &job.version, &job.html, html)
+            db.repo.store_capture_html(&conn, &job.version, &job.html, html, job.root.as_deref())
         } else {
             Ok(None)
         };
@@ -631,7 +643,7 @@ fn complete_remote_images(job: RemoteImagesJob) {
         }
     } else if changed {
         let session = job.app.state::<SessionHistory>();
-        let mut session = session.0.lock().unwrap();
+        let mut session = session.0.write().unwrap();
         if let Some(entry) = session.iter_mut().find(|entry| {
             job.version.matches(entry) && entry.html_content.as_deref() == Some(&job.html)
         }) {
@@ -650,13 +662,17 @@ use crate::app::data_directory::session_storage_root;
 /// 500-item cap, paste-and-delete); sweeping by reference catches all of them.
 /// Run right after user deletes, and every 30 s by start_session_file_sweeper.
 pub fn sweep_session_files(app: &tauri::AppHandle) {
+    sweep_files(app, false);
+}
+
+pub(crate) fn sweep_files(app: &tauri::AppHandle, reconcile: bool) -> bool {
     crate::app::commands::thumbnail_cmd::sweep_session_previews(app, false);
     let Ok(_attachments) = crate::database::ATTACHMENT_WRITERS.try_write() else {
-        return;
+        return false;
     };
     let data_dir = app.state::<AppDataDir>().0.lock().unwrap().clone();
     let session = app.state::<SessionHistory>();
-    let session = session.0.lock().unwrap();
+    let session = session.0.read().unwrap();
     let db = app.state::<DbState>();
     let conn = db.conn.lock().unwrap();
     let root = session_storage_root(&data_dir);
@@ -666,14 +682,29 @@ pub fn sweep_session_files(app: &tauri::AppHandle) {
         && attachments.symlink_metadata().is_ok_and(|meta| meta.is_dir())
     {
         if let Ok(files) = std::fs::read_dir(attachments) {
-            candidates.extend(files.flatten().filter(|file| {
-                file.file_type().is_ok_and(|kind| kind.is_file())
-            }).map(|file| file.path()));
+            for file in files.flatten() {
+                let path = file.path();
+                if file.file_type().is_ok_and(|kind| kind.is_file()) {
+                    candidates.push(path);
+                } else if file.file_type().is_ok_and(|kind| kind.is_dir()) && crate::database::is_image_backup_dir(&path) {
+                    if let Ok(children) = std::fs::read_dir(path) {
+                        candidates.extend(children.flatten().filter(|child| child.file_type().is_ok_and(|kind| kind.is_file())).map(|child| child.path()));
+                    }
+                }
+            }
         }
     }
-    if let Err(error) = db.repo.sweep_attachment_deletions(&conn, &data_dir, candidates, session.iter()) {
+    let result = (|| {
+        if reconcile {
+            candidates.extend(db.repo.disk_reconciliation_candidates(&conn, &data_dir)?);
+        }
+        db.repo.sweep_attachment_deletions(&conn, &data_dir, candidates, session.iter())
+    })();
+    if let Err(error) = result {
         crate::error!(">>> [ATTACHMENTS] {error}");
+        return false;
     }
+    true
 }
 
 /// Startup: the previous run's session images are unreachable now; delete
@@ -685,6 +716,29 @@ pub fn start_session_file_sweeper(app: tauri::AppHandle) {
 #[cfg(test)]
 mod dedup_tests {
     use super::*;
+
+    #[test]
+    fn finder_backup_keeps_its_filename_after_original_is_removed() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("旅行 照片%20\n原图.png");
+        image::DynamicImage::new_rgb8(12, 8).save(&source).unwrap();
+        let bytes = std::fs::read(&source).unwrap();
+        let mut entry: ClipboardEntry = serde_json::from_value(serde_json::json!({
+            "id": 0, "content_type": "image", "content": source, "source_app": "Finder",
+            "timestamp": 1, "preview": "", "is_pinned": false
+        })).unwrap();
+        let mut pending = PendingAttachments::default();
+        capture_image_with_dimensions(&mut entry, None, &root, &mut pending).unwrap();
+        std::fs::remove_file(&source).unwrap();
+        let backup = std::path::Path::new(&entry.content);
+        assert_eq!(backup.file_name(), source.file_name());
+        assert_eq!(std::fs::read(backup).unwrap(), bytes);
+        crate::services::clipboard_ops::check_payload_files(&entry.content, "image").unwrap();
+        assert_eq!((entry.image_width, entry.image_height), (Some(12), Some(8)));
+        assert_eq!(pending.paths(), [backup]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn compiled_app_rules_run_before_global_rules_and_filter_images_before_capture() {

@@ -104,7 +104,7 @@ export default function QueuePanel({ t, items, hotkey, onReorder, onRemove, onCl
 
   const status = items.length
     ? t(hotkey ? "sequential_status_ready" : "sequential_status_count")
-      .replace("{count}", String(items.length)).replace("{hotkey}", hotkey)
+      .replace("{count}", String(items.length)).replace("{hotkey}", () => hotkey)
     : t("sequential_empty_hint");
   const pasteLabel = [t("sequential_paste_next"), hotkey && `(${hotkey})`].filter(Boolean).join(" ");
 

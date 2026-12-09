@@ -63,7 +63,7 @@ test("re-hide cancels the scheduled repaint cleanup and restores the scroller im
 test("resyncs a Virtuoso list that is already at the top but still has leading padding", () => {
   const scroller = document.createElement("div");
   const list = document.createElement("div");
-  list.dataset.testid = "virtuoso-item-list";
+  list.dataset.historyList = "";
   list.style.paddingTop = "230px";
   scroller.append(list);
   document.body.append(scroller);

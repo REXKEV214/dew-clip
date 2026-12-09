@@ -322,6 +322,10 @@ fn overlay_show_generation() -> &'static AtomicU64 {
     &SHOW_GEN
 }
 
+pub(crate) fn panel_generation() -> u64 {
+    overlay_show_generation().load(AtomicOrdering::SeqCst)
+}
+
 #[cfg(target_os = "macos")]
 fn overlay_presented_generation() -> &'static AtomicU64 {
     static PRESENTED_GEN: AtomicU64 = AtomicU64::new(0);
@@ -346,12 +350,12 @@ pub fn show_clipboard_panel(app: &AppHandle) -> bool {
     use std::sync::atomic::Ordering;
     use tauri_nspanel::{CollectionBehavior, ManagerExt};
 
+    let gen = overlay_show_generation().fetch_add(1, AtomicOrdering::SeqCst) + 1;
     if app.get_webview_panel("main").is_err() {
         eprintln!("[macos-overlay] get_webview_panel(main) failed");
         return false;
     }
 
-    let gen = overlay_show_generation().fetch_add(1, AtomicOrdering::SeqCst) + 1;
     clipboard_panel_visible().store(true, AtomicOrdering::SeqCst);
 
     let now = std::time::SystemTime::now()
@@ -500,65 +504,32 @@ fn is_current_presentation(generation: u64) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn resign_clipboard_panel_key(app: &AppHandle) -> bool {
+pub fn resign_clipboard_panel_key_on_main(app: &AppHandle) -> bool {
     use tauri_nspanel::ManagerExt;
-
-    let handle = app.clone();
-    let app_for_panel = handle.clone();
-    handle
-        .run_on_main_thread(move || {
-            if let Ok(panel) = app_for_panel.get_webview_panel("main") {
-                panel.resign_key_window();
-            }
-        })
-        .is_ok()
+    let Ok(panel) = app.get_webview_panel("main") else { return false };
+    if panel.as_panel().isKeyWindow() {
+        // Release keyboard focus, then show the pinned panel without making it key.
+        panel.hide();
+        panel.order_front_regardless();
+    }
+    !panel.as_panel().isKeyWindow()
 }
 
-/// Hide the clipboard panel and re-arm move_to_active_space for the next show.
 #[cfg(target_os = "macos")]
-pub fn hide_clipboard_panel(app: &AppHandle) -> bool {
+pub fn hide_clipboard_panel_on_main(app: &AppHandle) -> bool {
     use tauri_nspanel::{CollectionBehavior, ManagerExt};
-
-    // Cancel reinforce retries from the previous show.
-    let gen = overlay_show_generation().fetch_add(1, AtomicOrdering::SeqCst) + 1;
+    overlay_show_generation().fetch_add(1, AtomicOrdering::SeqCst);
     clipboard_panel_visible().store(false, AtomicOrdering::SeqCst);
     overlay_presented_generation().store(0, AtomicOrdering::SeqCst);
 
-    if app.get_webview_panel("main").is_err() {
-        return false;
-    }
-
-    let handle = app.clone();
-    let app_for_panel = handle.clone();
-    let scheduled = handle
-        .run_on_main_thread(move || {
-            // A newer show may have overtaken this queued hide.
-            if overlay_show_generation().load(AtomicOrdering::SeqCst) != gen
-                || is_clipboard_panel_visible()
-            {
-                return;
-            }
-            if let Ok(panel) = app_for_panel.get_webview_panel("main") {
-                panel.hide();
-                panel.set_collection_behavior(
-                    CollectionBehavior::new()
-                        .full_screen_auxiliary()
-                        .move_to_active_space()
-                        .stationary()
-                        .into(),
-                );
-                eprintln!("[macos-overlay] panel.hide() gen={gen}");
-                // The page stops its timers until the next clipboard-shown.
-                use tauri::Emitter;
-                let _ = app_for_panel.emit("clipboard-hidden", ());
-            }
-        })
-        .is_ok();
-
-    if !scheduled && overlay_show_generation().load(AtomicOrdering::SeqCst) == gen {
-        clipboard_panel_visible().store(true, AtomicOrdering::SeqCst);
-    }
-    scheduled
+    let Ok(panel) = app.get_webview_panel("main") else { return false };
+    panel.hide();
+    panel.set_collection_behavior(
+        CollectionBehavior::new().full_screen_auxiliary().move_to_active_space().stationary().into(),
+    );
+    use tauri::Emitter;
+    let _ = app.emit("clipboard-hidden", ());
+    !panel.is_visible()
 }
 
 /// Kept for startup re-apply paths that still hold a WebviewWindow handle.
@@ -633,9 +604,9 @@ pub fn reinforce_overlay_above_fullscreen(window: &tauri::WebviewWindow) {
 
     let gen = overlay_show_generation().load(AtomicOrdering::SeqCst);
     let app_for_retry = window.app_handle().clone();
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         for delay_ms in [50_u64, 200] {
-            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
             if overlay_show_generation().load(AtomicOrdering::SeqCst) != gen {
                 return;
             }

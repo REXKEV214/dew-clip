@@ -1,5 +1,6 @@
 mod cache;
 mod download;
+pub(crate) use download::free_space;
 mod http;
 mod install;
 
@@ -383,7 +384,7 @@ impl UpdateProgress {
         }
         if !manual
             && (!self.onboarding_done
-                || self.backing_off(now_ms)
+                || !self.backoff_remaining(now_ms).is_zero()
                 || !self.cache.due(now_ms)
                 || self.wake_until.is_some_and(|until| now < until))
         {
@@ -402,9 +403,9 @@ impl UpdateProgress {
         ))
     }
 
-    fn backing_off(&mut self, now_ms: i64) -> bool {
+    fn backoff_remaining(&mut self, now_ms: i64) -> Duration {
         let Some(failed_at) = &mut self.failed_at_ms else {
-            return false;
+            return Duration::ZERO;
         };
         // Start a fresh delay on rollback instead of waiting for the old clock time.
         *failed_at = (*failed_at).min(now_ms);
@@ -415,7 +416,21 @@ impl UpdateProgress {
             .and_then(|failure| failure.retry_after)
             .unwrap_or_default()
             .max(FAILURE_BACKOFF);
-        elapsed < backoff
+        backoff.saturating_sub(elapsed)
+    }
+
+    fn next_poll(&mut self, current: &Version, now_ms: i64, now: Instant) -> Option<Duration> {
+        if self.verifying_cache || !self.onboarding_done || self.in_flight.is_some() {
+            return None;
+        }
+        let remaining = |at: i64| Duration::from_millis(at.saturating_sub(now_ms).max(0) as u64);
+        let daily = self.cache.checked_at.filter(|last| *last <= now_ms)
+            .map_or(Duration::ZERO, |last| remaining(last.saturating_add(CHECK_INTERVAL_MS)));
+        let mut delay = daily.max(self.backoff_remaining(now_ms));
+        if let Some((_, retry)) = self.next_download(current, now_ms) {
+            delay = delay.min(retry);
+        }
+        Some(delay.max(self.wake_until.map_or(Duration::ZERO, |until| until.saturating_duration_since(now))))
     }
 
     fn finish(&mut self, result: Result<CheckResult, Failure>, now: i64, conn: &mut Connection) {
@@ -532,26 +547,27 @@ impl UpdateProgress {
         Ok(Some(ready.release.clone()))
     }
 
-    fn can_download(&self, release: &Release, manual: bool, now_ms: i64) -> bool {
-        !self.verifying_cache && !self.download_blocked
-            && release.asset.is_some()
-            && self
-                .ready
-                .as_ref()
-                .is_none_or(|ready| newer_than(&release.version, &ready.release.version))
-            && (manual
-                || self.deferred.as_ref().is_none_or(|deferred| {
-                    deferred.version != release.version || now_ms >= deferred.retry_at_ms
-                }))
+    fn download_delay(&self, release: &Release, now_ms: i64) -> Option<Duration> {
+        if self.verifying_cache || self.download_blocked || release.asset.is_none()
+            || self.ready.as_ref().is_some_and(|ready| !newer_than(&release.version, &ready.release.version)) {
+            return None;
+        }
+        let delay = self.deferred.as_ref().filter(|d| d.version == release.version)
+            .map_or(0, |d| d.retry_at_ms.saturating_sub(now_ms).max(0));
+        Some(Duration::from_millis(delay as u64))
     }
 
-    fn scheduled_download(&self, current: &Version, now_ms: i64) -> Option<Release> {
+    fn next_download(&self, current: &Version, now_ms: i64) -> Option<(&Release, Duration)> {
         if self.in_flight.is_some() || self.active_download.is_some() || self.installing {
             return None;
         }
-        self.eligible(current)
-            .filter(|release| self.can_download(release, false, now_ms))
-            .cloned()
+        let release = self.eligible(current)?;
+        Some((release, self.download_delay(release, now_ms)?))
+    }
+
+    fn scheduled_download(&self, current: &Version, now_ms: i64) -> Option<Release> {
+        let (release, delay) = self.next_download(current, now_ms)?;
+        delay.is_zero().then(|| release.clone())
     }
 
     fn begin_download(
@@ -560,7 +576,8 @@ impl UpdateProgress {
         manual: bool,
         now_ms: i64,
     ) -> Option<Arc<Transfer>> {
-        if !self.can_download(&release, manual, now_ms) {
+        let delay = self.download_delay(&release, now_ms)?;
+        if !manual && !delay.is_zero() {
             return None;
         }
         if let Some(active) = &self.active_download {
@@ -671,6 +688,7 @@ pub struct UpdateState {
     progress: Mutex<UpdateProgress>,
     cache: UpdateCache,
     initialized: watch::Sender<bool>,
+    schedule_changed: tokio::sync::Notify,
 }
 
 pub(crate) struct StartupVerification {
@@ -734,6 +752,7 @@ impl UpdateState {
             current,
             cache,
             initialized: watch::channel(false).0,
+            schedule_changed: Default::default(),
             progress: Mutex::new(UpdateProgress {
                 verifying_cache: true,
                 cache: checked,
@@ -815,6 +834,17 @@ impl UpdateState {
 }
 
 fn publish(app: &AppHandle, snapshot: &UpdateSnapshot) {
+    schedule_changed(app);
+    emit_status(app, snapshot);
+}
+
+pub fn schedule_changed(app: &AppHandle) {
+    if let Some(state) = app.try_state::<UpdateState>() {
+        state.schedule_changed.notify_one();
+    }
+}
+
+fn emit_status(app: &AppHandle, snapshot: &UpdateSnapshot) {
     if let Err(error) = app.emit_to("main", STATUS_EVENT, snapshot) {
         crate::error!("Could not publish update status: {error}");
     }
@@ -850,7 +880,7 @@ fn start_download(app: &AppHandle, progress: &mut UpdateProgress, release: Relea
                 bytes = received;
                 let state = app.state::<UpdateState>();
                 let progress = state.progress.lock().unwrap();
-                publish(&app, &progress.snapshot(&state.current));
+                emit_status(&app, &progress.snapshot(&state.current));
             }
         }
         let result = task.await.unwrap_or(Err(Deferred::Failed));
@@ -1009,14 +1039,27 @@ fn poll_generation(app: &AppHandle, generation: u64) {
 }
 
 pub fn start_scheduler(app: AppHandle, first_open: bool) {
+    if cfg!(debug_assertions) { return; }
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(20)).await;
-        if !first_open {
-            poll_updates(&app);
-        }
+        tokio::time::sleep(Duration::from_secs(if first_open { 80 } else { 20 })).await;
+        let state = app.state::<UpdateState>();
+        state.wait_for_startup().await;
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            poll_updates(&app);
+            let (generation, delay) = {
+                let mut progress = state.progress.lock().unwrap();
+                let enabled = app.state::<SettingsState>().update_check_enabled.load(Ordering::Relaxed);
+                let delay = if enabled {
+                    progress.next_poll(&state.current, wall_clock_ms(), Instant::now())
+                } else {
+                    None
+                };
+                (progress.generation, delay)
+            };
+            match delay {
+                Some(delay) if delay.is_zero() => poll_generation(&app, generation),
+                Some(delay) => { let _ = tokio::time::timeout(delay, state.schedule_changed.notified()).await; }
+                None => state.schedule_changed.notified().await,
+            }
         }
     });
 }
@@ -1053,6 +1096,7 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> AppResult<()> {
         }
     };
     if enabled {
+        schedule_changed(app);
         poll_updates(app);
     } else {
         crate::app::tray::refresh_tray(app);
@@ -1064,7 +1108,9 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> AppResult<()> {
 pub fn set_onboarding_done(app: &AppHandle, value: &str) -> AppResult<()> {
     let state = app.state::<UpdateState>();
     let mut progress = state.progress.lock().unwrap();
-    progress.save_onboarding_done(&app.state::<DbState>().settings_repo, value)
+    progress.save_onboarding_done(&app.state::<DbState>().settings_repo, value)?;
+    state.schedule_changed.notify_one();
+    Ok(())
 }
 
 pub fn check_after_wake(app: AppHandle) {
@@ -1075,10 +1121,7 @@ pub fn check_after_wake(app: AppHandle) {
         return;
     };
     state.progress.lock().unwrap().wake_until = Some(Instant::now() + WAKE_DELAY);
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(WAKE_DELAY).await;
-        poll_updates(&app);
-    });
+    state.schedule_changed.notify_one();
 }
 
 pub fn reset_settings(app: &AppHandle) -> AppResult<()> {

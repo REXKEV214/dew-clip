@@ -9,15 +9,15 @@ export interface TextPart {
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const patterns = new Map<string, RegExp>();
 const searchPattern = (needle: string) => {
-  const pattern = patterns.get(needle) ?? new RegExp(escapeRegExp(needle), "gi");
+  const cached = patterns.get(needle);
+  if (cached) return cached;
+  const words = needle.split(/\s+/u).sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(words.map(escapeRegExp).join("|"), "giu");
   setBounded(patterns, needle, pattern, 32);
   return pattern;
 };
 
-/**
- * Splits `text` around every occurrence of `term`, ignoring case, the way the
- * search itself matches (SQL LIKE). An empty term gives the text unmarked.
- */
+/** 保留原文中的大小写，分别标出各个查询词。 */
 export const splitMatches = (text: string, term: string): TextPart[] => {
   const needle = term.trim();
   if (!needle || !text) return [{ text, match: false }];

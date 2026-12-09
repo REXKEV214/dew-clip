@@ -135,7 +135,8 @@ fn schema_21_favorites_survive_the_meta_table_and_list_without_titles() {
         assert!(favorite.tags.is_empty());
     }
     assert_eq!(listed[6].content, "enc1:looks-encrypted");
-    assert_eq!(listed[2].html_content.as_deref(), Some("<b>bold</b><img src=\"/x/attachments/a.png\">"));
+    assert!(listed[2].html_content.is_none());
+    assert_eq!(favorites_repo::get(&conn, 3).unwrap().unwrap().html_content.as_deref(), Some("<b>bold</b><img src=\"/x/attachments/a.png\">"));
     assert_eq!(rows(&conn), before, "listing writes nothing to favorites");
     conn.execute("UPDATE favorites SET is_encrypted = 1 WHERE id = 7", []).unwrap();
     run_migrations(&conn).unwrap();
@@ -154,9 +155,11 @@ fn migration_14_preserves_existing_order_and_backfills_creation_time() {
                 applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
             INSERT INTO schema_migrations(version) VALUES (12);
+            CREATE TABLE entry_tags(entry_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(entry_id,tag));
             CREATE TABLE clipboard_history (
                 id INTEGER PRIMARY KEY,
                 content_type TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
                 timestamp INTEGER NOT NULL,
                 is_pinned INTEGER NOT NULL DEFAULT 0,
                 pinned_order INTEGER NOT NULL DEFAULT 0
@@ -194,6 +197,26 @@ fn migration_14_preserves_existing_order_and_backfills_creation_time() {
         })
         .expect("read schema version");
     assert_eq!(version, 21);
+}
+
+#[test]
+fn history_lookup_plans() {
+    let conn = Connection::open_in_memory().unwrap();
+    run_migrations(&conn).unwrap();
+    for (name, sql, indexes) in [
+        ("retention", "SELECT id FROM clipboard_history AS history INDEXED BY idx_clipboard_history_recent WHERE is_pinned=0 AND (tags='[]' OR tags IS NULL) AND NOT EXISTS (SELECT 1 FROM entry_tags WHERE entry_id=history.id) AND sort_at<42 AND last_used_at<42 AND created_at<42 ORDER BY sort_at,id LIMIT 500", &["idx_clipboard_history_recent (sort_at<?)"][..]),
+        ("dedup", "SELECT id FROM clipboard_history WHERE content_type='file' AND content_hash=3 UNION ALL SELECT id FROM clipboard_history WHERE content_type IN ('file','video') AND content_type='file' AND content='file.txt' LIMIT 1", &["idx_clipboard_history_type_hash (content_type=? AND content_hash=?)", "idx_history_media_content (content_type=? AND content=?)"][..]),
+        ("typed search", "SELECT id FROM clipboard_history WHERE (CASE WHEN content_type='rich_text' THEN 'text' ELSE content_type END)='file' AND content LIKE '%x%' ORDER BY is_pinned DESC,(CASE WHEN is_pinned=1 THEN pinned_order ELSE 0 END) DESC,sort_at DESC,id DESC LIMIT 81", &["idx_history_type_display_order"][..]),
+        ("tag lookup", "SELECT tag FROM entry_tags WHERE entry_id=3 ORDER BY tag", &["sqlite_autoindex_entry_tags_1"][..]),
+        ("next pin order", "SELECT MAX(pinned_order) FROM clipboard_history WHERE is_pinned=1", &["idx_clipboard_history_sort_order"][..]),
+    ] {
+        let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap()
+            .query_map([], |r| r.get::<_, String>(3)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        eprintln!("{name}: {}", plan.join(" | "));
+        let plan = plan.join(" | ");
+        for index in indexes { assert!(plan.contains(index), "{plan}"); }
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
 }
 
 #[test]

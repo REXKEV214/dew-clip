@@ -13,6 +13,8 @@ export type BrowserAcceleratorBlockerOptions = {
   allowDevReload?: boolean;
 };
 
+export const isRecordingHotkey = () => document.querySelector("[data-hotkey-recording='true']") !== null;
+
 const isMod = (event: KeyboardEvent) => event.ctrlKey || event.metaKey;
 const suppressedFindEvents = new WeakSet<KeyboardEvent>();
 
@@ -76,17 +78,19 @@ export const installBrowserAcceleratorBlocker = (
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.isComposing || event.key === "Process") return;
-    if (!isBrowserAcceleratorShortcut(event, { allowDevReload })) return;
+    const recording = isRecordingHotkey();
+    if (!isBrowserAcceleratorShortcut(event, { allowDevReload: allowDevReload && !recording })) return;
+
+    event.preventDefault();
+    if (recording) return;
 
     // Find shortcuts: suppress browser UI but allow app listeners (e.g. focus the search box).
     if (isFindShortcut(event)) {
       suppressedFindEvents.add(event);
       options.onFind?.();
-      event.preventDefault();
       return;
     }
 
-    event.preventDefault();
     event.stopPropagation();
   };
 

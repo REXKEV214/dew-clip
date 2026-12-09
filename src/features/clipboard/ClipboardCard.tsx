@@ -101,7 +101,7 @@ const ImagePreview = ({ item, t }: { item: ClipboardEntry; t: Translate }) => {
   const missing = item.is_external && item.file_preview_exists === false;
   // Captured attachments are named by their bytes. In-place edits to external
   // files still need the preview refresh timestamp.
-  const isCapturedAttachment = /\/attachments\/img_[0-9a-f]{1,16}\.(png|jpg|gif|webp|bmp)$/.test(item.content);
+  const isCapturedAttachment = /\/attachments\/img_(?:[0-9a-f]{1,16}\.(?:png|jpg|gif|webp|bmp|heic)|[0-9a-f]{16}\/[^/]+)$/.test(item.content);
   const sizeKey = JSON.stringify([
     item.id, item.created_at, item.content.startsWith("data:") ? null : item.content,
     isCapturedAttachment ? null : item.timestamp,
@@ -316,8 +316,9 @@ const ClipboardCard = ({
     [item.content, item.content_type]
   );
   const file = useMemo(() => paths && findMatchedFilePath(paths, searchTerm), [paths, searchTerm]);
+  const appParts = useMemo(() => searchTerm.trim() ? splitMatches(item.source_app, searchTerm) : null, [item.source_app, searchTerm]);
   // Images found by the text in them get the rim too, without any lit words.
-  const searchHit = Boolean(match || file?.parts) || (searchTerm.trim() !== "" && item.ocr_match === true);
+  const searchHit = Boolean(match || file?.parts || (appParts && hasMatch(appParts))) || (searchTerm.trim() !== "" && item.ocr_match === true);
   const body = file && paths
     ? item.content_type === "video"
       ? <VideoPreview file={file} item={item} />
@@ -343,7 +344,7 @@ const ClipboardCard = ({
         <div className="card-meta">
           <span className="card-app">
             <SourceIcon key={item.source_app_path} path={item.source_app_path} />
-            <span className="card-app-name">{item.source_app}</span>
+            <span className="card-app-name">{appParts ? <HighlightedParts parts={appParts} /> : item.source_app}</span>
           </span>
           {!batchMode && (
             <span className="card-actions">

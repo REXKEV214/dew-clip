@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { convertFileSrc } from "@tauri-apps/api/core";
-import { AnimatePresence, motion } from "framer-motion";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { Check, CodeXml, File, Files, FileText, Film, Image, Link, Sparkles } from "lucide-react";
 import { applyAccent, mirroredAccent } from "../shared/lib/accent";
 import { APPEARANCE_CHANGED_EVENT, applyEffectiveTheme, type AppearanceState } from "../shared/lib/appearance";
@@ -12,8 +11,7 @@ import { capsuleLocale, capsuleShowsCheck, capsuleSubtitle, capsuleTitle, type C
 // grown by Rust. This page only draws what was copied, and fades it in once
 // the pill has mostly grown, then out before it shrinks.
 
-/** Content waits for the pill to grow most of the way. */
-const FRESH_DELAY_S = 0.16;
+declare global { interface Window { __CAPSULE_EPOCH__: number } }
 
 const kindIcon = (kind: string, fileCount: number): ReactNode => {
   const props = { size: 18, strokeWidth: 2 };
@@ -40,6 +38,7 @@ const Capsule = () => {
   const [shown, setShown] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const show = listen<CapsulePayload>("capsule-show", (event) => {
       // The main window mirrors 主题色 here; it may have changed since.
       applyAccent(mirroredAccent());
@@ -51,12 +50,20 @@ const Capsule = () => {
     const appearance = listen<AppearanceState>(APPEARANCE_CHANGED_EVENT, ({ payload }) => {
       applyEffectiveTheme(payload.effective);
     });
+    void Promise.all([show, hide, appearance]).then(() => {
+      if (active) return invoke("capsule_ready", { epoch: window.__CAPSULE_EPOCH__ });
+    }).catch(console.error);
     return () => {
+      active = false;
       void show.then((off) => off());
       void hide.then((off) => off());
       void appearance.then((off) => off());
     };
   }, []);
+
+  useLayoutEffect(() => {
+    if (payload?.fresh) void invoke("capsule_rendered", { seq: payload.seq }).catch(console.error);
+  }, [payload]);
 
   if (!payload) return null;
 
@@ -72,61 +79,34 @@ const Capsule = () => {
       lang={locale === "zh" ? "zh-CN" : "en"}
       style={{ width: payload.width, height: payload.height }}
     >
-      <motion.div
-        className="capsule-body"
+      <div
+        className={`capsule-body ${shown ? "shown" : ""} ${payload.fresh ? "fresh" : ""}`}
         style={{ top: payload.topInset, height: payload.height - payload.topInset }}
-        initial={false}
-        animate={shown ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.97 }}
-        transition={{
-          duration: shown ? 0.24 : 0.12,
-          delay: shown && payload.fresh ? FRESH_DELAY_S : 0,
-          ease: [0.2, 0.8, 0.2, 1],
-        }}
       >
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.div
-            key={payload.seq}
-            className="capsule-row"
-            initial={payload.fresh ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
-          >
-            <div className="capsule-icon">
-              {payload.appIcon ? <img src={convertFileSrc(payload.appIcon)} alt="" draggable={false} /> : kindIcon(payload.kind, payload.fileCount)}
+        <div key={payload.seq} className="capsule-row">
+          <div className="capsule-icon">
+            {payload.appIcon ? <img src={convertFileSrc(payload.appIcon)} alt="" draggable={false} /> : kindIcon(payload.kind, payload.fileCount)}
+          </div>
+          <div className="capsule-text">
+            <div className="capsule-title">
+              <span>{title}</span>
+              {!payload.sequential && payload.count > 1 && (
+                <span key={payload.count} className="capsule-count">
+                  ×{payload.count}
+                </span>
+              )}
             </div>
-            <div className="capsule-text">
-              <div className="capsule-title">
-                <span>{title}</span>
-                {!payload.sequential && payload.count > 1 && (
-                  <motion.span
-                    key={payload.count}
-                    className="capsule-count"
-                    initial={{ scale: 1.2, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
-                  >
-                    ×{payload.count}
-                  </motion.span>
-                )}
-              </div>
-              {subtitle && <div className="capsule-subtitle">{subtitle}</div>}
+            {subtitle && <div className="capsule-subtitle">{subtitle}</div>}
+          </div>
+          {image ? (
+            <img className="capsule-thumb" src={image} alt="" draggable={false} />
+          ) : capsuleShowsCheck(payload) && (
+            <div className="capsule-check">
+              <Check size={13} strokeWidth={3.2} />
             </div>
-            {image ? (
-              <img className="capsule-thumb" src={image} alt="" draggable={false} />
-            ) : capsuleShowsCheck(payload) && (
-              <motion.div
-                className="capsule-check"
-                initial={{ scale: 0.6, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1], delay: payload.fresh ? FRESH_DELAY_S + 0.06 : 0.04 }}
-              >
-                <Check size={13} strokeWidth={3.2} />
-              </motion.div>
-            )}
-          </motion.div>
-        </AnimatePresence>
-      </motion.div>
+          )}
+        </div>
+      </div>
     </div>
   );
 };
