@@ -94,6 +94,26 @@ fn register_macos_pinned_escape_monitor(app_handle: AppHandle) {
 }
 
 pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let mut restored = None;
+    let result = initialize_app(app, &mut restored);
+    if let Some((root, safety)) = restored {
+        if result.is_ok() {
+            super::backup::finish(&root, &safety);
+            super::storage_recovery::restore_finished(app.handle(), &safety);
+        } else {
+            super::backup::request_rollback(&safety)?;
+            // A fresh process performs the exchange after all SQLite handles close.
+            super::commands::relaunch(app.handle().clone())?;
+            return Ok(());
+        }
+    }
+    result
+}
+
+fn initialize_app(
+    app: &mut App,
+    restored: &mut Option<(std::path::PathBuf, std::path::PathBuf)>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
     #[cfg(debug_assertions)]
     let diagnostics = app_handle.try_state::<Diagnostics>();
@@ -112,15 +132,16 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     let (app_dir, update_cache) = initialize_storage(
         app,
+        restored,
         #[cfg(debug_assertions)]
         diagnostics.as_deref(),
-    )?;
+    ).map_err(super::storage_recovery::StorageError::from)?;
     let db_path = app_dir.join("clipboard.db");
     let conn = open_history_database(
         &db_path,
         #[cfg(debug_assertions)]
         diagnostics.as_deref(),
-    )?;
+    ).map_err(super::storage_recovery::StorageError::from)?;
 
     let conn_arc = std::sync::Arc::new(std::sync::Mutex::new(conn));
     let settings_repo = SqliteSettingsRepository::new(conn_arc.clone());
@@ -154,8 +175,6 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(update_state);
 
     app.manage(crate::services::recording_pause::RecordingPause::default());
-    crate::services::clipboard::start_session_file_sweeper(app.handle().clone());
-    spawn_sensitive_alignment(app_handle.clone());
 
     start_window_and_services(
         app, &settings, startup_verification,
@@ -166,6 +185,7 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
 fn initialize_storage(
     app: &App,
+    restored: &mut Option<(std::path::PathBuf, std::path::PathBuf)>,
     #[cfg(debug_assertions)] diagnostics: Option<&Diagnostics>,
 ) -> Result<(std::path::PathBuf, updater::UpdateCache), Box<dyn std::error::Error>> {
     let regular_storage_paths = || -> Result<_, Box<dyn std::error::Error>> {
@@ -184,6 +204,20 @@ fn initialize_storage(
     };
     #[cfg(not(debug_assertions))]
     let (mut app_dir, cache_dir) = regular_storage_paths()?;
+    if super::backup::complete_rollback(&app_dir)? {
+        super::storage_recovery::restore_failed(app.handle());
+    }
+    match super::backup::apply_requested(&app_dir) {
+        Ok(Some(safety)) => *restored = Some((app_dir.clone(), safety)),
+        Ok(None) => {}
+        Err(error) => {
+            super::storage_recovery::restore_failed(app.handle());
+            if let Err(e) = super::backup::dismiss_request(&app_dir) {
+                if e.kind() != std::io::ErrorKind::NotFound { return Err(e.into()); }
+            }
+            crate::error!("Restore failed before exchange: {error}");
+        }
+    }
     let mut update_cache = updater::UpdateCache::new(cache_dir);
     update_cache.exclude_data_dir(&app_dir);
 
@@ -270,13 +304,14 @@ fn start_window_and_services(
     let start_services_normally = diagnostics.is_none();
     #[cfg(not(debug_assertions))]
     let start_services_normally = true;
+    crate::app::tray::setup_tray(app, settings.hide_tray_icon)?;
+    crate::services::clipboard::start_session_file_sweeper(app_handle.clone());
+    spawn_sensitive_alignment(app_handle.clone());
     if start_services_normally {
         crate::app::capsule::create_window(&app_handle);
         start_services(app, settings, app_handle.clone());
     }
 
-    // 9. Tray Setup
-    crate::app::tray::setup_tray(app, settings.hide_tray_icon)?;
     updater::verify_on_startup(app_handle.clone(), startup_verification, start_services_normally);
     if start_services_normally {
         #[cfg(target_os = "macos")]
@@ -313,7 +348,7 @@ fn isolate_debug_directory(dir: std::path::PathBuf, macos_debug: bool) -> std::p
 
 fn resolve_data_dir(app: &App) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     if let Some(portable_data) = portable_data_dir() {
-        return Ok(portable_data);
+        return Ok(super::storage_recovery::portable_location(&default_app_data_dir(app.path())?, &portable_data)?);
     }
     let app_dir = crate::app::data_directory::startup_directory(&default_app_data_dir(app.path())?)
         .map_err(std::io::Error::other)?;

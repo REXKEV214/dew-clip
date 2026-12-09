@@ -1,5 +1,6 @@
 mod cache;
 mod download;
+pub(crate) use download::free_space;
 mod http;
 mod install;
 

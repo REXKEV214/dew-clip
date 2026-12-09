@@ -443,13 +443,22 @@ impl SqliteClipboardRepository {
         is_external: bool,
         attachments_dir: &std::path::Path,
     ) -> Result<Vec<PathBuf>, String> {
+        Self::attachment_paths(content_raw, html_raw, is_external, |path| path.parent() == Some(attachments_dir))
+    }
+
+    pub(crate) fn attachment_paths(
+        content_raw: &str,
+        html_raw: Option<&str>,
+        is_external: bool,
+        owned: impl Fn(&std::path::Path) -> bool,
+    ) -> Result<Vec<PathBuf>, String> {
         let mut paths = HashSet::new();
 
         let content = decode_for_cleanup(content_raw)?;
         if is_external {
             for line in content.lines() {
                 let path = PathBuf::from(line.trim());
-                if path.parent() == Some(attachments_dir) {
+                if owned(&path) {
                     paths.insert(path);
                 }
             }
@@ -459,7 +468,7 @@ impl SqliteClipboardRepository {
             let html = decode_for_cleanup(html_raw_value)?;
             if let Some(payload) = Self::extract_rich_image_fallback_payload(&html) {
                 if let Some(path) = Self::fallback_payload_to_path(&payload) {
-                    if path.parent() == Some(attachments_dir) {
+                    if owned(&path) {
                         paths.insert(path);
                     }
                 }
@@ -479,7 +488,7 @@ impl SqliteClipboardRepository {
                     .build().convert(&html).map_err(|e| e.to_string())?;
                 for source in attributes.lock().unwrap().iter() {
                     if let Some(path) = Self::fallback_payload_to_path(source) {
-                        if path.parent() == Some(attachments_dir) {
+                        if owned(&path) {
                             paths.insert(path);
                         }
                     }

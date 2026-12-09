@@ -663,6 +663,8 @@ pub async fn add_favorite_from_entry(
 
     let data_dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
     let target = data_dir.join(FAVORITES_DIR);
+    let mut pending = crate::database::PendingAttachments::default();
+    pending.protect(&target);
     let copy_target = target.clone();
     let copy_entry = entry.clone();
     let stored = tauri::async_runtime::spawn_blocking(move || {

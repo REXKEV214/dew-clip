@@ -165,6 +165,10 @@ pub(crate) fn is_attachment_pending(path: &std::path::Path) -> bool {
     PENDING_ATTACHMENTS.lock().unwrap().contains_key(path)
 }
 
+pub(crate) fn media_writes_pending(root: &std::path::Path) -> bool {
+    PENDING_ATTACHMENTS.lock().unwrap().keys().any(|path| path.starts_with(root))
+}
+
 fn write_attachment_file(
     dir: &std::path::Path,
     bytes: &[u8],
@@ -357,7 +361,7 @@ pub(crate) const LEGACY_AUTOSTART_PENDING_KEY: &str = "app.autostart_pending";
 pub const AUTOSTART_OFF_PENDING_KEY: &str = "app.autostart_off_pending";
 
 pub const DEFAULT_WAKE_HOTKEY: &str = "Ctrl+Z";
-const WAKE_HOTKEY_MIGRATED: &str = "app.wake_hotkey_migrated";
+pub(crate) const WAKE_HOTKEY_MIGRATED: &str = "app.wake_hotkey_migrated";
 
 pub fn is_managed_setting(key: &str) -> bool {
     matches!(
