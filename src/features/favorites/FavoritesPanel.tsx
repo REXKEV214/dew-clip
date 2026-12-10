@@ -20,7 +20,7 @@ import { HighlightedParts } from "../clipboard/HighlightedParts";
 import type { UnsavedChangesHandle } from "../app/useWindowClose";
 import { fileName, findMatchedFilePath, hasMatch, matchedExcerpt, splitMatches } from "../clipboard/searchHighlight";
 import { FAVORITE_TABS, inTab, matchesVisible, mergeOrder, type FavoriteTab } from "./favoriteList";
-import { collectSortedTags, MAX_CARD_VISIBLE_TAGS, normalizeTag, normalizeTitle } from "./favoriteTags";
+import { collectSortedTags, MAX_CARD_VISIBLE_TAGS, MAX_TAG_LENGTH, normalizeTag, normalizeTitle } from "./favoriteTags";
 import { composing, FavoriteFields, useFavoriteFields } from "./FavoriteFields";
 import { FavoriteEditorPreview, moreFiles } from "./FavoriteEditorPreview";
 
@@ -409,10 +409,12 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
     if (!hidden) panelRef.current?.focus({ preventScroll: true });
   }, [hidden]);
 
-  // A tag with nothing left under it in this tab falls back to 全部.
+  // A tag with nothing left under it in this tab falls back to 全部. Not while
+  // it is being renamed: the list can refresh before the rename resolves, and
+  // dropping the tag would unmount the button the dialog returns focus to.
   useEffect(() => {
-    if (selectedTag !== null && !tabTags.includes(selectedTag)) setSelectedTag(null);
-  }, [selectedTag, tabTags]);
+    if (rename === null && selectedTag !== null && !tabTags.includes(selectedTag)) setSelectedTag(null);
+  }, [rename, selectedTag, tabTags]);
 
   // The row being edited was deleted elsewhere (or its tab was left).
   useEffect(() => {
@@ -702,21 +704,41 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
       <AppModal open={rename !== null} onClose={() => { if (!savingRef.current) setRename(null); }} ariaLabel={t("rename_tag")}>
         {rename && <form onSubmit={event => {
           event.preventDefault();
+          if (savingRef.current) return;
           const name = normalizeTag(rename.draft);
-          if (!name || savingRef.current) return;
+          if (!name) return;
+          // normalizeTag cuts long names; say so instead of saving a shorter one.
+          if (Array.from(rename.draft.trim()).length > MAX_TAG_LENGTH) {
+            pushToast(t("favorite_tag_too_long"), 3000);
+            return;
+          }
+          if (name === rename.old) {
+            setRename(null);
+            return;
+          }
           savingRef.current = true;
           setSaving(true);
-          void invoke("rename_favorite_tag", { old: rename.old, new: name }).then(refresh).then(() => {
-            setSelectedTag(name);
-            setRename(null);
-          }).catch(error => pushToast(t(String(error).includes("favorite_invalid_tag") ? "favorite_invalid_tag" : "favorite_rename_failed"), 3000)).finally(finishSaving);
+          void invoke("rename_favorite_tag", { old: rename.old, new: name })
+            .then(() => refresh().catch(console.error))
+            .then(() => {
+              setSelectedTag(name);
+              setRename(null);
+            }, error => pushToast(t(String(error).includes("favorite_invalid_tag") ? "favorite_invalid_tag" : "favorite_rename_failed"), 3000))
+            .finally(finishSaving);
         }}>
-          <label>{t("tag_name")}<input data-autofocus className="glass-field" value={rename.draft}
-            disabled={saving} onChange={event => setRename({ ...rename, draft: event.target.value })}
-            onKeyDown={event => { if (event.key === "Enter" && composing(event)) event.preventDefault(); }} /></label>
+          <h3 className="modal-title">{t("rename_tag")}</h3>
+          <label className="modal-field">
+            <span className="modal-field-label">{t("tag_name")}</span>
+            <input data-autofocus type="text" className="glass-field" value={rename.draft}
+              autoComplete="off" autoCorrect="off" spellCheck={false} disabled={saving}
+              onFocus={event => event.currentTarget.select()}
+              onChange={event => setRename({ ...rename, draft: event.target.value })}
+              onKeyDown={event => { if (event.key === "Enter" && composing(event)) event.preventDefault(); }} />
+          </label>
           <div className="modal-actions"><button type="button" className="glass-button" disabled={saving}
             onClick={() => setRename(null)}>{t("cancel")}</button>
-          <button className="glass-button is-primary" disabled={saving || !normalizeTag(rename.draft)}>{t("rename_tag")}</button></div>
+          <button type="submit" className="glass-button is-primary"
+            disabled={saving || !normalizeTag(rename.draft) || normalizeTag(rename.draft) === rename.old}>{t("rename_tag")}</button></div>
         </form>}
       </AppModal>
       <div className="panel-scroll">

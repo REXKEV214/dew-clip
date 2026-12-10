@@ -47,6 +47,18 @@ fn renaming_a_tag_updates_every_matching_favorite_and_merges_duplicates() {
 }
 
 #[test]
+fn renaming_a_tag_respells_the_new_name_on_favorites_without_the_old_tag() {
+    let mut conn = db();
+    let a = add_text(&conn, "alpha", "", &tags(&["work"]), 1).unwrap();
+    let b = add_text(&conn, "beta", "", &tags(&["Project", "Other"]), 1).unwrap();
+    let c = add_text(&conn, "gamma", "", &tags(&["Other"]), 1).unwrap();
+    super::rename_tag(&mut conn, "work", "project").unwrap();
+    assert_eq!(repo::get(&conn, a.id).unwrap().unwrap().tags, ["project"]);
+    assert_eq!(repo::get(&conn, b.id).unwrap().unwrap().tags, ["project", "Other"]);
+    assert_eq!(repo::get(&conn, c.id).unwrap().unwrap().tags, ["Other"]);
+}
+
+#[test]
 fn adding_keeps_title_and_tags_and_refuses_the_same_text() {
     let conn = db();
     let saved = add_text(&conn, "hello", " Greeting ", &tags(&["work"]), 1).unwrap();

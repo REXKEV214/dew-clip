@@ -42,7 +42,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Installation
 
-Download `DewClip_1.4.0.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
+Download `DewClip_1.4.1.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
 
 1. Open the `.dmg` and drag `DewClip.app` into **Applications**.
 2. Launch DewClip from **Applications**.
@@ -109,17 +109,17 @@ DewClip has no accounts, no analytics, and no cloud sync. It only connects to th
 <details>
 <summary><strong>How do I update DewClip?</strong></summary>
 
-**Updating to 1.4.0 from 1.2.0 or 1.3.x**
+**Updating to 1.4.1 from 1.2.0, 1.3.x, or 1.4.0**
 
-DewClip 1.2.0 and 1.3.x download 1.4.0 in the background and notify you when it is ready—click **Install and Reopen** to update. Because 1.4.0 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved (the database stays on schema version 21, adding one file/video index and dropping four unused legacy indexes; the full-text search index is built in memory after launch).
+DewClip 1.2.0 and later download 1.4.1 in the background and notify you when it is ready—click **Install and Reopen** to update. Because 1.4.1 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved (the database stays on schema version 21, adding one file/video index and dropping four unused legacy indexes; the full-text search index is built in memory after launch).
 
-- **Wake shortcut update**: If your saved wake shortcut is the previous default <kbd>⌥</kbd> <kbd>Z</kbd>, 1.4.0 updates it once to <kbd>⌃</kbd> <kbd>Z</kbd> (skipped if Sequential Paste already uses <kbd>⌃</kbd> <kbd>Z</kbd>; custom shortcuts stay as they are). Because <kbd>⌃</kbd> <kbd>Z</kbd> is registered globally, it intercepts `Ctrl+Z` in apps such as Terminal (job suspension). If you prefer <kbd>⌥</kbd> <kbd>Z</kbd> or another combination, change it in **Settings → General**—DewClip will not change it again.
+- **Wake shortcut update**: If your saved wake shortcut is the previous default <kbd>⌥</kbd> <kbd>Z</kbd>, updating from 1.2.0 or 1.3.x changes it once to <kbd>⌃</kbd> <kbd>Z</kbd> (skipped if Sequential Paste already uses <kbd>⌃</kbd> <kbd>Z</kbd>; custom shortcuts stay as they are). Because <kbd>⌃</kbd> <kbd>Z</kbd> is registered globally, it intercepts `Ctrl+Z` in apps such as Terminal (job suspension). If you prefer <kbd>⌥</kbd> <kbd>Z</kbd> or another combination, change it in **Settings → General**—DewClip will not change it again.
 - **First-run orphan attachment cleanup**: On its first launch after upgrading (and daily thereafter), DewClip removes files in `attachments/` that are older than 24 hours and no longer referenced by any history entry or favorite.
 - **Coming from 1.2.0**: Reopening also automatically moves an existing **Launch at Login** setting to the user login agent (for apps in `/Applications` or `~/Applications`, including subfolders); macOS may show a "Background Items Added" notification once, and if you had Launch at Login turned off (in DewClip or in **System Settings → General → Login Items & Extensions**), it stays off. If you keep DewClip outside `/Applications` and `~/Applications`, toggle **Launch at Login** off and back on in **Settings → General** after updating from 1.2.0.
 
 **Updating manually (from a DMG, or from 1.0.x / 1.1.x)**
 
-Download `DewClip_1.4.0.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
+Download `DewClip_1.4.1.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
 
 **How in-app updates work**
 

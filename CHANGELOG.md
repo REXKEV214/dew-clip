@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.1 — 2026-12-11
+
+### Fixed
+- **Rename Tag dialog**: The Favorites **Rename Tag** dialog now has its panel background, shadow, and title instead of showing its field and buttons directly over the cards behind it. The tag name is selected when the dialog opens.
+- **Renaming a tag**:
+  - **Rename Tag** stays disabled until the name changes (changing only its case counts).
+  - A name longer than 24 characters is refused with a message instead of being shortened silently.
+  - After a rename, the renamed tag stays selected and keyboard focus returns to where it was.
+  - If the rename fails, the dialog stays open with what you typed.
+  - Renaming a tag to a name another favorite already uses with different capitalization now applies one spelling to all favorites.
+
+### Upgrading
+- **In-app update from 1.2.0 or later**: DewClip downloads 1.4.1 in the background and prompts you to **Install and Reopen**. Because 1.4.1 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved. The database schema is unchanged.
+
 ## 1.4.0 — 2026-12-10
 
 ### New
