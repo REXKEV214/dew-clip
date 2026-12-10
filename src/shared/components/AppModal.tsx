@@ -37,7 +37,7 @@ const AppModal = ({
   onClose,
   children,
   theme,
-  panelClassName = "modal-panel",
+  panelClassName = "",
   overlayClassName = "",
   closeOnOverlayClick = true,
   closeOnEscape = closeOnOverlayClick,
@@ -141,7 +141,9 @@ const AppModal = ({
   if (!open || typeof document === "undefined") return null;
 
   const themeClass = theme ? `theme-${theme}` : "";
-  const panelClasses = [panelClassName, themeClass].filter(Boolean).join(" ");
+  // Every dialog needs the panel surface; callers only add to it.
+  const panelClasses = [...new Set(["modal-panel", "glass-popover", ...panelClassName.split(/\s+/), themeClass])]
+    .filter(Boolean).join(" ");
   const overlayClasses = ["modal-overlay", overlayClassName].filter(Boolean).join(" ");
 
   return createPortal(

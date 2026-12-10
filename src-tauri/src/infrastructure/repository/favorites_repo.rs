@@ -188,6 +188,7 @@ pub(crate) fn rename_tag(tx: &rusqlite::Transaction<'_>, old: &str, new: &str, n
     ))?;
     let mut rows = select.query([])?;
     let mut changes = Vec::new();
+    let new_lower = new.to_lowercase();
     while let Some(row) = rows.next()? {
         let protected: bool = row.get(2)?;
         let mut json: String = row.get(1)?;
@@ -195,9 +196,12 @@ pub(crate) fn rename_tag(tx: &rusqlite::Transaction<'_>, old: &str, new: &str, n
             json = encryption::decrypt_stored_value(&json).map_err(crypto_error)?;
         }
         let mut tags: Vec<String> = serde_json::from_str(&json).map_err(|e| crypto_error(e.to_string()))?;
-        if !tags.iter().any(|tag| tag == old) { continue; }
+        // Rows that only spell the new name differently change too, so one
+        // spelling of it remains across all favorites.
+        let matches = |tag: &String| tag == old || (tag != new && tag.to_lowercase() == new_lower);
+        if !tags.iter().any(matches) { continue; }
         for tag in &mut tags {
-            if tag == old || tag.to_lowercase() == new.to_lowercase() { *tag = new.to_owned(); }
+            if matches(tag) { *tag = new.to_owned(); }
         }
         let json = serde_json::to_string(&normalize_tags(&tags)).map_err(|e| crypto_error(e.to_string()))?;
         changes.push((row.get::<_, i64>(0)?, storage_value(&json, protected)?));
