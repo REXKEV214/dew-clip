@@ -10,6 +10,7 @@ pub(super) const RELEASES: &str = "https://github.com/REXKEV214/dew-clip/release
 pub(super) const DOWNLOADS: &str = "https://github.com/REXKEV214/dew-clip/releases/download/";
 pub(super) const MAX_ASSET_SIZE: u64 = 64 * 1024 * 1024;
 const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+const NOTES_PREVIEW_LIMIT: usize = 1200;
 
 #[derive(Default)]
 pub(super) struct Response {
@@ -135,6 +136,50 @@ pub(super) fn release_url(raw: &str, base: &str) -> String {
     format!("{base}latest")
 }
 
+fn preview_notes(notes: &str) -> String {
+    let mut preview = String::new();
+    let mut blank_line = false;
+    for line in notes.lines() {
+        let mut clean_line = line.replace('\t', "    ");
+        clean_line.retain(|ch| !ch.is_control());
+        let line = clean_line.trim_end();
+        if line.is_empty() {
+            blank_line = true;
+            continue;
+        }
+
+        let separator = if preview.is_empty() {
+            ""
+        } else if blank_line {
+            "\n\n"
+        } else {
+            "\n"
+        };
+        if preview.len() + separator.len() + line.len() > NOTES_PREVIEW_LIMIT {
+            if preview.is_empty() {
+                let mut end = NOTES_PREVIEW_LIMIT;
+                while !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                preview.push_str(line[..end].trim_end());
+            }
+            if preview
+                .lines()
+                .next_back()
+                .is_some_and(|last| last.trim_start().starts_with('#'))
+            {
+                let heading_start = preview.rfind('\n').map_or(0, |newline| newline + 1);
+                preview.truncate(preview[..heading_start].trim_end().len());
+            }
+            break;
+        }
+        preview.push_str(separator);
+        preview.push_str(line);
+        blank_line = false;
+    }
+    preview
+}
+
 fn release_from_body(body: &[u8], base: &str) -> Result<Option<Release>, Failure> {
     let remote: GithubRelease = serde_json::from_slice(body)
         .map_err(|_| Failure::new(CheckError::Failed, "invalid release JSON"))?;
@@ -144,33 +189,11 @@ fn release_from_body(body: &[u8], base: &str) -> Result<Option<Release>, Failure
     if remote.draft || remote.prerelease || !version.pre.is_empty() {
         return Ok(None);
     }
-    let notes = remote.body.unwrap_or_default();
-    let mut notes_preview = String::new();
-    // 限制弹窗中的更新日志长度。
-    for line in notes
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .take(5)
-    {
-        if !notes_preview.is_empty() {
-            notes_preview.push('\n');
-        }
-        for ch in line.chars().filter(|ch| !ch.is_control()) {
-            if notes_preview.len() + ch.len_utf8() > 600 {
-                break;
-            }
-            notes_preview.push(ch);
-        }
-        if notes_preview.len() >= 597 {
-            break;
-        }
-    }
     Ok(Some(Release {
         asset: release_asset(&remote.assets, &version, &format!("{base}download/")),
         version,
         release_url: release_url(&remote.html_url, base),
-        notes_preview,
+        notes_preview: preview_notes(remote.body.as_deref().unwrap_or_default()),
     }))
 }
 

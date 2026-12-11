@@ -34,7 +34,7 @@ const INSTALL_ATTEMPT_KEY: &str = "app.update_install_attempt";
 const INSTALL_REMINDED_KEY: &str = "app.update_install_reminded";
 const DOWNLOAD_RETRY_KEY: &str = "app.update_download_retry";
 const STATUS_EVENT: &str = "update-status-changed";
-const CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+const CHECK_INTERVAL_MS: i64 = 6 * 60 * 60 * 1000;
 const FAILURE_BACKOFF: Duration = Duration::from_secs(3600);
 const WAKE_DELAY: Duration = Duration::from_secs(10);
 

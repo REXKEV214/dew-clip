@@ -3,6 +3,7 @@ import { useState } from "react";
 import AppModal from "../../shared/components/AppModal";
 import { GITHUB_URL } from "../../shared/config";
 import type { Translate } from "../../shared/types";
+import { ReleaseNotes } from "./ReleaseNotes";
 import { installError, noticedRelease, type DownloadStatus, type InstallError, type InstallPreview, type Release, type UpdateSnapshot } from "./useUpdateStatus";
 
 const releaseTitle = (t: Translate, version: string, ready: boolean) =>
@@ -76,7 +77,7 @@ export const UpdateDialog = ({
       <p className="modal-message">
         {t("update_versions").replace("{current}", currentVersion).replace("{latest}", release.version)}
       </p>
-      {release.notesPreview && <p className="update-notes">{release.notesPreview}</p>}
+      {release.notesPreview && <div className="update-notes"><ReleaseNotes markdown={release.notesPreview} /></div>}
       <button type="button" className="link-button" onClick={openRelease}>{t("update_release_notes")}</button>
       {incomplete && <p className="update-install-reminder">{t("update_install_incomplete")}</p>}
       {ready && !preview && <p role="status">{t("update_install_checking")}</p>}

@@ -42,7 +42,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Installation
 
-Download `DewClip_1.4.1.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
+Download `DewClip_1.4.2.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
 
 1. Open the `.dmg` and drag `DewClip.app` into **Applications**.
 2. Launch DewClip from **Applications**.
@@ -102,16 +102,16 @@ DewClip has no accounts, no analytics, and no cloud sync. It only connects to th
 | --- | --- | --- |
 | **Third-party translation** (DeepL / OpenAI-compatible) | The item's text as soon as the Translate panel opens (and when re-translating), plus a fixed English test sentence when clicking **Test Connection** | Only when you configure and use a third-party provider. Apple Translation runs on-device (macOS manages language packs), and loopback servers (such as Ollama) stay local. |
 | **Remote images in copied rich text** | Requests to `https://` image URLs referenced in copied web content | Automatic while enabled in **Settings → Privacy** (on by default) so copied web content keeps its images. Non-HTTPS links and local/private network addresses are blocked; per-image size limit is configurable (2–16 MB) and downloading can be turned off. |
-| **Updates** | At most one daily request to the GitHub Releases API (`api.github.com/repos/REXKEV214/dew-clip/releases/latest`), plus downloading the release `.dmg` from `github.com` release download URLs (redirected to `release-assets.githubusercontent.com`). All requests send only `User-Agent: DewClip`, with no device information or cookies | On by default; can be disabled in **Settings → General** (which also clears any cached installer) or triggered manually via **Check for Updates**. Automatic downloads are skipped on metered connections and in Low Data Mode, stop if stalled for 15 seconds or below about 100 KB/s (retrying an hour later), and verify size and SHA-256 against GitHub's published checksum. Nothing is ever installed without asking. |
+| **Updates** | At most one request every 6 hours to the GitHub Releases API (`api.github.com/repos/REXKEV214/dew-clip/releases/latest`), plus downloading the release `.dmg` from `github.com` release download URLs (redirected to `release-assets.githubusercontent.com`). All requests send only `User-Agent: DewClip`, with no device information or cookies | On by default; can be disabled in **Settings → General** (which also clears any cached installer) or triggered manually via **Check for Updates**. Automatic downloads are skipped on metered connections and in Low Data Mode, stop if stalled for 15 seconds or below about 100 KB/s (retrying an hour later), and verify size and SHA-256 against GitHub's published checksum. Nothing is ever installed without asking. |
 
 ## Updating, Uninstalling & FAQ
 
 <details>
 <summary><strong>How do I update DewClip?</strong></summary>
 
-**Updating to 1.4.1 from 1.2.0, 1.3.x, or 1.4.0**
+**Updating to 1.4.2 from 1.2.0, 1.3.x, or 1.4.x**
 
-DewClip 1.2.0 and later download 1.4.1 in the background and notify you when it is ready—click **Install and Reopen** to update. Because 1.4.1 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved (the database stays on schema version 21, adding one file/video index and dropping four unused legacy indexes; the full-text search index is built in memory after launch).
+DewClip 1.2.0 and later download 1.4.2 in the background and notify you when it is ready—click **Install and Reopen** to update. Because 1.4.2 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved (the database stays on schema version 21, adding one file/video index and dropping four unused legacy indexes; the full-text search index is built in memory after launch).
 
 - **Wake shortcut update**: If your saved wake shortcut is the previous default <kbd>⌥</kbd> <kbd>Z</kbd>, updating from 1.2.0 or 1.3.x changes it once to <kbd>⌃</kbd> <kbd>Z</kbd> (skipped if Sequential Paste already uses <kbd>⌃</kbd> <kbd>Z</kbd>; custom shortcuts stay as they are). Because <kbd>⌃</kbd> <kbd>Z</kbd> is registered globally, it intercepts `Ctrl+Z` in apps such as Terminal (job suspension). If you prefer <kbd>⌥</kbd> <kbd>Z</kbd> or another combination, change it in **Settings → General**—DewClip will not change it again.
 - **First-run orphan attachment cleanup**: On its first launch after upgrading (and daily thereafter), DewClip removes files in `attachments/` that are older than 24 hours and no longer referenced by any history entry or favorite.
@@ -119,11 +119,11 @@ DewClip 1.2.0 and later download 1.4.1 in the background and notify you when it 
 
 **Updating manually (from a DMG, or from 1.0.x / 1.1.x)**
 
-Download `DewClip_1.4.1.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
+Download `DewClip_1.4.2.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
 
 **How in-app updates work**
 
-- By default, DewClip checks GitHub Releases once a day and downloads the release `.dmg` in the background to `~/Library/Caches/io.github.rexkev214.dewclip/updates/`. Only GitHub release download hosts are accepted, and both file size and SHA-256 are verified against GitHub's published checksum.
+- By default, DewClip checks GitHub Releases every 6 hours and downloads the release `.dmg` in the background to `~/Library/Caches/io.github.rexkev214.dewclip/updates/`. Only GitHub release download hosts are accepted, and both file size and SHA-256 are verified against GitHub's published checksum.
 - Automatic background downloads are skipped on metered connections (such as a Personal Hotspot) and in Low Data Mode, give up if stalled for 15 seconds or slower than about 100 KB/s, and retry an hour later. Clicking **Check for Updates** at the bottom of Settings starts the download right away, including on metered connections or in Low Data Mode.
 - When a verified installer is ready, DewClip notifies you with a banner, a dot on the Settings button, and a menu bar item. Nothing is ever installed without asking, and your clipboard history, favorites, and settings are never touched.
 - Click **Install and Reopen** to quit DewClip, replace the app, and reopen the new version. The old app is kept as a backup until the new one opens and is restored if anything fails.

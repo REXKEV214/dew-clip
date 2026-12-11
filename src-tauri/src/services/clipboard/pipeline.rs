@@ -7,6 +7,7 @@ use crate::domain::models::{ClipboardEntry, EntryIdentity, EntryVersion};
 use crate::services::clipboard::utils::*;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, Clone)]
@@ -23,7 +24,7 @@ pub struct PipelineContext {
     pub source_app: String,
     pub source_app_path: Option<String>,
     pub timestamp: i64,
-    captured_at: std::time::Instant,
+    observation: CaptureObservation,
     pub entry: Option<ClipboardEntry>,
     pub should_stop: bool,
     pub pending_removals: Vec<EntryIdentity>,
@@ -36,13 +37,13 @@ pub struct PipelineContext {
 }
 
 impl PipelineContext {
-    pub fn new(
+    pub(super) fn new(
         app_handle: AppHandle,
         data: ClipboardData,
         source_app: String,
         source_app_path: Option<String>,
         timestamp: i64,
-        captured_at: std::time::Instant,
+        observation: CaptureObservation,
         persistent: bool,
     ) -> Self {
         let data_dir = app_handle.state::<AppDataDir>().0.lock().unwrap().clone();
@@ -52,7 +53,7 @@ impl PipelineContext {
             source_app,
             source_app_path,
             timestamp,
-            captured_at,
+            observation,
             entry: None,
             should_stop: false,
             pending_removals: Vec::new(),
@@ -66,12 +67,97 @@ impl PipelineContext {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CaptureObservation {
+    pub captured_at: Instant,
+    // The history timestamp is clamped to keep it increasing across clock changes.
+    pub wall_timestamp: i64,
+    pub change_count_delta: isize,
+    pub generation: u64,
+    pub capsule_enabled: bool,
+}
+
+#[derive(Clone, Copy)]
+struct NoticeCapture {
+    identity: EntryIdentity,
+    content_hash: Option<i64>,
+    observation: CaptureObservation,
+}
+
+impl NoticeCapture {
+    fn matches(self, earlier: Self) -> bool {
+        self.observation.generation == earlier.observation.generation
+            && self.identity == earlier.identity
+            && self.content_hash == earlier.content_hash
+    }
+
+    fn within(self, earlier: Self, window_ms: u64) -> bool {
+        let now = self.observation;
+        let then = earlier.observation;
+        now.generation == then.generation
+            && now
+                .captured_at
+                .checked_duration_since(then.captured_at)
+                .is_some_and(|elapsed| elapsed <= Duration::from_millis(window_ms))
+            && now
+                .wall_timestamp
+                .checked_sub(then.wall_timestamp)
+                .and_then(|elapsed| u64::try_from(elapsed).ok())
+                .is_some_and(|elapsed| elapsed <= window_ms)
+    }
+}
+
+#[derive(Default)]
+struct CopyNoticeHistory {
+    previous: Option<NoticeCapture>,
+    before_previous: Option<NoticeCapture>,
+    last_notified: Option<NoticeCapture>,
+}
+
+impl CopyNoticeHistory {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn should_notify(&mut self, capture: NoticeCapture, enabled: bool) -> bool {
+        if !enabled || !capture.observation.capsule_enabled {
+            self.clear();
+            return false;
+        }
+        if self.previous.is_some_and(|previous| {
+            previous.observation.generation != capture.observation.generation
+        }) {
+            self.clear();
+        }
+
+        let suppress = self.previous.is_some_and(|previous| {
+            if capture.matches(previous) {
+                capture.observation.change_count_delta >= 2
+                    || self.last_notified.is_some_and(|notified| {
+                        capture.matches(notified) && capture.within(notified, 5000)
+                    })
+            } else {
+                self.before_previous.is_some_and(|before_previous| {
+                    capture.matches(before_previous) && capture.within(previous, 1000)
+                })
+            }
+        });
+
+        self.before_previous = self.previous.replace(capture);
+        if !suppress {
+            self.last_notified = Some(capture);
+        }
+        !suppress
+    }
+}
+
 pub trait PipelineStage {
     fn process(&self, context: &mut PipelineContext);
 }
 
 pub struct ClipboardPipeline {
     stages: Vec<Box<dyn PipelineStage + Send + Sync>>,
+    copy_notices: CopyNoticeHistory,
 }
 
 impl ClipboardPipeline {
@@ -82,20 +168,26 @@ impl ClipboardPipeline {
                 Box::new(TransformationStage),
                 Box::new(PersistenceStage),
             ],
+            copy_notices: CopyNoticeHistory::default(),
         }
     }
 
-    pub fn execute(&self, context: &mut PipelineContext) {
+    pub(super) fn reset_copy_notice_history(&mut self) {
+        self.copy_notices.clear();
+    }
+
+    pub fn execute(&mut self, context: &mut PipelineContext) {
         let attachments = crate::database::ATTACHMENT_WRITERS.read().unwrap();
         for stage in &self.stages {
             stage.process(context);
             if context.should_stop {
+                self.reset_copy_notice_history();
                 return;
             }
         }
         // Distribution can wait for a paste that is cleaning up attachments.
         drop(attachments);
-        DistributionStage.process(context);
+        DistributionStage.process(context, &mut self.copy_notices);
     }
 }
 
@@ -511,15 +603,34 @@ impl PipelineStage for PersistenceStage {
 }
 
 // Stage 7: Distribution
-pub struct DistributionStage;
-impl PipelineStage for DistributionStage {
-    fn process(&self, ctx: &mut PipelineContext) {
+struct DistributionStage;
+impl DistributionStage {
+    fn process(&self, ctx: &mut PipelineContext, copy_notices: &mut CopyNoticeHistory) {
         let entry = ctx.entry.as_ref().unwrap();
         crate::app::commands::history_cmd::publish_capture(entry, &ctx.data_dir, &ctx.pending_removals,
             |identity| { let _ = ctx.app_handle.emit("clipboard-removed", identity); },
             |listed| { let _ = ctx.app_handle.emit("clipboard-updated", listed); });
-        if !crate::services::paste_queue::on_captured(&ctx.app_handle, entry, ctx.captured_at, &ctx.pending_removals) {
-            crate::app::capsule::notify_copied(&ctx.app_handle, entry);
+        if crate::services::paste_queue::on_captured(
+            &ctx.app_handle,
+            entry,
+            ctx.observation.captured_at,
+            &ctx.pending_removals,
+        ) {
+            copy_notices.clear();
+        } else {
+            let enabled = ctx
+                .app_handle
+                .state::<SettingsState>()
+                .capsule_enabled
+                .load(Ordering::Relaxed);
+            let capture = NoticeCapture {
+                identity: EntryIdentity::from_entry(entry),
+                content_hash: ctx.content_hash,
+                observation: ctx.observation,
+            };
+            if copy_notices.should_notify(capture, enabled) {
+                crate::app::capsule::notify_copied(&ctx.app_handle, entry);
+            }
         }
 
         if entry.content_type == "image" {
@@ -711,6 +822,182 @@ pub(crate) fn sweep_files(app: &tauri::AppHandle, reconcile: bool) -> bool {
 /// them, then keep sweeping while the app runs.
 pub fn start_session_file_sweeper(app: tauri::AppHandle) {
     crate::services::storage_manager::start_sweeper(app);
+}
+
+#[cfg(test)]
+mod copy_notice_tests {
+    use super::*;
+
+    fn capture_at(start: Instant, elapsed_ms: u64) -> NoticeCapture {
+        NoticeCapture {
+            identity: EntryIdentity {
+                id: 7,
+                created_at: 42,
+            },
+            content_hash: Some(88),
+            observation: CaptureObservation {
+                captured_at: start + Duration::from_millis(elapsed_ms),
+                wall_timestamp: elapsed_ms as i64,
+                change_count_delta: 1,
+                generation: 0,
+                capsule_enabled: true,
+            },
+        }
+    }
+
+    #[test]
+    fn identical_content_after_unseen_writes_has_no_time_limit() {
+        let start = Instant::now();
+        for (delta, should_notify) in [(1, true), (2, false), (3, false)] {
+            let mut history = CopyNoticeHistory::default();
+            let first = capture_at(start, 0);
+            let mut repeated = capture_at(start, 300_000);
+            repeated.observation.change_count_delta = delta;
+            assert!(history.should_notify(first, true));
+            assert_eq!(history.should_notify(repeated, true), should_notify);
+        }
+    }
+
+    #[test]
+    fn repeat_window_starts_from_the_last_notice_for_either_kind_of_entry_id() {
+        let start = Instant::now();
+        for id in [7, -7] {
+            let mut history = CopyNoticeHistory::default();
+            let capture = |elapsed_ms| {
+                let mut capture = capture_at(start, elapsed_ms);
+                capture.identity.id = id;
+                capture
+            };
+            assert!(history.should_notify(capture(0), true));
+            assert!(!history.should_notify(capture(4000), true));
+            assert!(!history.should_notify(capture(5000), true));
+            assert!(history.should_notify(capture(5001), true));
+            assert!(!history.should_notify(capture(5002), true));
+        }
+    }
+
+    #[test]
+    fn restore_window_starts_from_the_intervening_capture() {
+        let start = Instant::now();
+        for (gap, should_notify) in [(1000, false), (1001, true)] {
+            let mut history = CopyNoticeHistory::default();
+            let first = capture_at(start, 0);
+            let mut intervening = capture_at(start, 60_000);
+            intervening.identity.id += 1;
+            let restored = capture_at(start, 60_000 + gap);
+            assert!(history.should_notify(first, true));
+            assert!(history.should_notify(intervening, true));
+            assert_eq!(history.should_notify(restored, true), should_notify);
+            if !should_notify {
+                assert_eq!(history.last_notified.unwrap().identity, intervening.identity);
+            }
+        }
+    }
+
+    #[test]
+    fn repeat_notifies_if_either_clock_is_outside_the_window() {
+        let start = Instant::now();
+        let first = capture_at(start, 100);
+        for (monotonic_ms, wall_ms) in [(5101, 5100), (5100, 5101), (101, 99)] {
+            let mut history = CopyNoticeHistory::default();
+            let mut repeated = capture_at(start, monotonic_ms);
+            repeated.observation.wall_timestamp = wall_ms;
+            assert!(history.should_notify(first, true));
+            assert!(history.should_notify(repeated, true));
+        }
+    }
+
+    #[test]
+    fn restore_notifies_if_either_clock_is_outside_the_window() {
+        let start = Instant::now();
+        let first = capture_at(start, 0);
+        let mut intervening = capture_at(start, 200);
+        intervening.identity.id += 1;
+        for (monotonic_ms, wall_ms) in [(1201, 1200), (1200, 1201), (201, 199)] {
+            let mut history = CopyNoticeHistory::default();
+            let mut restored = capture_at(start, monotonic_ms);
+            restored.observation.wall_timestamp = wall_ms;
+            assert!(history.should_notify(first, true));
+            assert!(history.should_notify(intervening, true));
+            assert!(history.should_notify(restored, true));
+        }
+    }
+
+    #[test]
+    fn another_entry_reused_id_and_edited_body_each_get_a_notice() {
+        let start = Instant::now();
+        let first = capture_at(start, 0);
+        let mut next = capture_at(start, 100);
+        next.observation.change_count_delta = 2;
+        let mut different_id = next;
+        different_id.identity.id += 1;
+        let mut reused_id = next;
+        reused_id.identity.created_at += 1;
+        let mut edited_body = next;
+        edited_body.content_hash = Some(89);
+        for changed in [different_id, reused_id, edited_body] {
+            let mut history = CopyNoticeHistory::default();
+            assert!(history.should_notify(first, true));
+            assert!(history.should_notify(changed, true));
+        }
+    }
+
+    #[test]
+    fn interruption_breaks_repeat_even_when_change_count_jumps() {
+        let start = Instant::now();
+        let mut history = CopyNoticeHistory::default();
+        let mut repeated = capture_at(start, 100);
+        repeated.observation.generation += 1;
+        repeated.observation.change_count_delta = 2;
+        assert!(history.should_notify(capture_at(start, 0), true));
+        assert!(history.should_notify(repeated, true));
+    }
+
+    #[test]
+    fn interruption_breaks_restore_on_either_side_of_the_intervening_capture() {
+        let start = Instant::now();
+        for intervening_generation in [0, 1] {
+            let mut history = CopyNoticeHistory::default();
+            let mut intervening = capture_at(start, 50);
+            intervening.identity.id += 1;
+            intervening.observation.generation = intervening_generation;
+            let mut restored = capture_at(start, 100);
+            restored.observation.generation = 1;
+            assert!(history.should_notify(capture_at(start, 0), true));
+            assert!(history.should_notify(intervening, true));
+            assert!(history.should_notify(restored, true));
+        }
+    }
+
+    #[test]
+    fn clearing_history_discards_both_captures_and_the_notice() {
+        let start = Instant::now();
+        let mut history = CopyNoticeHistory::default();
+        let mut intervening = capture_at(start, 50);
+        intervening.identity.id += 1;
+        assert!(history.should_notify(capture_at(start, 0), true));
+        assert!(history.should_notify(intervening, true));
+        history.clear();
+        assert!(history.previous.is_none());
+        assert!(history.before_previous.is_none());
+        assert!(history.last_notified.is_none());
+        assert!(history.should_notify(capture_at(start, 100), true));
+        history.clear();
+        assert!(history.should_notify(capture_at(start, 200), true));
+    }
+
+    #[test]
+    fn captures_with_notices_disabled_do_not_affect_notices_after_enabling() {
+        let start = Instant::now();
+        for (enabled_when_captured, enabled_when_distributed) in [(true, false), (false, true)] {
+            let mut history = CopyNoticeHistory::default();
+            let mut disabled_capture = capture_at(start, 50);
+            disabled_capture.observation.capsule_enabled = enabled_when_captured;
+            assert!(history.should_notify(capture_at(start, 0), true));
+            assert!(!history.should_notify(disabled_capture, enabled_when_distributed));
+            assert!(history.should_notify(capture_at(start, 100), true));
+        }
+    }
 }
 
 #[cfg(test)]

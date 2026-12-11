@@ -11,6 +11,16 @@ pub static IS_RECORDING: AtomicBool = AtomicBool::new(false);
 pub static IGNORE_BLUR: AtomicBool = AtomicBool::new(false);
 pub static WINDOW_PINNED: AtomicBool = AtomicBool::new(false);
 
+static COPY_NOTICE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn copy_notice_generation() -> u64 {
+    COPY_NOTICE_GENERATION.load(Ordering::SeqCst)
+}
+
+pub(crate) fn interrupt_copy_notices() {
+    COPY_NOTICE_GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Who has the clipboard monitor paused (hotkey recording, a batch paste).
 /// It stays paused until every owner has let go: one finishing first used to
 /// resume it under the other.
@@ -42,6 +52,7 @@ impl MonitorPause {
 
     pub(crate) fn finish_user_pause(&mut self, change_count: isize) {
         self.discard_through = Some(change_count);
+        interrupt_copy_notices();
         self.resume(PAUSE_USER);
     }
 
