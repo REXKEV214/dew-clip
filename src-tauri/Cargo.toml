@@ -1,6 +1,6 @@
 [package]
 name = "dewclip"
-version = "1.4.1"
+version = "1.4.2"
 description = "DewClip - a liquid glass clipboard manager for macOS"
 authors = ["REXKEV214"]
 edition = "2021"

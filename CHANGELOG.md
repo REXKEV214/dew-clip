@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.2 — 2026-12-11
+
+### Fixed
+- **Copy notice after a selection tool restores the clipboard**: Tools such as Doubao's selection toolbar read selected text by copying it and then putting your previous clipboard back. DewClip showed a copy notice for that earlier content, often copied minutes before. The notice is now skipped when the clipboard only returns to the content it already had: when a write DewClip did not see is followed by the same content, when the same content is captured again within 5 seconds of its last notice, or when the content from before returns within 1 second. History recording is unchanged.
+- **Release notes in the update dialog**: The update dialog now shows formatted release notes (headings, nested lists, bold and inline code) instead of raw Markdown. The preview keeps whole lines and list indentation, up to about 1,200 bytes; **Read the full release notes on GitHub** still opens the full text.
+
+### Changed
+- **Update checks every 6 hours**: Automatic update checks now run every 6 hours instead of once a day, so new versions show up sooner. Each check is still a single request to the GitHub Releases API with only `User-Agent: DewClip`.
+
+### Upgrading
+- **In-app update from 1.2.0 or later**: DewClip downloads 1.4.2 in the background and prompts you to **Install and Reopen**. Because 1.4.2 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved. The database schema is unchanged.
+- Versions before 1.4.2 still show the first lines of these notes as plain text in the update dialog.
+
 ## 1.4.1 — 2026-12-11
 
 ### Fixed
