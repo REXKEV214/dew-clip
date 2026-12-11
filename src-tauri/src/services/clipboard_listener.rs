@@ -14,8 +14,19 @@ fn has_pending_change(
 }
 
 #[cfg(target_os = "macos")]
+fn snapshot_change<T>(
+    last: &mut isize,
+    current: isize,
+    snapshot: &mut impl FnMut(isize, isize) -> Result<Option<T>, ()>,
+) -> Result<Option<T>, ()> {
+    let payload = snapshot(current, *last)?;
+    *last = current;
+    Ok(payload)
+}
+
+#[cfg(target_os = "macos")]
 pub fn listen_clipboard<T: Send + 'static>(
-    mut snapshot: impl FnMut(isize) -> Result<Option<T>, ()> + Send + 'static,
+    mut snapshot: impl FnMut(isize, isize) -> Result<Option<T>, ()> + Send + 'static,
     mut capture: impl FnMut(T) + Send + 'static,
 ) {
     use crate::global_state::MONITOR_PAUSE;
@@ -56,9 +67,8 @@ pub fn listen_clipboard<T: Send + 'static>(
             if current != observed {
                 continue;
             }
-            match snapshot(current) {
+            match snapshot_change(&mut last, current, &mut snapshot) {
                 Ok(payload) => {
-                    last = current;
                     if let Some(payload) = payload {
                         if sender.send(payload).is_err() {
                             return;
@@ -75,7 +85,7 @@ pub fn listen_clipboard<T: Send + 'static>(
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::has_pending_change;
+    use super::{has_pending_change, snapshot_change};
     use crate::global_state::{MonitorPause, PAUSE_BATCH_PASTE, PAUSE_HOTKEY_RECORDING, PAUSE_USER};
 
     #[test]
@@ -99,6 +109,41 @@ mod tests {
         monitor.finish_user_pause(12);
         assert!(!has_pending_change(&mut last, 12, &mut monitor));
         assert!(has_pending_change(&mut last, 13, &mut monitor));
+        let delta = snapshot_change(&mut last, 13, &mut |current, previous| {
+            Ok(Some(current - previous))
+        })
+        .unwrap();
+        assert_eq!(delta, Some(1));
+    }
+
+    #[test]
+    fn skipped_snapshot_becomes_the_baseline_for_the_next_callback() {
+        let mut last = 10;
+        let skipped = snapshot_change(&mut last, 12, &mut |current, previous| {
+            assert_eq!(current - previous, 2);
+            Ok(None::<isize>)
+        })
+        .unwrap();
+        assert_eq!(skipped, None);
+
+        let delta = snapshot_change(&mut last, 13, &mut |current, previous| {
+            Ok(Some(current - previous))
+        })
+        .unwrap();
+        assert_eq!(delta, Some(1));
+    }
+
+    #[test]
+    fn replaced_snapshot_keeps_the_previous_baseline_for_the_retry() {
+        let mut last = 10;
+        let replaced = snapshot_change::<isize>(&mut last, 11, &mut |_, _| Err(()));
+        assert!(replaced.is_err());
+
+        let delta = snapshot_change(&mut last, 12, &mut |current, previous| {
+            Ok(Some(current - previous))
+        })
+        .unwrap();
+        assert_eq!(delta, Some(2));
     }
 
     #[test]

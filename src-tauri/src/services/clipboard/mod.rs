@@ -6,6 +6,8 @@ mod utils;
 use crate::app_state::SettingsState;
 pub use crate::database::DbState;
 #[cfg(target_os = "macos")]
+use crate::global_state::{copy_notice_generation, interrupt_copy_notices};
+#[cfg(target_os = "macos")]
 use crate::infrastructure::macos_api::{clipboard as native, window::get_active_app_snapshot};
 
 use std::sync::atomic::Ordering;
@@ -33,7 +35,7 @@ fn single_image_file(paths: &[String]) -> Option<()> {
 
 #[cfg(target_os = "macos")]
 struct CaptureSnapshot {
-    captured_at: std::time::Instant,
+    observation: pipeline::CaptureObservation,
     files: Option<Vec<String>>,
     text: Option<String>,
     html: Option<String>,
@@ -49,27 +51,40 @@ struct CaptureSnapshot {
 
 #[cfg(target_os = "macos")]
 impl CaptureSnapshot {
-    fn read(app: &AppHandle, count: isize) -> Result<Option<Self>, ()> {
+    fn read(app: &AppHandle, count: isize, previous_count: isize) -> Result<Option<Self>, ()> {
         let captured_at = std::time::Instant::now();
         if native::change_count() != count {
             return Err(());
         }
         if native::is_own_change(count) || native::is_clipboard_marked_private() {
             return if native::change_count() == count {
+                interrupt_copy_notices();
                 Ok(None)
             } else {
                 Err(())
             };
         }
 
+        let generation = copy_notice_generation();
         let settings = app.state::<SettingsState>();
         let active_app = get_active_app_snapshot();
         let capture_files = settings.capture_files.load(Ordering::Relaxed);
         let capture_rich_text = settings.capture_rich_text.load(Ordering::Relaxed);
         let persistent = settings.persistent.load(Ordering::Relaxed);
+        let capsule_enabled = settings.capsule_enabled.load(Ordering::Relaxed);
         let files = native::get_clipboard_files();
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
         let mut snapshot = Self {
-            captured_at,
+            observation: pipeline::CaptureObservation {
+                captured_at,
+                wall_timestamp: timestamp,
+                change_count_delta: count.saturating_sub(previous_count),
+                generation,
+                capsule_enabled,
+            },
             files,
             text: None,
             html: None,
@@ -77,10 +92,7 @@ impl CaptureSnapshot {
             image: None,
             source_app: active_app.app_name,
             source_app_path: active_app.process_path,
-            timestamp: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64,
+            timestamp,
             capture_files,
             capture_rich_text,
             persistent,
@@ -97,6 +109,7 @@ impl CaptureSnapshot {
         }
         if native::is_clipboard_marked_private() {
             return if native::change_count() == count {
+                interrupt_copy_notices();
                 Ok(None)
             } else {
                 Err(())
@@ -168,10 +181,10 @@ pub fn start_clipboard_monitor(app: AppHandle) {
     {
         let snapshot_app = app.clone();
         let mut last_timestamp = 0;
-        let pipeline = ClipboardPipeline::new();
+        let mut pipeline = ClipboardPipeline::new();
         crate::services::clipboard_listener::listen_clipboard(
-            move |count| {
-                let mut snapshot = CaptureSnapshot::read(&snapshot_app, count)?;
+            move |count, previous_count| {
+                let mut snapshot = CaptureSnapshot::read(&snapshot_app, count, previous_count)?;
                 if let Some(snapshot) = &mut snapshot {
                     snapshot.timestamp = snapshot.timestamp.max(last_timestamp + 1);
                     last_timestamp = snapshot.timestamp;
@@ -180,6 +193,7 @@ pub fn start_clipboard_monitor(app: AppHandle) {
             },
             move |mut snapshot| {
                 let Some(data) = snapshot.into_data().filter(payload_within_limits) else {
+                    pipeline.reset_copy_notice_history();
                     return;
                 };
                 let mut context = PipelineContext::new(
@@ -188,7 +202,7 @@ pub fn start_clipboard_monitor(app: AppHandle) {
                     snapshot.source_app,
                     snapshot.source_app_path,
                     snapshot.timestamp,
-                    snapshot.captured_at,
+                    snapshot.observation,
                     snapshot.persistent,
                 );
                 pipeline.execute(&mut context);
@@ -245,10 +259,20 @@ fn payload_within_limits(data: &ClipboardData) -> bool {
 mod capture_tests {
     use super::*;
 
+    fn observation() -> pipeline::CaptureObservation {
+        pipeline::CaptureObservation {
+            captured_at: std::time::Instant::now(),
+            wall_timestamp: 0,
+            change_count_delta: 1,
+            generation: 0,
+            capsule_enabled: true,
+        }
+    }
+
     #[test]
     fn large_rtf_and_html_are_checked_independently_without_an_image() {
         let mut snapshot = CaptureSnapshot {
-            captured_at: std::time::Instant::now(), files: None, text: Some("Notes".into()),
+            observation: observation(), files: None, text: Some("Notes".into()),
             html: Some(format!("<b>Notes</b><!--{}-->", " ".repeat(3 * 1024 * 1024))),
             rtf: Some(format!("{{\\rtf1 {} }}", "A".repeat(MAX_PIPELINE_TEXT_BYTES - 16)).into_bytes()),
             image: None, source_app: "TextEdit".into(), source_app_path: None,
@@ -272,7 +296,7 @@ mod capture_tests {
         let mut png = std::io::Cursor::new(Vec::new());
         pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let mut snapshot = CaptureSnapshot {
-            captured_at: std::time::Instant::now(), files: None,
+            observation: observation(), files: None,
             text: Some("Slide notes".into()), html: Some("<b>Slide notes</b>".into()),
             rtf: Some(format!("{{\\rtf1 {} }}", "Slide notes ".repeat(500_000)).into_bytes()),
             image: Some((png.into_inner(), "png")), source_app: "Keynote".into(),

@@ -66,6 +66,7 @@ static OWN_CHANGE_COUNT: Mutex<Option<isize>> = Mutex::new(None);
 fn clear_for_own_write(pb: &NSPasteboard) {
     let mut own_count = OWN_CHANGE_COUNT.lock().unwrap();
     *own_count = Some(pb.clearContents());
+    crate::global_state::interrupt_copy_notices();
 }
 
 /// NSPasteboard's change counter (bumped on every write by any app).
