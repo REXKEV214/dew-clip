@@ -1,6 +1,6 @@
 use super::*;
 
-const SAMPLE: &str = r#"{"tag_name":"v1.2.0","html_url":"https://github.com/REXKEV214/dew-clip/releases/tag/v1.2.0","draft":false,"prerelease":false,"body":"Line one\n\n<em>Line two</em>\nThree\nFour\nFive\nSix"}"#;
+const SAMPLE: &str = r#"{"tag_name":"v1.2.0","html_url":"https://github.com/REXKEV214/dew-clip/releases/tag/v1.2.0","draft":false,"prerelease":false,"body":"\n\t\n### Fixed  \n- One\n  - Two\u0000\n\n \n\t- Three\t\nFour\nFive\nSix\n\n"}"#;
 
 #[test]
 fn release_accepts_only_one_matching_safe_dmg_with_a_valid_size_and_digest() {
@@ -102,20 +102,82 @@ fn semantic_versions_ignore_build_metadata_and_filter_unstable_releases() {
             .unwrap()
             .is_none());
     }
+}
+
+#[test]
+fn release_notes_preserve_indentation_and_paragraphs_across_more_than_five_lines() {
     let release = release_from_body(SAMPLE.as_bytes(), RELEASES)
         .unwrap()
         .unwrap();
     assert_eq!(
         release.notes_preview,
-        "Line one\n<em>Line two</em>\nThree\nFour\nFive"
+        "### Fixed\n- One\n  - Two\n\n    - Three\nFour\nFive\nSix"
     );
-    let mut long: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
-    long["html_url"] = format!("{RELEASES}{}", "x".repeat(512 - RELEASES.len())).into();
-    long["body"] = "\\".repeat(4000).into();
-    let release = release_from_body(&serde_json::to_vec(&long).unwrap(), RELEASES)
-        .unwrap()
-        .unwrap();
-    assert!(serde_json::to_vec(&release).unwrap().len() <= 2048);
+    assert_eq!(preview_notes(" \n\t\n\u{0000}\n"), "");
+}
+
+#[test]
+fn release_notes_stop_before_a_line_that_would_exceed_the_byte_limit() {
+    let first = "a".repeat(1198);
+    assert_eq!(
+        preview_notes(&format!("{first}\nb\nc")),
+        format!("{first}\nb")
+    );
+    assert_eq!(preview_notes(&format!("{first}\n\nb\nc")), first);
+    let first = format!("{}é", "a".repeat(1199));
+    assert_eq!(preview_notes(&format!("\n{first}\nb")), "a".repeat(1199));
+}
+
+#[test]
+fn truncated_release_notes_drop_a_trailing_heading_and_its_separator() {
+    let heading = "### Upgrading";
+    let preview = format!("### Fixed\n- One\n\n{heading}");
+    assert_eq!(preview_notes(&preview), preview);
+    assert_eq!(
+        preview_notes(&format!("{preview}\n{}", "a".repeat(1200))),
+        "### Fixed\n- One"
+    );
+    assert_eq!(
+        preview_notes(&format!("{heading}\n{}", "a".repeat(1200))),
+        ""
+    );
+    assert_eq!(
+        preview_notes(&format!("{heading} {}", "a".repeat(1200))),
+        ""
+    );
+}
+
+#[test]
+fn maximally_escaped_release_notes_fit_in_the_cache_with_full_length_urls_and_asset() {
+    use super::super::cache::RELEASE_LIMIT;
+    use serde_json::json;
+
+    let version = format!("1.2.0+{}", "v".repeat(122));
+    let url = format!("{RELEASES}{}", "x".repeat(512 - RELEASES.len()));
+    let download_url = format!("{DOWNLOADS}{}", "x".repeat(512 - DOWNLOADS.len()));
+    for character in ['\\', '"'] {
+        let remote = json!({
+            "tag_name": format!("v{version}"),
+            "html_url": url,
+            "draft": false,
+            "prerelease": false,
+            "body": character.to_string().repeat(4000),
+            "assets": [{
+                "name": format!("DewClip_{version}.dmg"),
+                "size": MAX_ASSET_SIZE,
+                "digest": format!("sha256:{}", "a".repeat(64)),
+                "browser_download_url": download_url,
+            }],
+        });
+        let release = release_from_body(&serde_json::to_vec(&remote).unwrap(), RELEASES)
+            .unwrap()
+            .unwrap();
+        assert_eq!(release.version.to_string().len(), 128);
+        assert_eq!(release.release_url.len(), 512);
+        assert_eq!(release.asset.as_ref().unwrap().download_url.len(), 512);
+        assert_eq!(release.notes_preview, character.to_string().repeat(1200));
+        assert!(serde_json::to_vec(&release).unwrap().len() as u64 <= RELEASE_LIMIT);
+    }
 }
 
 #[test]
