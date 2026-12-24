@@ -17,6 +17,15 @@ describe("splitMatches", () => {
     ]);
   });
 
+  it("marks the original dotted I even when lowercasing expands it into two characters", () => {
+    expect(splitMatches("…İstanbul 发票", "i 发票")).toEqual([
+      { text: "…", match: false },
+      { text: "İ", match: true },
+      { text: "stanbul ", match: false },
+      { text: "发票", match: true },
+    ]);
+  });
+
   it("treats the term literally", () => {
     expect(hasMatch(splitMatches("a+b=c", "a+b"))).toBe(true);
     expect(hasMatch(splitMatches("aab", "a+b"))).toBe(false);

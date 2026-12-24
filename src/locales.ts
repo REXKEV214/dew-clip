@@ -91,6 +91,7 @@ const zh = {
   type_all: "全部",
   search_clear: "清空搜索",
   search_close: "收起搜索",
+  search_image_text: "图中文字：",
 
   history_filters: "筛选记录",
   history_source: "来源应用",
@@ -664,6 +665,7 @@ const en: Record<TranslationKey, string> = {
   type_all: "All",
   search_clear: "Clear search",
   search_close: "Close search",
+  search_image_text: "Text in image: ",
 
   history_filters: "Filter history",
   history_source: "Source app",

@@ -46,7 +46,12 @@ function mount() {
   };
 }
 
-const click = (selector: string) => flushSync(() => document.querySelector<HTMLButtonElement>(selector)!.click());
+const click = (selector: string) => flushSync(() => {
+  const button = document.querySelector<HTMLButtonElement>(selector)!;
+  button.focus();
+  button.click();
+});
+const expectSearchFocus = () => expect(document.activeElement === document.querySelector(".searchbox-input")).toBe(true);
 const query = () => JSON.parse(document.querySelector("output")!.textContent!);
 const key = (input: HTMLInputElement, key: string) => flushSync(() => {
   input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -81,14 +86,17 @@ test("choose a source by keyboard, apply a date immediately, Escape closes only 
     expect(query()[2]).toEqual({ sourceKey: sources[1].sourceKey, dateField: "copied", ...dateBounds("lastWeek", new Date()) });
     click(".history-date-field button:last-child");
     key(field, "Escape");
+    expectSearchFocus();
     expect(query()[2].dateField).toBe("first");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.querySelector(".history-filter-trigger")?.getAttribute("aria-pressed")).toBe("true");
     expect([...document.querySelectorAll(".history-chip")].map((chip) => chip.textContent)).toEqual(["微信", "首次记录：上周"]);
     click(".history-chip");
+    expectSearchFocus();
     expect(query()[2].sourceKey).toBeUndefined();
     expect(document.querySelector(".empty-title")?.textContent).toBe("没有符合筛选条件的记录");
     click(".empty-reset");
+    expectSearchFocus();
     expect(query()).toEqual(initial);
     expect(document.querySelector(".history-chip")).toBeNull();
   } finally {
@@ -117,9 +125,12 @@ test("invalid end dates do not replace the active open range and clearing all re
     inputValue(start, "");
     expect(query()[2].from).toBeUndefined();
     click(".history-filter-panel .icon-button");
+    expectSearchFocus();
     click(".history-chip:nth-child(2)");
+    expectSearchFocus();
     expect(query()[2]).toEqual({ sourceKey: "备忘录" });
     click(".history-filter-chips .link-button");
+    expectSearchFocus();
     expect(query()[2]).toBeNull();
     click(".history-filter-trigger");
     expect(document.querySelector(".history-date-field button")?.getAttribute("aria-pressed")).toBe("true");

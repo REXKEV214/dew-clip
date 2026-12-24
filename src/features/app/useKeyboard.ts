@@ -68,14 +68,6 @@ export const useKeyboard = (options: KeyboardOptions) => {
       if ((event.key === "Enter" || event.key === " ") && isInteractiveControl(event.target)) return;
       const inSearch = event.target instanceof HTMLElement && event.target.classList.contains("searchbox-input");
       if (event.isComposing || event.keyCode === 229 || current.isSearchComposing(inSearch) || current.isComposing()) return;
-      if (event.key === "Tab" && !event.shiftKey && inSearch && event.target instanceof Element) {
-        const filters = event.target.closest(".history-search-row")?.querySelector<HTMLButtonElement>(".history-filter-trigger");
-        if (filters) {
-          event.preventDefault();
-          filters.focus();
-          return;
-        }
-      }
       if (event.key === "Tab" && !inSearch && event.target instanceof Element &&
           event.target !== document.body && event.target !== document.documentElement &&
           !event.target.closest(".list-area")) return;

@@ -121,6 +121,7 @@ pub async fn add_manual_item(
         ocr_match: false,
         session_copied_at: None,
         matched_copy: None,
+        match_excerpt: None,
         timestamp,
         created_at: timestamp,
         last_used_at: 0,

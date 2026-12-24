@@ -1,10 +1,14 @@
 import type { ClipboardEntry } from "../../shared/types";
+import { entryKey, type EntryKey, type TypeFilter } from "../../shared/lib/clipboardTypes";
+import type { HistoryFilter } from "./historyFilter";
+import { insertEntry, promoteEntry, removedEntries, removeIdentities } from "./historyList";
 
 export interface HistoryPage {
   rows: ClipboardEntry[];
   hasMore: boolean;
   loading: boolean;
   settledQuery: string | null;
+  settledFilter?: string;
 }
 
 export const EMPTY_HISTORY: HistoryPage = {
@@ -13,6 +17,7 @@ export const EMPTY_HISTORY: HistoryPage = {
 
 /** The current rows also supply pagination offsets while React is suspended. */
 export function createHistoryPublication(canPublish: () => boolean, publish: (page: HistoryPage) => void) {
+  const removed = removedEntries();
   let current = EMPTY_HISTORY;
   let published = current;
   let refreshPending = false;
@@ -27,6 +32,7 @@ export function createHistoryPublication(canPublish: () => boolean, publish: (pa
   };
 
   return {
+    removed,
     get current() { return current; },
     get refreshPending() { return refreshPending; },
     get queryRevision() { return queryRevision; },
@@ -76,6 +82,23 @@ export function createHistoryPublication(canPublish: () => boolean, publish: (pa
         this.updateRows(rows);
       }
       if (refreshPending && canPublish() && !this.queryInFlight) retry();
+    },
+    applyClipboardUpdate(entry: ClipboardEntry, previous: EntryKey | undefined,
+      view: { term: string; filter?: HistoryFilter; typeFilter: TypeFilter | null }, retry: () => void) {
+      if (previous) removed.remember(previous);
+      // 更新事件不含当前搜索的片段和筛选命中的复制，等新查询整页返回后一起替换。
+      if (view.term || view.filter) {
+        retry();
+        return;
+      }
+      const { rows, hasMore } = current;
+      if (removed.has(entryKey(entry))) {
+        this.applyTargetedRows(previous ? removeIdentities(rows, [previous]) : undefined, retry);
+      } else {
+        const next = previous ? promoteEntry(rows, previous, entry, view.typeFilter, hasMore)
+          : insertEntry(rows, entry, view.typeFilter, hasMore);
+        this.applyTargetedRows(next, retry);
+      }
     },
     replaceQuery(revision: number, changes: Omit<HistoryPage, "loading">) {
       if (revision !== queryRevision) return false;

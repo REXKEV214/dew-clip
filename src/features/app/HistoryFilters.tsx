@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AppWindow, Check, Search, SlidersHorizontal, X } from "lucide-react";
 import AppModal from "../../shared/components/AppModal";
 import { useNativeIcon } from "../../shared/hooks/useImageThumbnail";
@@ -158,10 +158,20 @@ function FilterChips({ filters, locale, t }: FilterProps & { locale: Locale }) {
 }
 
 export default function HistoryFilters({ filters, locale, t, children }: FilterProps & { locale: Locale; children: ReactNode }) {
-  const { open, setOpen, isFiltering } = filters;
+  const { open, setOpen, isFiltering, source, range } = filters;
   const anchor = useRef<HTMLDivElement>(null);
+  const previous = useRef({ open, source, range });
   const [position, setPosition] = useState<CSSProperties>();
   const close = () => setOpen(false);
+
+  // 等 AppModal 归还焦点后再聚焦输入框，保留原来的光标位置供输入法继续输入。
+  useEffect(() => {
+    const last = previous.current;
+    previous.current = { open, source, range };
+    if (!open && (last.open || (last.source && !source) || (last.range && !range))) {
+      anchor.current?.querySelector<HTMLInputElement>(".searchbox-input")?.focus({ preventScroll: true });
+    }
+  }, [open, source, range]);
 
   useLayoutEffect(() => {
     const host = anchor.current;

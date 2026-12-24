@@ -822,6 +822,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "urlencoding",
  "uuid",
  "window-vibrancy 0.8.0",
