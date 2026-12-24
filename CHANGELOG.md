@@ -2,12 +2,12 @@
 
 ## 1.6.0 — 2026-12-25
 
-Open the panel and type to search, filter history by app and date, and undo a deletion for one minute. Quick clipboard changes made by text-selection tools such as Doubao are now ignored. Auto-paste follows the new permission on macOS 27, which has not been tested there yet.
+Open the panel and type to search, filter history by app and date, and undo a deletion for one minute. When text-selection tools such as Doubao copy a word and quickly put your clipboard back, DewClip recognizes and ignores it. Auto-paste follows the new permission on macOS 27, which has not been tested there yet.
 
 ### Find things faster
 
-- **Type to search**: Open the panel and start typing. The search box has the focus each time, and Return pastes the highlighted item. While the box is empty, Space previews, `⌘A` selects everything and `⌘⌫` deletes the item you chose with the arrow keys or the mouse.
-- **Filter by app and date**: The filter button beside the search box picks a source app and a date: today, yesterday, last 7 days, last week, last 30 days or a custom range. From this version on, content copied from several apps can be found under each of them. Pasting clears the search, the app and the date.
+- **Type to search**: Open the panel and start typing. The search box has the focus each time, and Return pastes the highlighted item. While the box is empty, Space previews, `⌘A` selects all loaded items and `⌘⌫` deletes the item you chose with the arrow keys or the mouse.
+- **Filter by app and date**: The filter button beside the search box picks a source app and a date: today, yesterday, last 7 days, last week, last 30 days or a custom range. From this version on, with **Keep History** on, content copied from several apps can be found under each of them. Finishing a paste clears the search, the app and the date.
 - **Favorites in search results**: Up to three matching favorites appear above history. Select them with the arrow keys and paste with Return.
 - **See why an item matched**: When the match is far into a long text or inside an image, the card shows that passage. The preview highlights the matches and jumps to the first one. `⌘G` and `⇧⌘G` move between them.
 - **More shortcuts**: `⌘Y` previews, `⌘E` edits, `⌘K` opens the action menu, `⌥⌘F` opens the filters and `⇧⌘F` opens Favorites. The preview and the item an action applies to are now always the same.
@@ -25,13 +25,13 @@ Open the panel and type to search, filter history by app and date, and undo a de
 ### Undo and safety
 
 - **Undo a deletion for one minute**: After deleting an item, a selection or the whole history, press `⌘Z`, or click **Undo** below the list while it is shown. It also works after reopening DewClip, except for items that were kept only in memory. Items removed by **Delete After Paste** or automatic cleanup, and deleted favorites, cannot be restored.
-- **Text-selection tools leave history alone**: When tools such as Doubao copy a selected word and quickly put your clipboard back, DewClip records nothing, shows no notice and keeps the original item's source.
+- **Text-selection tools leave history alone**: When DewClip recognizes that a tool such as Doubao copied a selected word and quickly put your clipboard back, it records nothing, shows no notice and keeps the original item's source.
 - **A batch paste stops when you switch apps**, and the panel says how many paste commands were sent.
 - **Missing files are listed** before a group of files is pasted. You decide whether to paste the rest. Sequential Paste skips them and tells you.
 - **Batch paste sends web content that has pictures but no text** as its own step. Earlier versions skipped it, and **Delete After Paste** could still delete the item.
 - **Pausing until you resume** now survives a restart or an update.
 - **Backups contain only the files that exported items use.** Leftover pictures from deleted or protected items stay out of the archive.
-- **With Keep History off**, copied images are deleted from disk when you quit instead of at the next launch, except one the clipboard still uses.
+- **With Keep History off**, copied images are deleted from disk when you quit instead of at the next launch, except any that the clipboard still uses or that DewClip cannot check at that moment.
 
 ### macOS 27
 
