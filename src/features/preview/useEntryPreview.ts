@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useState, type RefObject } from "react";
 import { selectionIndex, selectionKey, type useHistorySelection } from "../app/useHistorySelection";
 import type { useSidePanel } from "../app/useSidePanel";
 import type { FavoritesPanelHandle } from "../favorites/FavoritesPanel";
@@ -14,17 +14,16 @@ interface PreviewOptions {
 }
 
 export function useEntryPreview({ items, model, panels, favoritesRef, enabled, sequentialActive }: PreviewOptions) {
-  const { panel, requestedKind, open, closePreview } = panels;
+  const { requestedKind, open, closePreview, underPreview } = panels;
   const { selection, getSelectedIndex, setSelectedIndex, markReplacement } = model;
   const [preview, setPreview] = useState<PreviewEntry | null>(null);
-  const previous = useRef(panel.kind);
-  const fromFavorites = Boolean(preview?.favorite && previous.current === "favorites");
+  const fromFavorites = Boolean(preview?.fromFavoritesPanel);
   const index = preview && !fromFavorites ? selectionIndex(items, selectionKey(preview)) : null;
   const entry = fromFavorites ? preview : index === null ? null : items[index];
 
   const show = (item: PreviewEntry) => {
     if (!canPreview(item)) return;
-    if (item.favorite && panel.kind === "favorites") {
+    if (item.fromFavoritesPanel) {
       if (!favoritesRef.current?.selectPreview(item)) return;
     } else {
       // 按下空格到松开之间，列表可能已换过位置或复用了编号。
@@ -32,15 +31,14 @@ export function useEntryPreview({ items, model, panels, favoritesRef, enabled, s
       if (current === null) return;
       setSelectedIndex(current);
     }
-    previous.current = panel.kind;
     setPreview(item);
     open("preview");
   };
 
   const hide = useCallback(() => {
     setPreview(null);
-    closePreview(panelAfterPreview(previous.current, sequentialActive));
-  }, [closePreview, sequentialActive]);
+    closePreview(panelAfterPreview(underPreview.current, sequentialActive));
+  }, [closePreview, sequentialActive, underPreview]);
   const { press, cancel } = useSpacePreview({ enabled, onOpen: show, onClose: hide });
   const close = useCallback(() => {
     cancel();
@@ -72,7 +70,9 @@ export function useEntryPreview({ items, model, panels, favoritesRef, enabled, s
     const card = space ? model.hoveredCard() : null;
     const hovered = entryIdFromCard(card?.id);
     let item: PreviewEntry | null | undefined;
-    if (hovered !== null) {
+    if (card?.dataset.searchFavoriteId) {
+      item = items.find(row => row.favorite && row.id === Number(card.dataset.searchFavoriteId));
+    } else if (hovered !== null) {
       item = items.find(row => !row.favorite && row.id === hovered);
     } else {
       item = favoritesRef.current?.previewAtFocus(card?.dataset.favoriteId);
@@ -97,7 +97,7 @@ export function useEntryPreview({ items, model, panels, favoritesRef, enabled, s
   };
 
   return {
-    entry, fromFavorites, previous, select, toggle, close, reset, missing,
+    entry, fromFavorites, select, toggle, close, reset, missing,
     setFavorite: setPreview,
     consumeReplacement: model.consumeReplacement,
     handleFavoriteKey: (event: KeyboardEvent) => {

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { ClipboardEntry, SidePanelKind } from "../../shared/types";
+import type { ClipboardEntry, FavoriteItem, SidePanelKind } from "../../shared/types";
 import { hasOpenDialog } from "../app/useKeyboard";
 
 /** 松开之前经过此时长即进入按住预览。 */
 const HOLD_MS = 250;
 const CARD_ID_PREFIX = "clipboard-item-";
 
-export type PreviewEntry = ClipboardEntry & { favorite?: boolean };
+export type PreviewEntry = ClipboardEntry & { favorite?: FavoriteItem; fromFavoritesPanel?: boolean };
 
 export const canPreview = (entry: ClipboardEntry) => entry.content_type !== "file" || Boolean(entry.content.trim());
 

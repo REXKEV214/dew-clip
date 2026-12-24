@@ -27,6 +27,9 @@ import { useShortcutBadges } from "./features/app/useShortcutBadges";
 import ClipboardCard from "./features/clipboard/ClipboardCard";
 import ClipboardList, { type CardSelection, type ClipboardListHandle } from "./features/clipboard/ClipboardList";
 import type { FavoritesPanelHandle } from "./features/favorites/FavoritesPanel";
+import { FavoriteSearchResult } from "./features/favorites/FavoriteSearchResult";
+import { useFavoriteActions } from "./features/favorites/useFavoriteActions";
+import { useFavoriteSearch } from "./features/favorites/useFavoriteSearch";
 import AddFavoriteDialog from "./features/favorites/AddFavoriteDialog";
 import type { TranslationConfig } from "./features/translate/config";
 import { useSequentialQueue } from "./features/queue/useSequentialQueue";
@@ -44,6 +47,7 @@ import {
   type EntryState,
 } from "./features/batch/batchSelection";
 import { useEntryPreview } from "./features/preview/useEntryPreview";
+import type { PreviewEntry } from "./features/preview/useSpacePreview";
 import { useIgnoredApps } from "./features/settings/useIgnoredApps";
 import PermissionOnboarding from "./shared/components/PermissionOnboarding";
 import { ConfirmDialog, ToastContainer } from "./shared/components/Overlays";
@@ -122,7 +126,9 @@ const App = () => {
   const panels = useSidePanel();
   const { panel, requestedKind, open: openPanel, close: closePanel } = panels;
   const batchMode = panel.kind === "batch";
-  const searchPending = isSearchPending(readyForViewport);
+  const favorites = useFavoriteSearch({ history: items, search, typeFilter, batchMode, filtersActive: false }, panels);
+  const listReady = readyForViewport && favorites.ready;
+  const searchPending = isSearchPending(listReady);
   const openQueuePanel = useCallback(() => {
     setShowSettings(false);
     setEditing(null);
@@ -134,7 +140,7 @@ const App = () => {
   const batchItemsRef = useRef(batchItems);
   batchItemsRef.current = batchItems;
 
-  const model = useHistorySelection(items, search, typeFilter, readyForViewport, batchMode);
+  const model = useHistorySelection(favorites.rows, search, typeFilter, listReady, batchMode);
   const { selection, getSelectedIndex, resetSelection, markKeyboardRemoval } = model;
 
   const deleteAfterPaste = flag("app.delete_after_paste");
@@ -226,6 +232,7 @@ const App = () => {
   );
 
   const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
+  const { pasteItem, menuFor } = useFavoriteActions({ t, pushToast, onPasteFailed: failed, requestRemoval, editItem: favorites.edit });
 
   const deleteEntry = useCallback((item: ClipboardEntry, handoff?: ModalHandoff, keyboard = false) => {
     requestRemoval(item.is_pinned ? "pinned" : "history", () => {
@@ -347,7 +354,7 @@ const App = () => {
     panel.kind === "edit" || panel.kind === "translate" || (panel.kind === "favorites" && favoriteEditing);
   const searchBlocked = showSettings || settingFixedPosition || typingInPanel;
   const preview = useEntryPreview({
-    items, model, panels, favoritesRef, sequentialActive, enabled: !searchBlocked && !batchMode && !searchPending,
+    items: favorites.rows, model, panels, favoritesRef, sequentialActive, enabled: !searchBlocked && !batchMode && !searchPending,
   });
   const { entry: previewEntry, reset: resetPreview, close: hidePreview } = preview;
   useSearchAfterPanelClose(searchRef, panel.kind, searchBlocked);
@@ -400,7 +407,7 @@ const App = () => {
   const showShortcutBadges = useShortcutBadges(listKeys && !preview.fromFavorites && !settingFixedPosition && !confirmDialog.show && !favoriteDialog);
 
   useKeyboard({
-    items,
+    items: favorites.rows,
     enabled: listKeys,
     openSettings,
     get selectedIndex() { return getSelectedIndex(); },
@@ -409,12 +416,13 @@ const App = () => {
     preview,
     typeFilter,
     setTypeFilter,
-    paste: (entry) => void paste(entry),
-    pastePlain: (entry) => void paste(entry, "plain"),
-    copy: (entry) => void copyOnly(entry),
+    paste: entry => entry.favorite ? pasteItem(entry.favorite) : void paste(entry),
+    pastePlain: entry => entry.favorite ? pasteItem(entry.favorite, true) : void paste(entry, "plain"),
+    copy: entry => entry.favorite ? pasteItem(entry.favorite, false, true) : void copyOnly(entry),
     remove: entry => deleteEntry(entry, undefined, true),
-    edit: editEntry,
-    menu: () => listRef.current?.showSelectedMenu(showCardMenu),
+    edit: entry => entry.favorite ? favorites.edit(entry.favorite) : editEntry(entry),
+    menu: () => listRef.current?.showSelectedMenu((entry, at) =>
+      entry.favorite ? menuFor(entry.favorite, at) : showCardMenu(entry, at)),
     openFavorites: () => {
       if (panel.kind !== "favorites") toggleFavorites();
     },
@@ -422,7 +430,7 @@ const App = () => {
       if (preview.fromFavorites) hidePreview();
       if (!favoritesRef.current?.focusSearchIfWithin(selection)) searchRef.current?.focus(selection);
     },
-    searchPending: () => !canPublishHistory() || isSearchPending(readyForViewport),
+    searchPending: () => !canPublishHistory() || isSearchPending(listReady),
     flushSearch,
     isSearchComposing: (inSearch) => inSearch ? liveSearch.isComposing() : favoritesRef.current?.isSearchComposing() === true,
     dismiss,
@@ -431,7 +439,7 @@ const App = () => {
     panel: panel.kind,
     blocked: showSettings || settingFixedPosition,
     batchCount: batchItems.length,
-    canSelectAll: settled,
+    canSelectAll: settled && items.length > 0,
     startBatchSelectAll,
     toggleSelectAll,
     requestBatchDelete,
@@ -530,8 +538,24 @@ const App = () => {
   const allSelected = useMemo(() => allVisibleSelected(batchItems, items), [batchItems, items]);
 
   // Stable between keystrokes in the search box, so typing doesn't re-render the list.
+  const favoriteCount = favorites.matches?.count ?? 0;
+  const noHistory = settled && items.length === 0;
   const renderItem = useCallback(
-    (item: ClipboardEntry, index: number, selection: CardSelection) => (
+    (item: PreviewEntry, index: number, selection: CardSelection) => item.favorite ? (
+      <FavoriteSearchResult
+        item={item.favorite}
+        t={t}
+        query={search}
+        index={index}
+        count={favoriteCount}
+        noHistory={noHistory}
+        selected={!preview.fromFavorites && item === selection.selectedItem}
+        shortcutNumber={showShortcutBadges && index < 9 ? index + 1 : undefined}
+        onViewAll={favorites.viewAll}
+        onPaste={pasteItem}
+        onMenu={menuFor}
+      />
+    ) : (
       <ClipboardCard
         item={item}
         t={t}
@@ -554,7 +578,12 @@ const App = () => {
       canTranslate,
       deleteEntry,
       editEntry,
+      favoriteCount,
+      favorites.viewAll,
+      menuFor,
+      noHistory,
       paste,
+      pasteItem,
       pasteImageTextEntry,
       preview.fromFavorites,
       search,
@@ -647,14 +676,14 @@ const App = () => {
               <ClipboardList
                 ref={listRef}
                 t={t}
-                items={items}
+                items={favorites.rows}
                 loaded={loaded}
                 searching={search.length > 0 || typeFilter !== null}
                 onShowAll={showAll}
                 hasMore={hasMore}
                 loading={loading}
                 show={historyShow}
-                queryReady={readyForViewport && !searchPending}
+                queryReady={listReady && !searchPending}
                 historySelection={selection}
                 selection={cardSelection}
                 onLoadMore={loadMoreItems}
@@ -667,8 +696,10 @@ const App = () => {
 
       {panel.kind && (
         <aside className="side-panel">
-          {(panel.kind === "favorites" || (panel.kind === "preview" && preview.previous.current === "favorites")) && (
+          {panels.favoritesMounted && (
             <FavoritesPanel hidden={panel.kind !== "favorites"} requestRemoval={requestRemoval}
+              library={favorites.library}
+              request={favorites.request}
               ref={favoritesRef}
               t={t}
               pushToast={pushToast}

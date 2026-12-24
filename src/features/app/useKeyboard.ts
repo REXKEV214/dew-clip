@@ -1,14 +1,15 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ClipboardEntry, SidePanelKind } from "../../shared/types";
+import type { SidePanelKind } from "../../shared/types";
 import { cycleTypeFilter, isEditableEntry, type TypeFilter } from "../../shared/lib/clipboardTypes";
 import type { useEntryPreview } from "../preview/useEntryPreview";
+import type { PreviewEntry } from "../preview/useSpacePreview";
 import type { SearchSelection } from "./SearchBox";
 import { isBrowserFindSuppressed, isRecordingHotkey } from "../../shared/lib/blockBrowserAccelerators";
 import { resolveKey } from "./keyboardRules";
 
 interface KeyboardOptions {
-  items: ClipboardEntry[];
+  items: PreviewEntry[];
   /** The list's own keys apply (not while settings or an editing panel is open). */
   enabled: boolean;
   selectedIndex: number | null;
@@ -16,12 +17,12 @@ interface KeyboardOptions {
   setSelectedIndex: (index: number | null) => void;
   typeFilter: TypeFilter | null;
   setTypeFilter: (filter: TypeFilter | null) => void;
-  paste: (entry: ClipboardEntry) => void;
-  pastePlain: (entry: ClipboardEntry) => void;
-  copy: (entry: ClipboardEntry) => void;
-  remove: (entry: ClipboardEntry) => void;
-  edit?: (entry: ClipboardEntry) => void;
-  menu?: (entry: ClipboardEntry) => void;
+  paste: (entry: PreviewEntry) => void;
+  pastePlain: (entry: PreviewEntry) => void;
+  copy: (entry: PreviewEntry) => void;
+  remove: (entry: PreviewEntry) => void;
+  edit?: (entry: PreviewEntry) => void;
+  menu?: (entry: PreviewEntry) => void;
   openFavorites?: () => void;
   undoDelete?: () => void;
   preview?: ReturnType<typeof useEntryPreview>;
@@ -151,7 +152,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
           preview?.toggle(action.type === "spacePreview");
           return;
         case "edit":
-          if (selected && isEditableEntry(selected.content_type)) current.edit?.(selected);
+          if (selected && (selected.favorite || isEditableEntry(selected.content_type))) current.edit?.(selected);
           return;
         case "menu":
           if (selected) current.menu?.(selected);
@@ -187,7 +188,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
           if (selected) current.copy(selected);
           return;
         case "remove":
-          if (selected) current.remove(selected);
+          if (selected && !selected.favorite) current.remove(selected);
           return;
         case "startBatchSelectAll":
           current.startBatchSelectAll();

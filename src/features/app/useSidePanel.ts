@@ -27,12 +27,14 @@ const CLOSE_SETTLE_MAX_MS = 600;
 export const useSidePanel = () => {
   const [panel, setPanel] = useState<SidePanelState>(CLOSED);
   const requestedKind = useRef<SidePanelKind | null>(null);
+  const underPreview = useRef<SidePanelKind | null>(null);
   const baseWidthRef = useRef<number | null>(null);
   /** Ends a close that is still waiting for the window to shrink. */
   const settleRef = useRef<(() => void) | null>(null);
   const closingWidthRef = useRef<number | null>(null);
 
   const open = useCallback((kind: SidePanelKind) => {
+    if (kind === "preview" && requestedKind.current !== "preview") underPreview.current = requestedKind.current;
     requestedKind.current = kind;
     // Reopened mid-shrink: the window's width right now is neither size.
     const shrinkingFrom = settleRef.current ? closingWidthRef.current : null;
@@ -104,5 +106,6 @@ export const useSidePanel = () => {
     else void close();
   }, [open, close]);
 
-  return { panel, requestedKind, open, close, closePreview };
+  const favoritesMounted = panel.kind === "favorites" || (panel.kind === "preview" && underPreview.current === "favorites");
+  return { panel, requestedKind, open, close, closePreview, underPreview, favoritesMounted };
 };

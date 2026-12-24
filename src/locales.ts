@@ -295,6 +295,8 @@ const zh = {
   preview_title: "预览",
   preview_unavailable: "这条记录已不存在",
   preview_video_failed: "这个视频无法在这里播放。右键点击视频卡片，选择「打开」，用默认程序播放。",
+  search_all_favorites: "在常用中查看全部 {count} 条",
+  search_no_history: "历史里没有匹配",
 
   // Settings: sections
   section_common: "常用设置",
@@ -790,6 +792,8 @@ const en: Record<TranslationKey, string> = {
   preview_title: "Preview",
   preview_unavailable: "This item is no longer available",
   preview_video_failed: "This video can't play here. Right-click its card and choose Open to play it in the default app.",
+  search_all_favorites: "View all {count} in Favorites",
+  search_no_history: "No matches in history",
 
   section_common: "General",
   section_interface: "Personalization",

@@ -3,7 +3,8 @@ import { Virtuoso, type Components, type ListProps, type VirtuosoHandle } from "
 import { Clipboard, SearchX } from "lucide-react";
 import { selectionIndex, selectionKey, type HistorySelection } from "../app/useHistorySelection";
 import type { ReactNode } from "react";
-import type { ClipboardEntry, Translate } from "../../shared/types";
+import type { Translate } from "../../shared/types";
+import type { PreviewEntry } from "../preview/useSpacePreview";
 import { historyViewport, nudgeHistoryPaint, resetHistoryScroll, watchHistoryViewport } from "./historyViewport";
 
 /**
@@ -12,7 +13,7 @@ import { historyViewport, nudgeHistoryPaint, resetHistoryScroll, watchHistoryVie
  */
 const LIST_RENDER_AHEAD = { top: 300, bottom: 600 };
 
-type ShowCardMenu = (item: ClipboardEntry, at: { x: number; y: number }) => void;
+type ShowCardMenu = (item: PreviewEntry, at: { x: number; y: number }) => void;
 
 export interface ClipboardListHandle {
   resetForShow: (show: AbortSignal) => boolean;
@@ -20,14 +21,14 @@ export interface ClipboardListHandle {
 }
 
 export interface CardSelection {
-  selectedItem?: ClipboardEntry;
+  selectedItem?: PreviewEntry;
   batchMode: boolean;
   batchIds: ReadonlySet<number>;
 }
 
 interface ClipboardListProps {
   t: Translate;
-  items: ClipboardEntry[];
+  items: PreviewEntry[];
   loaded: boolean;
   searching: boolean;
   onShowAll: () => void;
@@ -38,7 +39,7 @@ interface ClipboardListProps {
   historySelection: HistorySelection;
   selection: CardSelection;
   onLoadMore: () => void;
-  renderItem: (item: ClipboardEntry, index: number, selection: CardSelection) => ReactNode;
+  renderItem: (item: PreviewEntry, index: number, selection: CardSelection) => ReactNode;
 }
 
 interface ListContext {
@@ -48,7 +49,7 @@ interface ListContext {
 }
 
 // Defined once: components created during render are remounted on every render.
-const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
+const LIST_COMPONENTS: Components<PreviewEntry, ListContext> = {
   List: forwardRef<HTMLDivElement, ListProps & { context?: ListContext }>(({ context: _context, ...props }, ref) =>
     <div {...props} ref={ref} data-history-list="" />),
   Header: () => <div className="list-start" />,
@@ -57,7 +58,7 @@ const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
 };
 
 // By entry, not index: a new copy shifts every index.
-const itemKey = (_index: number, item: ClipboardEntry) => {
+const itemKey = (_index: number, item: PreviewEntry) => {
   const { source, id, createdAt } = selectionKey(item);
   return `${source}:${id}:${createdAt}`;
 };
@@ -91,7 +92,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
         index, behavior: "auto",
         done: () => {
           if (historySelection.get() !== target) return;
-          const card = document.getElementById(`clipboard-item-${item.id}`);
+          const card = document.getElementById(item.favorite ? `search-favorite-${item.id}` : `clipboard-item-${item.id}`);
           if (!card?.classList.contains("is-selected")) return;
           const bounds = card.getBoundingClientRect();
           showMenu(item, { x: bounds.right, y: bounds.top });
@@ -130,7 +131,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
       []
     );
     const itemContent = useCallback(
-      (index: number, item: ClipboardEntry, context: ListContext) => (
+      (index: number, item: PreviewEntry, context: ListContext) => (
         <div className="list-row">{renderItem(item, index, context.selection)}</div>
       ),
       [renderItem]

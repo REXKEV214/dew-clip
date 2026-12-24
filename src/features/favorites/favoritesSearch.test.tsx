@@ -8,6 +8,7 @@ import { translations, type TranslationKey } from "../../locales";
 import { installBrowserAcceleratorBlocker } from "../../shared/lib/blockBrowserAccelerators";
 import type { FavoriteItem } from "../../shared/types";
 import FavoritesPanel, { FavoriteRow } from "./FavoritesPanel";
+import { useFavoriteLibrary } from "./useFavoriteSearch";
 import { usePreviewPointer } from "../preview/useSpacePreview";
 import type { UnsavedChangesHandle } from "../app/useWindowClose";
 
@@ -273,9 +274,10 @@ test("favorite rows require mouse movement after navigation, filtering or changi
   const pointer = createRef<ReturnType<typeof usePreviewPointer>>();
   function Panel() {
     const preview = usePreviewPointer();
+    const library = useFavoriteLibrary(true);
     useImperativeHandle(pointer, () => preview);
     return <>
-      <FavoritesPanel hidden={false} t={key => translations.en[key as TranslationKey]} onNavigate={preview.preferSelection}
+      <FavoritesPanel library={library} hidden={false} t={key => translations.en[key as TranslationKey]} onNavigate={preview.preferSelection}
         requestRemoval={() => {}} onPasteFailed={() => {}} pushToast={() => {}} />
       <FavoriteRows query="" actions={[]} />
     </>;

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
 import { installBrowserAcceleratorBlocker } from "../../shared/lib/blockBrowserAccelerators";
-import type { ClipboardEntry, Locale, SidePanelKind } from "../../shared/types";
+import type { ClipboardEntry, FavoriteItem, Locale, SidePanelKind } from "../../shared/types";
 import ClipboardCard from "../clipboard/ClipboardCard";
 import TypeTabs from "./TypeTabs";
 import PreviewPanel from "../preview/PreviewPanel";
@@ -18,6 +18,8 @@ import { cardActions } from "./useCardContextMenu";
 import { createPanelShows, useSearchAfterPanelClose, useSearchOnShow } from "./panelShows";
 import { useEntryPreview } from "../preview/useEntryPreview";
 import type { FavoritesPanelHandle } from "../favorites/FavoritesPanel";
+import { FavoriteSearchResult } from "../favorites/FavoriteSearchResult";
+import { favoritePreview } from "../favorites/favoriteList";
 import type { TypeFilter } from "../../shared/lib/clipboardTypes";
 import { useLiveSearchController } from "../../shared/hooks/useLiveSearch";
 import { useShortcutBadges } from "./useShortcutBadges";
@@ -25,13 +27,17 @@ import { useWindowClose } from "./useWindowClose";
 import { useOverlays } from "./useOverlays";
 import { ConfirmDialog } from "../../shared/components/Overlays";
 import AppModal from "../../shared/components/AppModal";
-import { useSpacePreview } from "../preview/useSpacePreview";
+import { useSpacePreview, type PreviewEntry } from "../preview/useSpacePreview";
 
 const previewImage = `data:image/png;base64,${readFileSync("src/assets/logo.png").toString("base64")}`;
 const items: ClipboardEntry[] = [
   { id: 1, content_type: "text", content: "First", source_app: "Notes", timestamp: 1, preview: "", is_pinned: false },
   { id: 2, content_type: "text", content: "Second", source_app: "Notes", timestamp: 2, preview: "", is_pinned: false },
 ];
+const saved: FavoriteItem = {
+  ...items[0], created_at: 45, title: items[0].source_app, tags: [], paths: [], sort_order: 0,
+};
+const targetName = (entry: PreviewEntry) => entry.favorite ? `favorite ${entry.id}` : String(entry.id);
 const noAction = () => {};
 let host: HTMLDivElement;
 let root: Root;
@@ -42,13 +48,19 @@ let shows: ReturnType<typeof createPanelShows>;
 
 function SelectionOutput({ model, text, badges, renders, rows, t }: {
   model: ReturnType<typeof useHistorySelection>; text: string; badges: boolean; renders: number;
-  rows: ClipboardEntry[]; t: (key: string) => string;
+  rows: PreviewEntry[]; t: (key: string) => string;
 }) {
   const selection = useSyncExternalStore(model.selection.subscribe, model.selection.get);
   const selected = model.getSelectedIndex();
   return <>
     <output data-badges={badges} data-selected={selected ?? undefined} data-explicit={selection?.explicit} data-renders={renders}>{text}</output>
-    {rows.map((item, index) => <ClipboardCard key={`${item.id}:${item.created_at}`} item={item} t={t}
+    {rows.map((item, index) => item.favorite ? <FavoriteSearchResult
+      key={`favorite:${item.id}:${item.created_at}`} item={item.favorite} t={t} query={text} selected={selected === index}
+      index={index} count={rows.filter(row => row.favorite).length} noHistory={false} shortcutNumber={badges ? index + 1 : undefined}
+      onViewAll={noAction} onPaste={favorite => used.push(`paste favorite ${favorite.id}`)}
+      onMenu={favorite => used.push(`menu favorite ${favorite.id}`)} />
+      : <ClipboardCard key={`${item.id}:${item.created_at}`} item={item} t={t}
+      shortcutNumber={badges && index < 9 ? index + 1 : undefined}
       selected={selected === index} batchMode={false} batchChecked={false} onPaste={noAction}
       onToggleBatch={noAction} onContextMenu={noAction} onEdit={noAction} onTogglePin={noAction} onDelete={noAction}
       onPasteAsText={noAction} searchTerm={text} />)}
@@ -59,7 +71,7 @@ const Harness = ({
   blocked = false, batch = false, settled = true, language = "en", rows = items,
   unsaved = false, closingBlocked = false, dialogOpen = false, panel = null, profile = false, undoDelete,
 }: {
-  profile?: boolean; blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: ClipboardEntry[];
+  profile?: boolean; blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: PreviewEntry[];
   unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean; panel?: SidePanelKind | null;
   undoDelete?: () => void;
 }) => {
@@ -101,15 +113,15 @@ const Harness = ({
     get explicitSelection() { return model.selection.get()?.explicit; },
     setSelectedIndex: preview.select,
     preview, typeFilter, setTypeFilter,
-    paste: (entry) => used.push(`paste ${entry.id}`),
-    pastePlain: (entry) => used.push(`plain ${entry.id}`),
-    copy: (entry) => used.push(`copy ${entry.id}`),
+    paste: (entry) => used.push(`paste ${targetName(entry)}`),
+    pastePlain: (entry) => used.push(`plain ${targetName(entry)}`),
+    copy: (entry) => used.push(`copy ${targetName(entry)}`),
     remove: entry => {
       model.markKeyboardRemoval(entry);
       used.push(`remove ${entry.id}`);
     },
-    edit: entry => used.push(`edit ${entry.id}`),
-    menu: entry => used.push(`menu ${entry.id}`),
+    edit: entry => used.push(`edit ${targetName(entry)}`),
+    menu: entry => used.push(`menu ${targetName(entry)}`),
     openFavorites: () => used.push("favorites opened"),
     undoDelete,
     focusSearch: selection => field.current?.focus(selection),
@@ -152,7 +164,7 @@ const Harness = ({
         </Profiler>
       </>}
       <SelectionOutput model={model} text={search.search} badges={badges} renders={renders.current} rows={rows} t={t} />
-      <p data-preview={panels.panel.kind === "preview" ? preview.entry?.id : undefined}>{preview.entry?.content ?? "Preview text"}</p>
+      <p data-preview={panels.panel.kind === "preview" && preview.entry ? targetName(preview.entry) : undefined}>{preview.entry?.content ?? "Preview text"}</p>
       <textarea aria-label="Editor" />
       <AppModal open={dialogOpen} onClose={noAction} ariaLabel="Open dialog"><button>Close</button></AppModal>
       <ConfirmDialog state={confirmDialog} confirmLabel={confirmDialog.confirmLabel ?? t("confirm")}
@@ -275,7 +287,7 @@ test("arrow navigation only commits the selected list", () => {
 
 test("history and favorites sharing both id and creation time have separate selections", () => {
   const history = { ...items[0], created_at: 45 };
-  const favorite = { ...history, favorite: true };
+  const favorite = favoritePreview(saved);
   const rows = [{ ...history, created_at: 46 }, favorite, history];
   expect(selectionIndex(rows, selectionKey(history))).toBe(2);
   expect(selectionIndex(rows, selectionKey(favorite))).toBe(1);
@@ -302,6 +314,57 @@ test("card menu actions match the card type, translation availability and pin st
 });
 
 describe("the WebView keyboard listeners", () => {
+  test("favorite actions, shortcuts and hover previews follow the visible order across identical records", () => {
+    const history = { ...items[0], created_at: saved.created_at };
+    mount({ rows: [favoritePreview(saved), history, items[1]], panel: "favorites" });
+    const favorite = host.querySelector<HTMLElement>(".search-favorite")!;
+    act(() => input().focus());
+    key("Meta", { metaKey: true }, input());
+    advance(310);
+    expect([...host.querySelectorAll("kbd.card-shortcut")].map(node => node.textContent)).toEqual(["⌘1", "⌘2", "⌘3"]);
+    key("Enter", {}, input());
+    key("Enter", { shiftKey: true }, input());
+    for (const name of ["c", "k", "e", "2", "1"]) key(name, { metaKey: true }, input());
+    act(() => favorite.click());
+    const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    act(() => favorite.dispatchEvent(menu));
+    expect(menu.defaultPrevented).toBe(true);
+    expect(used).toEqual(["paste favorite 1", "plain favorite 1", "copy favorite 1", "menu favorite 1", "edit favorite 1",
+      "paste 1", "paste favorite 1", "paste favorite 1", "menu favorite 1"]);
+    key("ArrowDown");
+    mouse(favorite, 12, 14);
+    tapSpace();
+    expect(previewed()).toBe("favorite 1");
+    key("ArrowDown");
+    expect(previewed()).toBe("1");
+    key("ArrowUp");
+    expect(previewed()).toBe("favorite 1");
+  });
+
+  test("a favorite in the main results never deletes history, even when both identities match", () => {
+    const history = { ...items[0], created_at: saved.created_at };
+    const favorite = favoritePreview(saved);
+    mount({ rows: [favorite, history] });
+    key("y", { metaKey: true });
+    expect(previewed()).toBe("favorite 1");
+    key("Backspace", { metaKey: true });
+    key("Delete");
+    expect(used).toEqual([]);
+    key("ArrowDown");
+    key("Backspace", { metaKey: true });
+    expect(used).toEqual(["remove 1"]);
+  });
+
+  test("removing a previewed favorite never forwards Return to an identical history record", () => {
+    const history = { ...items[0], created_at: saved.created_at };
+    mount({ rows: [favoritePreview(saved), history] });
+    key("y", { metaKey: true });
+    mount({ rows: [history] });
+    expect(previewed()).toBeUndefined();
+    key("Enter");
+    expect(used).toEqual([]);
+  });
+
   test("invoking the pinned hotkey during preview cannot leave the previous card as a target", () => {
     mount();
     key("ArrowDown");
