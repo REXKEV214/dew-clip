@@ -644,3 +644,74 @@ mod tests {
         assert!(html.contains("example"));
     }
 }
+
+/// 只有确认没有文件时才返回空列表。读取失败、正在写入或只读出部分文件时保留附件。
+pub(crate) fn clipboard_file_references() -> Option<Vec<String>> {
+    let _write = OWN_CHANGE_COUNT.try_lock().ok()?;
+    autoreleasepool(|_| file_references_from(&NSPasteboard::generalPasteboard()))
+}
+
+fn file_references_from(pb: &NSPasteboard) -> Option<Vec<String>> {
+    let count = pb.changeCount();
+    let types = pb.types()?;
+    let declares_files = types.iter().any(|kind| {
+        matches!(kind.to_string().as_str(), "public.file-url" | "NSFilenamesPboardType")
+    });
+    let mut expected = 0;
+    for item in pb.pasteboardItems()?.iter() {
+        let kinds = item.types();
+        if kinds.iter().any(|kind| kind.to_string() == "public.file-url") {
+            expected += 1;
+        } else if let Some(kind) = kinds.iter().find(|kind| kind.to_string() == "public.url") {
+            let value = item.stringForType(&kind)?;
+            let url = NSURL::URLWithString(&value)?;
+            if url.isFileURL() {
+                expected += 1;
+            }
+        }
+    }
+    let files = if expected == 0 && !declares_files {
+        Vec::new()
+    } else {
+        let paths = file_paths_from(pb)?;
+        if paths.len() != expected || paths.iter().any(|path| !std::path::Path::new(path).is_absolute()) {
+            return None;
+        }
+        paths
+    };
+    (pb.types()? == types && pb.changeCount() == count).then_some(files)
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the macOS pasteboard server"]
+fn cleanup_distinguishes_text_files_and_incomplete_file_lists() {
+    use objc2_app_kit::NSPasteboardTypeFileURL;
+    let root = tempfile::tempdir().unwrap();
+    let photo = root.path().join("Photo with spaces.png");
+    image::RgbImage::new(8, 5).save(&photo).unwrap();
+    let bytes = std::fs::read(&photo).unwrap();
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::pasteboardWithUniqueName();
+        assert!(unsafe { pb.setString_forType(&NSString::from_str("text"), NSPasteboardTypeString) });
+        assert_eq!(file_references_from(&pb), Some(Vec::new()));
+        pb.clearContents();
+        assert_eq!(file_references_from(&pb), Some(Vec::new()));
+        write_image_formats(&pb, &bytes, "png", None, photo.to_str()).unwrap();
+        assert_eq!(file_references_from(&pb).unwrap(), [photo.to_str().unwrap()]);
+        pb.clearContents();
+        let valid = NSPasteboardItem::new();
+        let invalid = NSPasteboardItem::new();
+        let url = NSURL::fileURLWithPath(&NSString::from_str(photo.to_str().unwrap()));
+        assert!(pb.setString_forType(&url.absoluteString().unwrap(), &NSString::from_str("public.url")));
+        assert_eq!(file_references_from(&pb).unwrap(), [photo.to_str().unwrap()]);
+        pb.clearContents();
+        assert!(unsafe { valid.setString_forType(&url.absoluteString().unwrap(), NSPasteboardTypeFileURL) });
+        assert!(unsafe { invalid.setString_forType(&NSString::from_str("invalid"), NSPasteboardTypeFileURL) });
+        let items: [Retained<ProtocolObject<dyn NSPasteboardWriting>>; 2] =
+            [valid, invalid].map(ProtocolObject::from_retained);
+        assert!(pb.writeObjects(&NSArray::from_retained_slice(&items)));
+        assert!(file_references_from(&pb).is_none());
+        pb.clearContents();
+    });
+}

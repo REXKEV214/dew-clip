@@ -1,6 +1,5 @@
 mod pipeline;
-pub(crate) use pipeline::sweep_files;
-pub use pipeline::{start_session_file_sweeper, sweep_session_files};
+pub(crate) use pipeline::{end_session_files, start_session_file_sweeper, sweep_files};
 mod utils;
 
 use crate::app_state::SettingsState;

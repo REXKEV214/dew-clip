@@ -8,11 +8,17 @@ pub use crate::domain::models::ClipboardEntry;
 use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
 use crate::infrastructure::repository::settings_repo::SqliteSettingsRepository;
 use crate::infrastructure::repository::tag_repo::SqliteTagRepository;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Acquired before session/database locks. Writers hold a read guard until
 // their file reference is committed. Cleanup only runs with a write guard.
 pub(crate) static ATTACHMENT_WRITERS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static ATTACHMENT_WRITES_STOPPED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn stop_attachment_writes() {
+    ATTACHMENT_WRITES_STOPPED.store(true, Ordering::Release);
+}
 
 pub struct DbState {
     /// Lock order: take SessionHistory or AppDataDir first, then this.
@@ -138,6 +144,9 @@ pub(crate) fn managed_attachment(path: &std::path::Path, dir: &std::path::Path) 
 /// Keep Finder's basename while isolating files with different contents.
 pub(crate) fn copy_named_image(source: &std::path::Path, dir: &std::path::Path,
     pending: Option<&mut PendingAttachments>) -> Option<(std::path::PathBuf, i64)> {
+    if ATTACHMENT_WRITES_STOPPED.load(Ordering::Acquire) {
+        return None;
+    }
     std::fs::create_dir_all(dir).ok()?;
     let mut copy = tempfile::NamedTempFile::new_in(dir).ok()?;
     let len = std::io::copy(&mut std::fs::File::open(source).ok()?, &mut copy).ok()?;
@@ -210,6 +219,9 @@ fn write_attachment_file(
     hash: u64,
     pending: Option<&mut PendingAttachments>,
 ) -> Option<std::path::PathBuf> {
+    if ATTACHMENT_WRITES_STOPPED.load(Ordering::Acquire) {
+        return None;
+    }
     std::fs::create_dir_all(dir).ok()?;
     let name = format!("img_{hash:x}.{ext}");
     let path = dir.join(&name);

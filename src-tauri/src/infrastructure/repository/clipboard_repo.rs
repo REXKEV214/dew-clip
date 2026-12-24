@@ -1201,6 +1201,71 @@ impl SqliteClipboardRepository {
         Ok(candidates)
     }
 
+    fn session_references<'a>(
+        conn: &Connection,
+        patterns: &AttachmentNames,
+        session: impl Iterator<Item = &'a ClipboardEntry>,
+    ) -> rusqlite::Result<HashSet<usize>> {
+        let mut references = HashSet::new();
+        for entry in session {
+            patterns.references(&entry.content, &mut references);
+            if let Some(html) = &entry.html_content {
+                patterns.references(html, &mut references);
+            }
+        }
+        deletion::session_attachment_references(conn, patterns, &mut references)?;
+        Ok(references)
+    }
+
+    pub(crate) fn unreferenced_session_files(
+        &self,
+        root: &std::path::Path,
+        session: Option<&std::collections::VecDeque<ClipboardEntry>>,
+    ) -> crate::error::AppResult<Vec<PathBuf>> {
+        if !crate::app::data_directory::owns_session(root) {
+            return Ok(Vec::new());
+        }
+        let files: Vec<_> = Self::disk_attachments(root)?.into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| !crate::database::is_attachment_pending(path))
+            .collect();
+        if files.is_empty() {
+            return Ok(files);
+        }
+        let patterns = AttachmentNames::new(&files)?;
+        let conn = self.conn.lock().unwrap();
+        // 退出时临时历史和可撤销的临时记录都会消失，仍须检查持久记录的引用。
+        let mut references = match session {
+            Some(entries) => Self::session_references(&conn, &patterns, entries.iter())?,
+            None => HashSet::new(),
+        };
+        if references.len() == files.len() {
+            return Ok(Vec::new());
+        }
+        let (stored, unknown) = self.stored_attachment_references(&conn, &patterns, files.len())?;
+        if unknown {
+            return Ok(Vec::new());
+        }
+        references.extend(stored);
+        Ok(files.into_iter().enumerate()
+            .filter_map(|(index, path)| (!references.contains(&index)).then_some(path))
+            .collect())
+    }
+
+    pub(crate) fn remove_attachment_file(path: &std::path::Path) -> std::io::Result<()> {
+        crate::app::commands::thumbnail_cmd::remove_cached_thumbnails(path);
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                if let Some(parent) = path.parent().filter(|p| crate::database::is_image_backup_dir(p)) {
+                    let _ = std::fs::remove_dir(parent);
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn sweep_attachment_deletions<'a>(
         &self,
         conn: &Connection,
@@ -1230,14 +1295,7 @@ impl SqliteClipboardRepository {
             return Ok(());
         }
         let patterns = AttachmentNames::new(&session_files)?;
-        let mut session_references = HashSet::new();
-        for entry in session {
-            patterns.references(&entry.content, &mut session_references);
-            if let Some(html) = &entry.html_content {
-                patterns.references(html, &mut session_references);
-            }
-        }
-        deletion::session_attachment_references(conn, &patterns, &mut session_references)
+        let session_references = Self::session_references(conn, &patterns, session)
             .map_err(|error| error.to_string())?;
         if session_references.len() == session_files.len() {
             return Ok(());
@@ -1257,16 +1315,7 @@ impl SqliteClipboardRepository {
                     }
                     continue;
                 }
-                crate::app::commands::thumbnail_cmd::remove_cached_thumbnails(&path);
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {
-                        if let Some(parent) = path.parent().filter(|p| crate::database::is_image_backup_dir(p)) {
-                            let _ = std::fs::remove_dir(parent);
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.to_string()),
-                }
+                Self::remove_attachment_file(&path).map_err(|error| error.to_string())?;
             }
             // A remaining persistent owner will enqueue this file when it
             // leaves, while a session reference may disappear from memory.
