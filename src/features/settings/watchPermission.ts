@@ -1,5 +1,7 @@
+import type { MacPermission } from "../../shared/lib/macAccessibility";
+
 /** Poll while permission is missing. Returning from System Settings also checks for revocation. */
-export function watchPermission(show: AbortSignal, read: () => Promise<boolean>, update: (granted: boolean) => void) {
+export function watchPermission(show: AbortSignal, read: () => Promise<MacPermission>, update: (status: MacPermission) => void) {
   let timer: number | undefined;
   let revision = 0;
   const check = async () => {
@@ -8,8 +10,9 @@ export function watchPermission(show: AbortSignal, read: () => Promise<boolean>,
     if (show.aborted || document.visibilityState !== "visible") return;
     let granted = false;
     try {
-      granted = await read();
-      if (request === revision && !show.aborted) update(granted);
+      const status = await read();
+      granted = status.scope === "all";
+      if (request === revision && !show.aborted) update(status);
     } catch (error) {
       console.error(error);
     }

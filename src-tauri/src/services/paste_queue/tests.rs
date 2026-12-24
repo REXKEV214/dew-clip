@@ -170,6 +170,26 @@ fn selection_after_a_dewclip_paste_does_not_restart_the_queue() {
 }
 
 #[test]
+fn denied_access_leaves_the_next_line_and_history_item_queued() {
+    let mut queue = PasteQueueState::default();
+    queue.push_lines(&["姓名", "地址"], 1);
+    queue.push(&item(1, "电话"));
+    let before = serde_json::to_value(queue.snapshot()).unwrap();
+    for preflight in [permissions::PasteRoute::CopyOnly, permissions::PasteRoute::Target] {
+        let result = tauri::async_runtime::block_on(clipboard_ops::paste_and_then(
+            async { clipboard_ops::authorized_route(preflight).map(|_| ()) },
+            || clipboard_ops::authorized_route(permissions::PasteRoute::CopyOnly).map(|_| ()),
+            async {
+                queue.finish_step(Some(Instant::now()), None, None);
+                Ok(())
+            },
+        ));
+        assert!(result.is_err());
+        assert_eq!(serde_json::to_value(queue.snapshot()).unwrap(), before);
+    }
+}
+
+#[test]
 fn an_unconfirmed_foreground_target_leaves_the_same_item_queued_for_retry() {
     let mut queue = PasteQueueState {
         kind: SequentialSessionKind::OneShot,
@@ -180,7 +200,7 @@ fn an_unconfirmed_foreground_target_leaves_the_same_item_queued_for_retry() {
     queue.push(&item(2, "Next"));
     let first_queue_id = queue.items[0].queue_id;
     let result = tauri::async_runtime::block_on(clipboard_ops::paste_to_target_and_then(
-        PasteTarget::ForegroundApp(0), 0, PasteMode::Sequential,
+        &PasteDestination { target: PasteTarget::ForegroundApp(0), application: None }, 0, PasteMode::Sequential,
         async {
             queue.finish_step(Some(Instant::now()), None, None);
             Ok(())

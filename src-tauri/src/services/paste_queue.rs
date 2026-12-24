@@ -618,6 +618,17 @@ pub async fn paste_next_step(app: AppHandle) -> AppResult<()> {
     if let Err(error) = &result {
         let reason = match error {
             AppError::Validation(reason) if reason == "accessibility_permission_required" => {
+                if permissions::PermissionPage::current() == permissions::PermissionPage::ProtectionOverride {
+                    PasteDestination::notify_if_missing(&app);
+                    if window::is_clipboard_panel_visible() {
+                        let _ = app.emit_to("main", "sequential-permission-denied", destination.name());
+                    } else {
+                        let message = crate::app::tray::paste_denied_notice(&app, destination.name())?;
+                        capsule::notify_sequential(&app, SequentialNotice::Failed { reason: "target" },
+                            Some((String::new(), message)), 0);
+                    }
+                    return result;
+                }
                 "permission"
             }
             AppError::Validation(reason) if reason == "sequential_release_modifiers" => "modifiers",
@@ -642,15 +653,18 @@ async fn paste_next(app: &AppHandle, destination: &PasteDestination, generation:
         return Ok(());
     };
 
-    if let Err(error) = clipboard_ops::require_paste_permission(app) {
-        if !window::is_clipboard_panel_visible() {
-            permissions::prompt_accessibility_permission();
+    if let Err(error) = destination.require_permission() {
+        if permissions::PermissionPage::current() != permissions::PermissionPage::ProtectionOverride {
+            if !window::is_clipboard_panel_visible() {
+                permissions::prompt_accessibility_permission();
+            }
+            return Err(destination.permission_error(app, false));
         }
         return Err(error);
     }
 
     if let Some((after, missing)) = prepare_queued_paste(app, &state, &source, destination, generation).await? {
-        return clipboard_ops::paste_to_target_and_then(destination.target, after, PasteMode::Sequential, async {
+        return clipboard_ops::paste_to_target_and_then(destination, after, PasteMode::Sequential, async {
             finish_queue_step(app, &state, source.identity(), Some(Instant::now()), missing).await
         }).await;
     }
@@ -690,6 +704,7 @@ async fn prepare_queued_paste(
         html,
         MissingFiles::Skip,
         || {
+            destination.before_write()?;
             if let Some(clipboard) = clipboard.as_mut() {
                 before = Some(clipboard.before_write()
                     .ok_or_else(|| AppError::Validation("clipboard_snapshot_failed".into()))?);

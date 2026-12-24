@@ -1,9 +1,9 @@
 use super::{
     capture_clipboard_snapshot, check_payload_files, confirm_missing_files, current_entry_file,
     focus_for_paste, handle_post_paste_actions, inspect_payload_files, paste_target_is_frontmost,
-    read_entry, require_paste_permission, resolve_paste_application, send_paste_keystroke,
+    read_entry, resolve_paste_application, send_paste_keystroke,
     should_delete_after_paste, should_restore_clipboard, write_media_payload, MissingFiles,
-    MonitorPause, PasteMode, PasteTarget, BATCH_RESTORE_DELAY_MS, BATCH_STEP_DELAY_MS, PASTE_LOCK,
+    MonitorPause, PasteDestination, PasteMode, PasteTarget, PermissionPage, BATCH_RESTORE_DELAY_MS, BATCH_STEP_DELAY_MS, PASTE_LOCK,
     PASTE_TARGET_POLL_MS, PASTE_TARGET_WAIT_MS,
 };
 use crate::app_state::SessionHistory;
@@ -157,6 +157,8 @@ pub struct BatchPasteResult {
     sent: usize,
     total: usize,
     stop_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked_app: Option<String>,
 }
 
 impl BatchPasteResult {
@@ -218,6 +220,7 @@ async fn run_batch_steps(
         sent,
         total,
         stop_reason: result.as_ref().err().map(stop_reason),
+        blocked_app: None,
     }
 }
 
@@ -244,15 +247,17 @@ pub async fn paste_batch(
     confirmed_missing: Option<Vec<String>>,
 ) -> AppResult<BatchPasteResult> {
     let generation = window::panel_generation();
-    let Some(target) = resolve_paste_application().application else {
+    let destination = resolve_paste_application();
+    let Some(target) = &destination.application else {
         return Ok(BatchPasteResult {
             sent: 0,
             total: 0,
             stop_reason: Some("paste_target_unavailable"),
+            blocked_app: None,
         });
     };
     let _paste_guard = PASTE_LOCK.lock().await;
-    require_paste_permission(&app_handle)?;
+    destination.require_permission().map_err(|_| destination.permission_error(&app_handle, false))?;
     let delete = should_delete_after_paste(
         delete_after_use.unwrap_or(false),
         confirmed_missing.is_some(),
@@ -277,6 +282,7 @@ pub async fn paste_batch(
             sent: 0,
             total: 0,
             stop_reason: None,
+            blocked_app: None,
         });
     }
 
@@ -286,7 +292,7 @@ pub async fn paste_batch(
     let pause = MonitorPause::start();
     let mut last_write = None;
     let frontmost = || paste_target_is_frontmost(target.pid);
-    let result = run_batch_steps(
+    let mut result = run_batch_steps(
         &steps,
         handoff(&app_handle, generation, target.pid),
         frontmost,
@@ -294,6 +300,7 @@ pub async fn paste_batch(
             let expected = last_write.unwrap_or(initial_change);
             let written = step.write(|| {
                 // 图片读取和转码可能耗时，写入前再核对一次。
+                destination.before_write()?;
                 if !frontmost() {
                     return Err(AppError::Validation("paste_target_unavailable".into()));
                 }
@@ -312,16 +319,17 @@ pub async fn paste_batch(
             Ok(change)
         },
         || PasteMode::Regular.wait_for_modifiers(),
-        |change| {
-            send_paste_keystroke(
-                PasteTarget::ForegroundApp(target.pid),
-                change,
-                PasteMode::Regular,
-            )
-        },
+        |change| send_paste_keystroke(&destination, change, PasteMode::Regular),
     )
     .await;
 
+    if result.stop_reason == Some("accessibility_permission_required")
+        && PermissionPage::current() == PermissionPage::ProtectionOverride
+    {
+        result.stop_reason = Some("paste_target_denied");
+        result.blocked_app = Some(destination.name().to_owned());
+        PasteDestination::notify_if_missing(&app_handle);
+    }
     if last_write.is_some() {
         tokio::time::sleep(Duration::from_millis(BATCH_RESTORE_DELAY_MS)).await;
         let current = clipboard::change_count();
