@@ -6,18 +6,21 @@ import { entryKey, entryMatchesType, isEntry, type EntryKey, type TypeFilter } f
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
 import { insertEntry, promoteEntry, readNextHistoryPage, refreshCount, removedEntries, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 import { createHistoryPublication, EMPTY_HISTORY } from "./historyPublication";
+import type { PendingHistoryDeletion } from "./HistoryUndo";
+import type { HistoryFilter } from "./historyFilter";
 
 const PAGE_SIZE = 80;
 /** A page whose offset went stale while loading is asked for again, this often at most. */
 const MAX_PAGE_ATTEMPTS = 3;
 
-/** The list on screen follows the applied search term and type filter. */
+/** The list on screen follows the applied search term and filters. */
 export const useHistory = (
   search: string,
   typeFilter: TypeFilter | null,
   canPublish: () => boolean,
   visibilityRevision: number,
   longHidden: boolean,
+  filter?: HistoryFilter,
 ) => {
   const [failedQuery, setFailedQuery] = useState<string | null>(null);
   const [page, setPage] = useState(EMPTY_HISTORY);
@@ -26,14 +29,14 @@ export const useHistory = (
   const optimisticDeletes = useRef(0);
   const seenVisibility = useRef(0);
   const term = search.trim();
-  const query = `${typeFilter ?? ""}\u0000${term}`;
+  const query = JSON.stringify([typeFilter, term, filter]);
   const queryRef = useRef(query);
   queryRef.current = query;
   const requestedQuery = useRef<string | null>(null);
   const readPage = useCallback((offset: number, limit: number) =>
     invoke<ClipboardEntry[]>(term ? "search_clipboard_history" : "get_clipboard_history", {
-      offset, limit, contentType: typeFilter ?? undefined, ...(term && { searchTerm: term }),
-    }), [term, typeFilter]);
+      offset, limit, contentType: typeFilter ?? undefined, filter, ...(term && { searchTerm: term }),
+    }), [term, typeFilter, filter]);
 
   const fetchFirstPage = useCallback(
     async (keepLoaded = false) => {
@@ -139,10 +142,10 @@ export const useHistory = (
     optimisticDeletes.current += 1;
     removeItems([identity]);
     try {
-      await invoke("delete_clipboard_entry", { ...identity, isPinned: item.is_pinned });
+      return await invoke<PendingHistoryDeletion | null>("delete_clipboard_entry", { ...identity, isPinned: item.is_pinned });
     } catch (error) {
       if (wasLoaded && queryRef.current === settledQuery) {
-        if (term) {
+        if (term || filter) {
           await refetch(true);
         } else {
           try {
@@ -162,7 +165,7 @@ export const useHistory = (
       optimisticDeletes.current -= 1;
       if (publication.current.rows.length === 0) void loadMore();
     }
-  }, [loadMore, publication, refetch, removed, removeItems, term, typeFilter, updateRows]);
+  }, [loadMore, publication, refetch, removed, removeItems, term, typeFilter, filter, updateRows]);
 
   useEffect(() => {
     if (page.hasMore && page.rows.length === 0) void loadMore();
@@ -172,6 +175,8 @@ export const useHistory = (
   fetchRef.current = refetch;
   const termRef = useRef(term);
   termRef.current = term;
+  const needsQuery = useRef(false);
+  needsQuery.current = Boolean(term || filter);
   const filterRef = useRef(typeFilter);
   filterRef.current = typeFilter;
 
@@ -181,7 +186,7 @@ export const useHistory = (
     let ocrTimer: number | undefined;
     const applyEntry = (entry: ClipboardEntry, previous?: EntryKey) => {
       if (previous) removed.remember(previous);
-      if (termRef.current) {
+      if (needsQuery.current) {
         void fetchRef.current(true);
         return;
       }
@@ -201,11 +206,15 @@ export const useHistory = (
         applyEntry(payload.entry, payload.previous)),
       listen<EntryKey>("clipboard-removed", ({ payload }) => {
         removed.remember(payload);
-        if (termRef.current) {
+        if (needsQuery.current) {
           void fetchRef.current(true);
           return;
         }
         publication.applyTargetedRows(removeIdentities(publication.current.rows, [payload]), retry);
+      }),
+      listen<EntryKey[]>("clipboard-restored", ({ payload }) => {
+        removed.forget(payload);
+        void fetchRef.current(true);
       }),
       listen("clipboard-changed", () => void fetchRef.current(true)),
       // A searched word may be in an image that has only now been read.
@@ -223,16 +232,15 @@ export const useHistory = (
     };
   }, [publication, removed]);
 
-  // Already in display order; this only hides the previous tab's rows until
-  // the new tab's first page arrives.
-  const visible = useMemo(
-    () => (typeFilter && page.settledQuery !== query
-      ? page.rows.filter((item) => entryMatchesType(item.content_type, typeFilter))
-      : page.rows),
-    [page.rows, page.settledQuery, query, typeFilter]
-  );
+  const visible = useMemo(() => {
+    if (page.settledQuery === query) return page.rows;
+    // Only the backend knows which copy to display after a filter change.
+    if (filter || page.rows[0]?.matched_copy) return [];
+    return typeFilter ? page.rows.filter((item) => entryMatchesType(item.content_type, typeFilter)) : page.rows;
+  }, [filter, page.rows, page.settledQuery, query, typeFilter]);
 
   return {
+    query,
     items: visible,
     loadFailed: failedQuery === query,
     hasMore: page.hasMore,

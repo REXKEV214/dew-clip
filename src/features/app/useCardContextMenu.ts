@@ -6,13 +6,16 @@ import { fileName } from "../clipboard/searchHighlight";
 import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import type { ClipboardEntry, Translate } from "../../shared/types";
-import type { PasteFormat } from "./usePasteActions";
+import type { PasteActionFormat } from "./usePasteActions";
 import { joinLinesMenu } from "../edit/joinLinesPaste";
+import { getPasteFormatMenuItems } from "./pasteFormatRules";
+import { linePasteMenuItems } from "../queue/linePasteMenu";
 
 interface CardContextMenuOptions {
+  undoMenuItems: () => NativeMenuItem[];
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
-  paste: (item: ClipboardEntry, format: PasteFormat) => void;
+  paste: (item: ClipboardEntry, format: PasteActionFormat) => void;
   pasteImageText: (item: ClipboardEntry) => void;
   edit: (item: ClipboardEntry) => void;
   translate?: (item: ClipboardEntry) => void;
@@ -40,7 +43,7 @@ export const cardActions = (item: ClipboardEntry, { t, edit, translate, togglePi
 };
 
 export const useCardContextMenu = ({
-  t, pushToast, paste, pasteImageText, edit, translate, togglePin, remove,
+  t, pushToast, undoMenuItems, paste, pasteImageText, edit, translate, togglePin, remove,
   startBatch, addFavorite, addIgnoredApp, sequentialActive, sequentialFailed,
 }: CardContextMenuOptions) => {
   // 分享: the system share menu, anchored to the card (right-click menu's last item).
@@ -62,8 +65,7 @@ export const useCardContextMenu = ({
   );
 
   return useCallback(
-    (item: ClipboardEntry, at?: { x: number; y: number }) => {
-      // 打开: the entry in its default app (set per type in Settings), first for every type.
+    async (item: ClipboardEntry, at?: { x: number; y: number }) => {
       const open: NativeMenuItem = {
         text: t("open"),
         action: () =>
@@ -83,11 +85,13 @@ export const useCardContextMenu = ({
             { text: t("paste_format_plain"), action: () => void paste(item, "plain") },
             { text: t("paste_format_markdown"), action: () => void paste(item, "markdown") },
             ...joinLinesMenu(item, t, () => void paste(item, "join")),
+            ...await getPasteFormatMenuItems(t, pushToast),
           ],
         });
       } else if (item.content_type === "image") {
         pasteItems.push({ text: t("paste_as_text"), action: () => pasteImageText(item) });
       }
+      pasteItems.push(...linePasteMenuItems(item, sequentialActive, t, sequentialFailed));
       pasteItems.push({ text: t("batch_paste"), action: () => startBatch(item) });
       if (sequentialActive) {
         pasteItems.push({
@@ -131,6 +135,7 @@ export const useCardContextMenu = ({
           },
         });
       }
+      if (files.length) files.push({ separator: true });
       const share: NativeMenuItem = { text: t("share"), action: () => shareEntry(item) };
       const path = item.source_app_path?.trim();
       const ignoreApp: NativeMenuItem = {
@@ -139,12 +144,13 @@ export const useCardContextMenu = ({
         action: path ? () => addIgnoredApp(item.source_app, path, t("ignored_apps_added")) : undefined,
       };
       void showNativeMenu([
-        open, ...pasteItems,
+        ...undoMenuItems(), open,
+        { separator: true }, ...pasteItems,
         { separator: true }, favorite, ...cardActions(item, { t, edit, translate, togglePin, remove }),
         { separator: true }, ...files, ignoreApp, share,
       ], at);
     },
     [addFavorite, addIgnoredApp, edit, paste, pasteImageText, pushToast, remove, sequentialActive,
-      sequentialFailed, shareEntry, startBatch, t, togglePin, translate]
+      sequentialFailed, shareEntry, startBatch, t, togglePin, translate, undoMenuItems]
   );
 };

@@ -82,9 +82,17 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         .unwrap();
     }
     writer
-        .execute("INSERT INTO settings VALUES ('app.language','en')", [])
+        .execute("INSERT INTO settings VALUES ('app.language','en'),('app.recording_pause',?)", [r#""recording""#])
         .unwrap();
+    let formats = r#"[{"bundleId":"com.apple.Notes","name":"Notes","path":"/System/Applications/Notes.app","format":"plain"}]"#;
+    writer.execute("INSERT INTO settings VALUES ('app.paste_format_rules',?)", [formats]).unwrap();
     let target = tmp.path().join("archive.zip");
+    writer.execute_batch(
+        "UPDATE clipboard_history SET created_at=timestamp, sort_at=timestamp;
+         INSERT INTO history_copies(entry_id,entry_created_at,slot,source_key,source_app,copied_at,is_first)
+         VALUES (1,11,0,'Preview','Preview',12,0),
+                (2,12,0,'PrivateEditor','PrivateEditor',13,0);",
+    ).unwrap();
     let manifest = archive::export(&source, &target).unwrap();
     assert_eq!(manifest.skipped_encrypted, 2);
     let mut archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
@@ -99,9 +107,10 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
     )
     .unwrap();
     let exported = database::read(&raw).unwrap();
+    assert_eq!(exported.query_row("SELECT count(*) FROM settings WHERE key='app.recording_pause'", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
     assert_eq!(exported.query_row("SELECT count(*) FROM settings WHERE key IN ('app.translate_openai_key','app.update_etag','app.wake_hotkey_migrated')", [], |r|r.get::<_,usize>(0)).unwrap(),0);
     let bytes = fs::read(&raw).unwrap();
-    for excluded in ["private-key", "private preview", "old-machine"] {
+    for excluded in ["private-key", "private preview", "old-machine", "PrivateEditor"] {
         assert!(!bytes
             .windows(excluded.len())
             .any(|chunk| chunk == excluded.as_bytes()));
@@ -111,8 +120,8 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
     let existing = crate::database::init_db(local.join(DB).to_str().unwrap()).unwrap();
     existing
         .execute(
-            "INSERT INTO settings VALUES ('app.update_etag','this-machine')",
-            [],
+            "INSERT INTO settings VALUES ('app.update_etag','this-machine'),('app.recording_pause',?)",
+            [r#""paused""#],
         )
         .unwrap();
     fs::write(local.join("original"), b"complete original").unwrap();
@@ -127,6 +136,9 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         b"complete original"
     );
     let restored = database::read(&local.join(DB)).unwrap();
+    assert_eq!(restored.query_row("SELECT count(*) FROM history_copies", [], |row| row.get::<_,usize>(0)).unwrap(), 2);
+    assert_eq!(restored.query_row("SELECT copied_at FROM history_copies WHERE source_key='Preview'", [],
+        |row| row.get::<_, i64>(0)).unwrap(), 12);
     assert_eq!(
         database::counts(&restored, "clipboard_history").unwrap(),
         manifest.history
@@ -185,6 +197,11 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         string("SELECT value FROM settings WHERE key='app.update_etag'"),
         "this-machine"
     );
+    assert_eq!(string("SELECT value FROM settings WHERE key='app.paste_format_rules'"), formats);
+    assert_eq!(
+        string("SELECT value FROM settings WHERE key='app.recording_pause'"),
+        r#""paused""#
+    );
     assert_eq!(
         string("SELECT value FROM settings WHERE key='app.language'"),
         "en"
@@ -203,6 +220,99 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn export_skips_unrecognized_pending_paths_and_excludes_valid_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = directory(tmp.path(), "source");
+    let writer = crate::database::init_db(source.join(DB).to_str().unwrap()).unwrap();
+    let attachments = directory(&source, "attachments");
+    let queued = attachments.join("queued.png");
+    let kept = attachments.join("kept.png");
+    for image in [&queued, &kept] {
+        fs::write(image, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    }
+    for path in [source.join("other/kept.png"), attachments.join("../kept.png"), queued] {
+        writer.execute(
+            "INSERT INTO pending_attachment_deletions(path,delete_after) VALUES (?,0)",
+            [path.to_str().unwrap()],
+        ).unwrap();
+    }
+    let target = tmp.path().join("archive.zip");
+    archive::export(&source, &target).unwrap();
+    let archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
+    let names: Vec<_> = archive.file_names().collect();
+    assert!(names.contains(&"attachments/kept.png"));
+    assert!(!names.contains(&"attachments/queued.png"));
+}
+
+#[test]
+fn export_excludes_undoable_and_queued_images_and_keeps_public_owners() {
+    use crate::infrastructure::repository::clipboard_repo::deletion::{delete_history, expire_deletions};
+    let tmp = tempfile::tempdir().unwrap();
+    let source = directory(tmp.path(), "source");
+    let writer = crate::database::init_db(source.join(DB).to_str().unwrap()).unwrap();
+    let folder = directory(&source, "attachments");
+    let deleted = folder.join("img_deleted.png");
+    let shared = folder.join("img_shared.png");
+    let orphan = folder.join("img_orphan.png");
+    for path in [&deleted, &shared, &orphan] {
+        fs::write(path, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    }
+    fs::hard_link(&deleted, folder.join("another_name.png")).unwrap();
+    writer.execute(
+        "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,created_at,preview,is_external,is_pinned)
+         VALUES ('image',?1,'Finder',10,10,'removed picture',1,0),
+                ('image',?2,'Finder',20,20,'shared picture',1,0),
+                ('image',?2,'Finder',30,30,'pinned picture',1,1)",
+        [deleted.to_str().unwrap(), shared.to_str().unwrap()],
+    ).unwrap();
+    writer.execute("UPDATE clipboard_history SET source_app='DiscardedEditor' WHERE is_pinned=0", []).unwrap();
+    crate::infrastructure::repository::migrations::migrate_storage(&writer).unwrap();
+    let deletion = delete_history(&writer, &mut Default::default(), None).unwrap().unwrap();
+    assert_eq!(deletion.pending.count, 2);
+    for name in ["during.zip", "after.zip"] {
+        assert!(deleted.exists());
+        let target = tmp.path().join(name);
+        let manifest = archive::export(&source, &target).unwrap();
+        assert_eq!(manifest.history["image"], 1);
+        let mut archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
+        let names: Vec<_> = archive.file_names().collect();
+        assert!(!names.contains(&"attachments/img_deleted.png"));
+        assert!(!names.contains(&"attachments/another_name.png"));
+        assert!(names.contains(&"attachments/img_shared.png"));
+        assert!(names.contains(&"attachments/img_orphan.png"));
+        let exported = tmp.path().join(format!("{name}.db"));
+        std::io::copy(&mut archive.by_name(DB).unwrap(), &mut fs::File::create(&exported).unwrap()).unwrap();
+        let db = database::read(&exported).unwrap();
+        assert_eq!(db.query_row("SELECT group_concat(source_key) FROM history_copies", [],
+            |r| r.get::<_,String>(0)).unwrap(), "Finder");
+        assert!(!fs::read(&exported).unwrap().windows(b"DiscardedEditor".len()).any(|s| s == b"DiscardedEditor"));
+        assert_eq!(db.query_row("SELECT count(*) FROM deleted_history", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
+        assert_eq!(db.query_row("SELECT count(*) FROM pending_attachment_deletions", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
+        if name == "during.zip" {
+            assert_eq!(expire_deletions(&writer, &source, deletion.pending.expires_at).unwrap(), 2);
+            assert_eq!(writer.query_row("SELECT count(*) FROM pending_attachment_deletions", [], |r| r.get::<_, usize>(0)).unwrap(), 2);
+        }
+    }
+}
+
+#[test]
+fn restore_preserves_an_unreadable_local_pause_for_manual_resume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = directory(tmp.path(), "active");
+    let stage = directory(tmp.path(), "stage");
+    crate::database::init_db(local.join(DB).to_str().unwrap()).unwrap().execute(
+        "INSERT INTO settings VALUES ('app.recording_pause', x'ff')", [],
+    ).unwrap();
+    crate::database::init_db(stage.join(DB).to_str().unwrap()).unwrap();
+    database::merge_local(&stage, &local).unwrap();
+    let restored = database::read(&stage.join(DB)).unwrap();
+    let value: Vec<u8> = restored.query_row(
+        "SELECT value FROM settings WHERE key='app.recording_pause'", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(value, [0xff]);
 }
 
 #[test]
@@ -305,6 +415,8 @@ fn an_older_database_is_migrated_in_staging_and_a_post_exchange_failure_can_be_r
     let safety = apply_requested(&live).unwrap().unwrap();
     let upgraded = database::read(&live.join(DB)).unwrap();
     assert_eq!(database::schema(&upgraded).unwrap(), 21);
+    assert_eq!(upgraded.query_row("SELECT copied_at FROM history_copies WHERE source_key='Notes' AND is_first=1",
+        [], |r| r.get::<_,i64>(0)).unwrap(), 1);
     assert_eq!(
         upgraded
             .query_row("SELECT content FROM clipboard_history", [], |r| r
@@ -312,7 +424,18 @@ fn an_older_database_is_migrated_in_staging_and_a_post_exchange_failure_can_be_r
             .unwrap(),
         "legacy"
     );
-    drop(upgraded);
+    {
+        use crate::infrastructure::repository::clipboard_repo::{
+            filter::{DateField, HistoryFilter}, SqliteClipboardRepository,
+        };
+        let repo = SqliteClipboardRepository::new(std::sync::Arc::new(std::sync::Mutex::new(upgraded)));
+        let filter = HistoryFilter {
+            source_key: Some("Notes".into()), date_field: DateField::First, from: Some(1), to: Some(2),
+        };
+        let rows = repo.search_page(None, 80, 0, false, false, None, vec![], Some(&filter)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].content, "legacy");
+    }
     assert_eq!(apply_requested(&live).unwrap().unwrap(), safety);
     request_rollback(&safety).unwrap();
     assert!(complete_rollback(&live).unwrap());

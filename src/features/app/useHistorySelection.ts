@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { entryKey, isEntry, type EntryKey, type TypeFilter } from "../../shared/lib/clipboardTypes";
+import { entryKey, isEntry, type EntryKey } from "../../shared/lib/clipboardTypes";
 import { usePreviewPointer, type PreviewEntry } from "../preview/useSpacePreview";
 
 export interface SelectionKey extends EntryKey {
@@ -45,8 +45,7 @@ export type HistorySelection = ReturnType<typeof createSelection>;
 
 export const useHistorySelection = (
   items: PreviewEntry[],
-  search: string,
-  typeFilter: TypeFilter | null,
+  query: string,
   ready: boolean,
   batchMode: boolean,
 ) => {
@@ -90,7 +89,7 @@ export const useHistorySelection = (
     deleting.current = null;
     selection.set(undefined);
     return () => { consumeReplacement(); };
-  }, [batchMode, search, selection, show, typeFilter, consumeReplacement, preferSelection]);
+  }, [batchMode, query, selection, show, consumeReplacement, preferSelection]);
 
   useLayoutEffect(() => {
     const before = previousRows.current;
@@ -111,10 +110,10 @@ export const useHistorySelection = (
     }
     if (previous) markReplacement();
     selection.set(ready ? items[0] : undefined);
-  }, [items, ready, search, typeFilter, batchMode, show, getSelectedIndex, selection, markReplacement]);
+  }, [items, ready, query, batchMode, show, getSelectedIndex, selection, markReplacement]);
 
   return {
-    selection, search, ready, getSelectedIndex, setSelectedIndex, resetSelection, hoveredCard, preferSelection,
+    selection, query, ready, getSelectedIndex, setSelectedIndex, resetSelection, hoveredCard, preferSelection,
     markKeyboardRemoval, markReplacement, consumeReplacement,
   };
 };

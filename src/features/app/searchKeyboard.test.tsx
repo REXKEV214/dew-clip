@@ -11,6 +11,8 @@ import TypeTabs from "./TypeTabs";
 import PreviewPanel from "../preview/PreviewPanel";
 import AppHeader from "./AppHeader";
 import { HistorySearchBox, type SearchBoxHandle } from "./SearchBox";
+import HistoryFilters from "./HistoryFilters";
+import { useHistoryFilters } from "./useHistoryFilters";
 import { useKeyboard } from "./useKeyboard";
 import { useSidePanel } from "./useSidePanel";
 import { selectionIndex, selectionKey, useHistorySelection } from "./useHistorySelection";
@@ -78,17 +80,19 @@ const Harness = ({
   const t = (key: string) => translations[language][key as TranslationKey];
   const { confirmDialog, closeConfirm, openConfirm } = useOverlays(t);
   const search = useLiveSearchController(150);
+  const filters = useHistoryFilters();
   const renders = useRef(0);
   renders.current += 1;
   const field = useRef<SearchBoxHandle>(null);
   const pending = search.getDraft().trim() !== search.search || !settled;
   const badges = useShortcutBadges(!batch && !blocked);
   const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
-  const model = useHistorySelection(rows, search.search, typeFilter, settled, batch);
+  const query = JSON.stringify([typeFilter, search.search, filters.filter]);
+  const model = useHistorySelection(rows, query, settled, batch);
   const panels = useSidePanel();
   const favoritesRef = useRef<FavoritesPanelHandle>(null);
   const preview = useEntryPreview({
-    items: rows, model, panels, favoritesRef, enabled: !blocked && !batch && !pending, sequentialActive: false,
+    items: rows, search: search.search, model, panels, favoritesRef, enabled: !blocked && !batch && !pending, sequentialActive: false,
   });
   useSearchAfterPanelClose(field, panels.panel.kind ?? panel, blocked);
   const focusOnShow = useSearchOnShow(field, true, blocked, model.resetSelection, preview.close);
@@ -124,6 +128,7 @@ const Harness = ({
     menu: entry => used.push(`menu ${targetName(entry)}`),
     openFavorites: () => used.push("favorites opened"),
     undoDelete,
+    filters,
     focusSearch: selection => field.current?.focus(selection),
     openSettings: () => used.push("settings opened"),
     searchPending: () => search.getDraft().trim() !== search.search || !settled,
@@ -150,13 +155,15 @@ const Harness = ({
         onBack={noAction} onToggleFavorites={noAction} onToggleSequential={noAction} onTogglePinned={noAction}
         onSelectPinMode={noAction} onCloseWindow={windowClose.requestCloseWindow} onClearHistory={noAction}
         onOpenSettings={noAction} /></Profiler>
-      <Profiler id="search" onRender={(id) => commits.push(id)}><HistorySearchBox
-        ref={field}
-        t={(key) => translations[language][key as TranslationKey]}
-        liveSearch={search}
-        onClear={search.clear}
-        settled={settled}
-      /></Profiler>
+      <HistoryFilters filters={filters} t={t} locale={language}>
+        <Profiler id="search" onRender={(id) => commits.push(id)}><HistorySearchBox
+          ref={field}
+          t={t}
+          liveSearch={search}
+          onClear={search.clear}
+          settled={settled}
+        /></Profiler>
+      </HistoryFilters>
       {profile && <>
         <Profiler id="tabs" onRender={(id) => commits.push(id)}><TypeTabs t={t} value={null} onChange={noAction} /></Profiler>
         <Profiler id="preview" onRender={(id) => commits.push(id)}>
@@ -168,7 +175,8 @@ const Harness = ({
         <PreviewPanel key={preview.entry.id} ref={preview.panelRef} entry={preview.entry} t={t}
           query={preview.query} onSelection={(action, text) => used.push(`${action} selection ${text}`)} />
       )}
-      <p data-preview={panels.panel.kind === "preview" && preview.entry ? targetName(preview.entry) : undefined}>{preview.entry?.content ?? "Preview text"}</p>
+      <p data-preview={panels.panel.kind === "preview" && preview.entry ? targetName(preview.entry) : undefined}
+        data-highlight={preview.query}>{preview.entry?.content ?? "Preview text"}</p>
       <textarea aria-label="Editor" />
       <AppModal open={dialogOpen} onClose={noAction} ariaLabel="Open dialog"><button>Close</button></AppModal>
       <ConfirmDialog state={confirmDialog} confirmLabel={confirmDialog.confirmLabel ?? t("confirm")}
@@ -250,6 +258,52 @@ test.each([true, false])("browser shortcuts reach the recorder with developer sh
     expect(key(name, { metaKey: true, shiftKey: name === "C" }, recorder).defaultPrevented).toBe(true);
   }
   expect(received).toEqual(["C", "r", "f", "0"]);
+});
+
+const toggleFilters = () => key("ƒ", { metaKey: true, altKey: true, code: "KeyF" }, document.activeElement!);
+
+test("Tab changes category, Option+Command+F toggles filters and Escape there preserves the main search", () => {
+  mount();
+  edit("Notes");
+  advance(160);
+  act(() => input().focus());
+  key("ArrowDown", {}, input());
+  expect(picked()).toBe("clipboard-item-2");
+  key("Tab", {}, input());
+  expect(picked()).toBe("clipboard-item-1");
+  expect(document.activeElement).toBe(input());
+  toggleFilters();
+  expect(document.querySelector(".history-filter-panel")).not.toBeNull();
+  toggleFilters();
+  expect(document.querySelector(".history-filter-panel")).toBeNull();
+  toggleFilters();
+  const field = document.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  expect(field).not.toBeNull();
+  key("Escape", {}, field);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(input().value).toBe("Notes");
+});
+
+test("switching dates waits for current results and updates preview without changing its highlight words", () => {
+  mount();
+  edit("Notes");
+  advance(160);
+  key("ArrowDown", {}, input());
+  key("y", { metaKey: true }, input());
+  expect(previewed()).toBe("2");
+  for (const preset of [0, 1]) {
+    toggleFilters();
+    mount({ settled: false });
+    act(() => document.querySelectorAll<HTMLButtonElement>(".history-date-presets button")[preset].click());
+    expect(picked()).toBeUndefined();
+    toggleFilters();
+    mount();
+    expect(picked()).toBe("clipboard-item-1");
+    expect(previewed()).toBe("1");
+    expect(host.querySelector("p")!.dataset.highlight).toBe("Notes");
+    key("ArrowDown", {}, input());
+    expect(previewed()).toBe("2");
+  }
 });
 
 test.each(["favorites", "queue"] as const)("Tab and Space stay available on %s panel controls", (kind) => {
@@ -737,6 +791,20 @@ describe("the WebView keyboard listeners", () => {
     expect(picked()).toBe("clipboard-item-1");
     expect(host.querySelector("output")!.dataset.explicit).toBe("true");
     expect(used).toEqual(["remove 2", "remove 3"]);
+  });
+
+  test("restoring a row above a keyboard deletion's neighbor keeps its preview and paste target", () => {
+    mount();
+    key("ArrowUp", {}, input());
+    key("Backspace", { metaKey: true }, input());
+    mount({ rows: [items[1]] });
+    key("y", { metaKey: true }, input());
+    expect(previewed()).toBe("2");
+    mount();
+    expect(picked()).toBe("clipboard-item-2");
+    expect(previewed()).toBe("2");
+    key("Enter", {}, input());
+    expect(used).toEqual(["remove 1", "paste 2"]);
   });
 
   test("batch has no selection, changing tabs resets it and Command+Z uses only a supplied callback", () => {

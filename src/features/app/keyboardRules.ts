@@ -13,6 +13,7 @@ export interface KeyInput {
 
 export interface KeyContext {
   dialogOpen: boolean;
+  filtersOpen?: boolean;
   recordingHotkey?: boolean;
   settingFixedPosition?: boolean;
   /** Focus is in the search box. */
@@ -44,6 +45,7 @@ export type KeyAction =
   | { type: "escape" }
   | { type: "closeWindow" }
   | { type: "focusSearch" }
+  | { type: "toggleFilters" }
   | { type: "typeInSearch" }
   | { type: "spacePreview" }
   | { type: "togglePreview" }
@@ -84,6 +86,11 @@ export const resolveKey = (input: KeyInput, ctx: KeyContext): KeyAction => {
   const command = isCommand(input);
   const key = input.key.toLowerCase();
   const close = command && key === "w";
+  if (input.code === "KeyF" && input.metaKey && input.altKey && !input.ctrlKey && !input.shiftKey &&
+      !ctx.blocked && !ctx.recordingHotkey && ctx.panel !== "edit" && ctx.panel !== "translate" &&
+      (!ctx.dialogOpen || ctx.filtersOpen)) {
+    return input.repeat ? CONSUME : { type: "toggleFilters" };
+  }
   if (ctx.dialogOpen) return close ? CONSUME : IGNORE;
   if (close) {
     if (ctx.recordingHotkey) return IGNORE;

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { acquireBlurGuard, releaseBlurGuardWithRetry } from "../lib/focus";
 
@@ -8,6 +8,7 @@ export interface AppModalProps {
   children: ReactNode;
   theme?: string;
   panelClassName?: string;
+  panelStyle?: CSSProperties;
   overlayClassName?: string;
   closeOnOverlayClick?: boolean;
   closeOnEscape?: boolean;
@@ -38,6 +39,7 @@ const AppModal = ({
   children,
   theme,
   panelClassName = "",
+  panelStyle,
   overlayClassName = "",
   closeOnOverlayClick = true,
   closeOnEscape = closeOnOverlayClick,
@@ -154,6 +156,7 @@ const AppModal = ({
       <div
         ref={panelRef}
         className={panelClasses}
+        style={panelStyle}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"

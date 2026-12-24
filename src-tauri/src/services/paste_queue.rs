@@ -3,15 +3,17 @@ use crate::app::commands::hotkey_cmd::{
     registered_sequential_hotkey, sync_registered_hotkeys_on_main_thread,
 };
 use crate::app_state::{
-    OneShotClipboard, PasteQueue, PasteQueueState, SequentialItem, SequentialSessionKind,
+    PasteQueue, PasteQueueState, SequentialItem, SequentialSessionKind, SequentialSource,
     SessionHistory, SettingsState,
 };
-use crate::database::DbState;
+use crate::database::{is_text_type, DbState};
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
-use crate::infrastructure::macos_api::{clipboard as native, permissions, window};
+use crate::infrastructure::macos_api::{clipboard as native, clipboard::OneShotClipboard, permissions, window};
 use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, PasteHistoryChange};
-use crate::services::clipboard_ops::{self, PasteMode, PasteTarget, PASTE_LOCK};
+use crate::services::clipboard_ops::{
+    self, paste_format::PasteRequest, MissingFiles, PasteDestination, PasteMode, PasteTarget, PASTE_LOCK,
+};
 use crate::services::recording_pause::wall_clock_ms;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -21,6 +23,22 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 const IDLE_TIMEOUT_MS: i64 = 15 * 60 * 1000;
 const IDLE_CHECK_INTERVAL_MS: i64 = 30_000;
+const MAX_LINES: usize = 500;
+
+fn split_lines(entry: &ClipboardEntry) -> AppResult<Vec<&str>> {
+    if !is_text_type(&entry.content_type) {
+        return Err(AppError::Validation("content_unavailable".into()));
+    }
+    let lines: Vec<_> = entry.content.split(['\r', '\n'])
+        .filter(|line| !line.trim().is_empty())
+        .take(MAX_LINES + 1)
+        .collect();
+    match lines.len() {
+        0 | 1 => Err(AppError::Validation("sequential_lines_too_few".into())),
+        2..=MAX_LINES => Ok(lines),
+        _ => Err(AppError::Validation("sequential_lines_too_many".into())),
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +75,22 @@ impl PasteQueueState {
         self.kind = SequentialSessionKind::Inactive;
     }
 
+    fn begin_one_shot(&mut self, clipboard: OneShotClipboard) {
+        self.clear();
+        self.kind = SequentialSessionKind::OneShot;
+        self.recording_since = None;
+        self.one_shot_clipboard = Some(clipboard);
+    }
+
+    fn stop_collecting(&mut self) -> Option<()> {
+        if self.kind != SequentialSessionKind::Recording || self.items.is_empty() {
+            return None;
+        }
+        self.kind = SequentialSessionKind::OneShot;
+        self.recording_since = None;
+        Some(())
+    }
+
     fn push(&mut self, entry: &ClipboardEntry) {
         self.next_item_id += 1;
         let kind = entry.content_type.as_str();
@@ -72,7 +106,7 @@ impl PasteQueueState {
         };
         self.items.push_back(SequentialItem {
             queue_id: self.next_item_id,
-            identity: EntryIdentity::from_entry(entry),
+            source: SequentialSource::History { identity: EntryIdentity::from_entry(entry) },
             content_type: entry.content_type.clone(),
             preview,
             media_path: (matches!(kind, "image" | "video") && !entry.content.starts_with("data:"))
@@ -82,7 +116,25 @@ impl PasteQueueState {
         self.round_total += 1;
     }
 
-    fn collect(&mut self, entry: &ClipboardEntry, captured_at: Instant) -> bool {
+    fn push_lines(&mut self, lines: &[&str], timestamp: i64) {
+        for &text in lines {
+            self.next_item_id += 1;
+            self.items.push_back(SequentialItem {
+                queue_id: self.next_item_id,
+                source: SequentialSource::Line { text: text.into() },
+                content_type: "text".into(),
+                preview: capsule::first_line_preview(text),
+                media_path: None,
+                timestamp,
+            });
+        }
+        self.round_total += lines.len();
+    }
+
+    fn collect(&mut self, entry: &ClipboardEntry, captured_at: Instant) -> Option<bool> {
+        if self.kind != SequentialSessionKind::Recording || captured_at < self.recording_since? {
+            return None;
+        }
         let new_round = self
             .last_paste_at
             .is_some_and(|pasted_at| captured_at >= pasted_at);
@@ -90,7 +142,7 @@ impl PasteQueueState {
             self.clear();
         }
         self.push(entry);
-        new_round
+        Some(new_round)
     }
 
     fn consume_head(&mut self, pasted_at: Option<Instant>) {
@@ -105,14 +157,13 @@ impl PasteQueueState {
 
     fn finish_step(
         &mut self,
-        source: EntryIdentity,
         pasted_at: Option<Instant>,
-        deleted_from_history: bool,
+        deleted: Option<EntryIdentity>,
         skip_hotkey: Option<String>,
     ) -> SequentialNotice {
         self.consume_head(pasted_at);
-        if deleted_from_history {
-            self.remove_where(|item| item.identity == source);
+        if let Some(source) = deleted {
+            self.remove_history(|identity| identity == source);
         }
         if pasted_at.is_none() {
             let remaining = self.items.len();
@@ -142,6 +193,10 @@ impl PasteQueueState {
         self.items.retain(|item| !matches(item));
         self.round_total -= before - self.items.len();
         before != self.items.len()
+    }
+
+    fn remove_history(&mut self, matches: impl Fn(EntryIdentity) -> bool) -> bool {
+        self.remove_where(|item| item.source.identity().is_some_and(&matches))
     }
 
     fn reorder(&mut self, ids: &[u64]) -> bool {
@@ -263,18 +318,11 @@ pub async fn check_idle_after_wake(app: AppHandle) {
 }
 
 async fn restore(clipboard: Option<OneShotClipboard>) -> AppResult<()> {
-    let Some(OneShotClipboard {
-        before,
-        last_write: Some(count),
-    }) = clipboard
-    else {
+    let Some(clipboard) = clipboard.filter(OneShotClipboard::has_written) else {
         return Ok(());
     };
     tokio::time::sleep(Duration::from_millis(clipboard_ops::BATCH_RESTORE_DELAY_MS)).await;
-    if native::change_count() == count && native::is_own_change(count) {
-        native::restore_pasteboard(&before).map_err(AppError::Internal)?;
-    }
-    Ok(())
+    clipboard.restore().map_err(AppError::Internal)
 }
 
 fn get_entry(app: &AppHandle, identity: EntryIdentity) -> AppResult<Option<ClipboardEntry>> {
@@ -316,6 +364,16 @@ pub async fn start_sequential_session(app: AppHandle) {
     });
 }
 
+async fn prepare_one_shot(app: &AppHandle, generation: u64) -> AppResult<OneShotClipboard> {
+    let clipboard = OneShotClipboard::capture()
+        .ok_or_else(|| AppError::Validation("clipboard_snapshot_failed".into()))?;
+    if !crate::WINDOW_PINNED.load(Ordering::Relaxed) {
+        clipboard_ops::focus_for_paste(app, generation, PasteTarget::previous_app()).await?;
+        crate::NAVIGATION_ENABLED.store(false, Ordering::Relaxed);
+    }
+    Ok(clipboard)
+}
+
 #[tauri::command]
 pub async fn start_sequential_from_entries(
     app: AppHandle,
@@ -335,26 +393,45 @@ pub async fn start_sequential_from_entries(
     }) {
         restore(clipboard).await?;
     }
-    let before = clipboard_ops::capture_clipboard_snapshot()
-        .ok_or_else(|| AppError::Validation("clipboard_snapshot_failed".into()))?;
-
-    if !crate::WINDOW_PINNED.load(Ordering::Relaxed) {
-        clipboard_ops::handle_window_focus_for_paste(&app, generation).await?;
-        crate::NAVIGATION_ENABLED.store(false, Ordering::Relaxed);
-    }
+    let clipboard = prepare_one_shot(&app, generation).await?;
     update(&app, |queue| {
-        queue.clear();
-        queue.kind = SequentialSessionKind::OneShot;
-        queue.recording_since = None;
-        queue.one_shot_clipboard = Some(OneShotClipboard {
-            before,
-            last_write: None,
-        });
+        queue.begin_one_shot(clipboard);
         for entry in &entries {
             queue.push(entry);
         }
         Some(())
     });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_sequential_from_lines(app: AppHandle, entry: EntryIdentity) -> AppResult<()> {
+    let generation = window::panel_generation();
+    let _guard = PASTE_LOCK.lock().await;
+    let entry = crate::infrastructure::encryption::read_with_key(|| require_entry(&app, entry))
+        .map_err(|_| AppError::Validation("content_unavailable".into()))?;
+    let lines = split_lines(&entry)?;
+    let kind = app.state::<PasteQueue>().0.lock().unwrap().kind;
+    let clipboard = if kind == SequentialSessionKind::Inactive {
+        Some(prepare_one_shot(&app, generation).await?)
+    } else {
+        None
+    };
+    update(&app, |queue| {
+        if let Some(clipboard) = clipboard {
+            queue.begin_one_shot(clipboard);
+        }
+        queue.push_lines(&lines, entry.timestamp);
+        Some(())
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_sequential_collection(app: AppHandle) -> AppResult<()> {
+    let _guard = PASTE_LOCK.lock().await;
+    update(&app, PasteQueueState::stop_collecting)
+        .ok_or_else(|| AppError::Validation("sequential_queue_changed".into()))?;
     Ok(())
 }
 
@@ -429,9 +506,7 @@ pub async fn clear_sequential_queue(app: AppHandle) -> AppResult<()> {
 /// Callers hold PASTE_LOCK from the history change through queue reconciliation.
 pub async fn remove_deleted_items(app: &AppHandle, matches: impl Fn(EntryIdentity) -> bool) {
     if let Some(((), clipboard)) = update(app, |queue| {
-        queue
-            .remove_where(|item| matches(item.identity))
-            .then_some(())
+        queue.remove_history(matches).then_some(())
     }) {
         if let Err(error) = restore(clipboard).await {
             crate::error!("Restoring the clipboard: {error}");
@@ -447,7 +522,7 @@ pub async fn prune_deleted_items(app: &AppHandle) -> AppResult<()> {
         .unwrap()
         .items
         .iter()
-        .map(|item| item.identity)
+        .filter_map(|item| item.source.identity())
         .collect();
     let mut missing = HashSet::new();
     for identity in identities {
@@ -471,13 +546,13 @@ pub async fn reconcile_history(
             for item in queue
                 .items
                 .iter_mut()
-                .filter(|item| item.identity == source)
+                .filter(|item| item.source.identity() == Some(source))
             {
-                item.identity = saved;
+                item.source = SequentialSource::History { identity: saved };
                 changed = true;
             }
         }
-        let removed = queue.remove_where(|item| deleted.contains(&item.identity));
+        let removed = queue.remove_history(|identity| deleted.contains(&identity));
         (changed || removed).then_some(())
     }) {
         if let Err(error) = restore(clipboard).await {
@@ -498,12 +573,7 @@ pub fn on_captured(
     }
     let _guard = PASTE_LOCK.blocking_lock();
     let identity = EntryIdentity::from_entry(entry);
-    let recording = state
-        .0
-        .lock()
-        .unwrap()
-        .recording_since
-        .is_some_and(|started| captured_at >= started);
+    let recording = state.0.lock().unwrap().kind == SequentialSessionKind::Recording;
     let still_exists = if recording && !deleted.contains(&identity) {
         match get_entry(app, identity) {
             Ok(current) => current.is_some(),
@@ -516,13 +586,13 @@ pub fn on_captured(
         false
     };
     let change = update(app, |queue| {
-        let removed = queue.remove_where(|item| deleted.contains(&item.identity));
+        let removed = queue.remove_history(|identity| deleted.contains(&identity));
         if still_exists {
-            let new_round = queue.collect(entry, captured_at);
-            Some(Some((queue.items.len(), new_round)))
-        } else {
-            removed.then_some(None)
+            if let Some(new_round) = queue.collect(entry, captured_at) {
+                return Some(Some((queue.items.len(), new_round)));
+            }
         }
+        removed.then_some(None)
     });
     let Some((queued, clipboard)) = change else {
         return false;
@@ -542,9 +612,9 @@ pub fn on_captured(
 #[tauri::command]
 pub async fn paste_next_step(app: AppHandle) -> AppResult<()> {
     let generation = window::panel_generation();
-    let target = PasteTarget::for_sequential_paste();
+    let destination = clipboard_ops::resolve_paste_application();
     let _guard = PASTE_LOCK.lock().await;
-    let result = paste_next(&app, target, generation).await;
+    let result = paste_next(&app, &destination, generation).await;
     if let Err(error) = &result {
         let reason = match error {
             AppError::Validation(reason) if reason == "accessibility_permission_required" => {
@@ -553,12 +623,12 @@ pub async fn paste_next_step(app: AppHandle) -> AppResult<()> {
             AppError::Validation(reason) if reason == "sequential_release_modifiers" => "modifiers",
             _ => "paste",
         };
-        capsule::notify_sequential(&app, SequentialNotice::Failed { reason }, None);
+        capsule::notify_sequential(&app, SequentialNotice::Failed { reason }, None, 0);
     }
     result
 }
 
-async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> AppResult<()> {
+async fn paste_next(app: &AppHandle, destination: &PasteDestination, generation: u64) -> AppResult<()> {
     let state = app.state::<PasteQueue>();
     let Some(source) = state
         .0
@@ -566,9 +636,9 @@ async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> Ap
         .unwrap()
         .items
         .front()
-        .map(|item| item.identity)
+        .map(|item| item.source.clone())
     else {
-        capsule::notify_sequential(app, SequentialNotice::Empty, None);
+        capsule::notify_sequential(app, SequentialNotice::Empty, None, 0);
         return Ok(());
     };
 
@@ -579,60 +649,78 @@ async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> Ap
         return Err(error);
     }
 
-    if let Some(after) = prepare_queued_paste(app, &state, source, target, generation).await? {
-        return clipboard_ops::paste_to_target_and_then(target, after, PasteMode::Sequential, async {
-            finish_queue_step(app, &state, source, Some(Instant::now())).await
+    if let Some((after, missing)) = prepare_queued_paste(app, &state, &source, destination, generation).await? {
+        return clipboard_ops::paste_to_target_and_then(destination.target, after, PasteMode::Sequential, async {
+            finish_queue_step(app, &state, source.identity(), Some(Instant::now()), missing).await
         }).await;
     }
-    finish_queue_step(app, &state, source, None).await
+    finish_queue_step(app, &state, source.identity(), None, 0).await
 }
 
 async fn prepare_queued_paste(
-    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, target: PasteTarget, generation: u64,
-) -> AppResult<Option<isize>> {
-    let Some(entry) = get_entry(app, source)? else { return Ok(None) };
-    let content = &entry.content;
-    let kind = &entry.content_type;
-    if clipboard_ops::check_payload_files(content, kind).is_err() {
+    app: &AppHandle, state: &PasteQueue, source: &SequentialSource, destination: &PasteDestination, generation: u64,
+) -> AppResult<Option<(isize, usize)>> {
+    let entry;
+    let (content, kind, html) = match source {
+        SequentialSource::History { identity } => {
+            let Some(stored) = get_entry(app, *identity)? else { return Ok(None) };
+            entry = stored;
+            (entry.content.as_str(), entry.content_type.as_str(), entry.html_content.as_deref())
+        }
+        SequentialSource::Line { text } => (text.as_ref(), "text", None),
+    };
+    if clipboard_ops::inspect_payload_files(content, kind, MissingFiles::Skip).is_err() {
         return Ok(None);
     }
+    let target = destination.target;
     if matches!(target, PasteTarget::PreviousApp(_)) {
-        clipboard_ops::handle_window_focus_for_paste(app, generation).await?;
+        clipboard_ops::focus_for_paste(app, generation, target).await?;
     }
     clipboard_ops::ensure_paste_target_frontmost(target).await?;
     PasteMode::Sequential.wait_for_modifiers().await?;
-    let before = native::change_count();
-    let html = entry.html_content.as_deref();
+    // PASTE_LOCK 串行处理队列变动。读取剪贴板期间仍可查询队列快照。
+    let mut clipboard = state.0.lock().unwrap().one_shot_clipboard.take();
+    let mut before = None;
     let prepared = clipboard_ops::prepare_clipboard_payload(
+        &app.state::<DbState>(),
+        destination,
+        PasteRequest::Sequential,
         content,
         kind,
         html,
-        clipboard_ops::resolve_paste_with_format(content, kind, html, None),
-    )
-    .await;
+        MissingFiles::Skip,
+        || {
+            if let Some(clipboard) = clipboard.as_mut() {
+                before = Some(clipboard.before_write()
+                    .ok_or_else(|| AppError::Validation("clipboard_snapshot_failed".into()))?);
+            }
+            Ok(())
+        },
+    );
     let after = native::change_count();
-    if after != before && native::is_own_change(after) {
-        if let Some(clipboard) = state.0.lock().unwrap().one_shot_clipboard.as_mut() {
-            clipboard.last_write = Some(after);
-        }
+    if let (Some(clipboard), Some(before)) = (clipboard.as_mut(), before) {
+        clipboard.note_write(before);
     }
+    state.0.lock().unwrap().one_shot_clipboard = clipboard;
     match prepared {
-        Ok(()) => Ok(Some(after)),
-        Err(error) if clipboard_ops::check_payload_files(content, kind).is_ok() => Err(error),
-        Err(_) => Ok(None),
+        Ok(missing) => Ok(Some((after, missing))),
+        Err(AppError::Validation(code)) if code == "file_missing" => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
 async fn finish_queue_step(
-    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, pasted_at: Option<Instant>,
+    app: &AppHandle, state: &PasteQueue, source: Option<EntryIdentity>, pasted_at: Option<Instant>, missing: usize,
 ) -> AppResult<()> {
     let pasted = pasted_at.is_some();
-    let delete = pasted
-        && app
-            .state::<SettingsState>()
-            .delete_after_paste
-            .load(Ordering::Relaxed);
-    let history_before_notice = delete_queued_duplicate_before_notice(app, state, source, delete).await;
+    let delete = pasted && clipboard_ops::should_delete_after_paste(
+        app.state::<SettingsState>().delete_after_paste.load(Ordering::Relaxed),
+        missing > 0,
+    );
+    let history_before_notice = match source {
+        Some(identity) => delete_queued_duplicate_before_notice(app, state, identity, delete).await,
+        None => None,
+    };
     let deleted = matches!(
         &history_before_notice,
         Some(Ok(Some(PasteHistoryChange::Deleted)))
@@ -643,7 +731,7 @@ async fn finish_queue_step(
         registered_sequential_hotkey(app)
     };
     let ((progress, next), clipboard) = update(app, |queue| {
-        let progress = queue.finish_step(source, pasted_at, deleted, skip_hotkey);
+        let progress = queue.finish_step(pasted_at, source.filter(|_| deleted), skip_hotkey);
         let next = queue
             .items
             .front()
@@ -651,7 +739,7 @@ async fn finish_queue_step(
         Some((progress, next))
     })
     .expect("the step consumes one queue item");
-    capsule::notify_sequential(app, progress, next);
+    capsule::notify_sequential(app, progress, next, missing);
 
     let restoring = clipboard.is_some();
     if let Err(error) = restore(clipboard).await {
@@ -661,6 +749,7 @@ async fn finish_queue_step(
         if !restoring && history_before_notice.is_none() {
             tokio::time::sleep(Duration::from_millis(clipboard_ops::BATCH_STEP_DELAY_MS)).await;
         }
+        let Some(source) = source else { return Ok(()) };
         let _ = app.emit("queue-item-pasted", source.id);
         let history_update = match history_before_notice {
             Some(result) => result.map(|_| ()),
@@ -693,7 +782,7 @@ async fn delete_queued_duplicate_before_notice(
             .items
             .iter()
             .skip(1)
-            .any(|item| item.identity == source);
+            .any(|item| item.source.identity() == Some(source));
     // A database/session deletion can also remove the next queued occurrence.
     // Keep the target's read delay before deleting, then report the resulting queue.
     if resolve_duplicate_before_notice {

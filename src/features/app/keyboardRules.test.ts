@@ -35,6 +35,20 @@ const emptySearch: KeyContext = { ...search, emptySearch: true };
 const type = (input: KeyInput, ctx: KeyContext) => resolveKey(input, ctx).type;
 
 describe("main search and the selected card", () => {
+  test("Option+Command+F uses the physical key and only toggles its own dialog", () => {
+    const filter = key("ƒ", { metaKey: true, altKey: true, code: "KeyF" });
+    expect(type(filter, search)).toBe("toggleFilters");
+    expect(type(filter, { ...search, dialogOpen: true, filtersOpen: true })).toBe("toggleFilters");
+    expect(type(filter, { ...search, dialogOpen: true })).toBe("ignore");
+    expect(type(filter, { ...search, blocked: true })).toBe("ignore");
+    expect(type(filter, { ...search, recordingHotkey: true })).toBe("ignore");
+    for (const panel of ["edit", "translate"] as const) expect(type(filter, { ...search, panel })).toBe("ignore");
+    expect(type({ ...filter, repeat: true }, list)).toBe("consume");
+    expect(type({ ...filter, isComposing: true }, list)).toBe("ignore");
+    expect(type({ ...filter, code: "KeyD" }, list)).toBe("ignore");
+    expect(type({ ...filter, shiftKey: true }, list)).toBe("ignore");
+  });
+
   test("an empty search accepts preview and select-all, while typed text keeps its editing keys", () => {
     expect(type(key(" "), emptySearch)).toBe("spacePreview");
     expect(type(cmd("a"), emptySearch)).toBe("startBatchSelectAll");

@@ -95,6 +95,8 @@ pub(super) fn portable_database(snapshot: &Path, destination: &Path) -> Result<i
             json_each(m.tags) j WHERE m.favorite_id=s.id AND m.favorite_created_at=s.created_at AND sensitive_tag(j.value))"),
         ("saved_tags", "1"),
         ("entry_tags", "entry_id IN (SELECT id FROM main.clipboard_history)"),
+        ("history_copies", "EXISTS(SELECT 1 FROM main.clipboard_history h
+             WHERE h.id=s.entry_id AND h.created_at=s.entry_created_at)"),
         ("favorite_meta", "EXISTS(SELECT 1 FROM main.favorites f WHERE f.id=s.favorite_id AND f.created_at=s.favorite_created_at)"),
     ] {
         let mut statement = tx.prepare(&format!("PRAGMA main.table_info({table})"))?;
@@ -127,6 +129,17 @@ pub(super) fn rewrite(database: &Path, source: &Path, target: &Path) -> Result<(
     Ok(())
 }
 
+fn attachment_name(path: &Path, attachments: &Path) -> Option<PathBuf> {
+    // 旧数据库里可能仍是迁移前的目录。
+    let owned = path.strip_prefix(attachments).ok().or_else(|| {
+        path.ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case("attachments")))
+            .and_then(|dir| path.strip_prefix(dir).ok())
+    })?;
+    let name = owned.to_str().filter(|name| super::safe_relative(name))?;
+    Some(Path::new("attachments").join(name))
+}
+
 pub(super) fn media(
     conn: &Connection,
     root: &Path,
@@ -140,13 +153,24 @@ pub(super) fn media(
     }
     let mut files = BTreeSet::new();
     let attachments = root.join("attachments");
-    for table in ["clipboard_history", "favorites"] {
-        let condition = if excluded_by.is_some() {
+    if excluded_by.is_some() {
+        let mut pending = conn.prepare("SELECT path FROM main.pending_attachment_deletions")?;
+        for path in pending.query_map([], |row| row.get::<_, String>(0))? {
+            if let Some(name) = attachment_name(Path::new(&path?), &attachments) {
+                files.insert(name);
+            }
+        }
+    }
+    for table in ["clipboard_history", "favorites", "deleted_history"] {
+        if table == "deleted_history" && excluded_by.is_none() {
+            continue;
+        }
+        let condition = if excluded_by.is_some() && table != "deleted_history" {
             format!("WHERE id NOT IN (SELECT id FROM exported.{table})")
         } else {
             String::new()
         };
-        let external = if table == "clipboard_history" {
+        let external = if table != "favorites" {
             "is_external"
         } else {
             "0"
@@ -180,23 +204,7 @@ pub(super) fn media(
             )
             .map_err(|_| failure("backup_protected_media"))?
             {
-                // An older database can still name the previous data directory.
-                let owned = path
-                    .strip_prefix(&attachments)
-                    .ok()
-                    .or_else(|| {
-                        path.ancestors()
-                            .find(|a| {
-                                a.file_name()
-                                    .is_some_and(|v| v.eq_ignore_ascii_case("attachments"))
-                            })
-                            .and_then(|parent| path.strip_prefix(parent).ok())
-                    })
-                    .ok_or_else(|| failure("backup_invalid"))?;
-                if !owned.to_str().is_some_and(super::safe_relative) {
-                    return Err(failure("backup_invalid"));
-                }
-                files.insert(Path::new("attachments").join(owned));
+                files.insert(attachment_name(&path, &attachments).ok_or_else(|| failure("backup_invalid"))?);
             }
             if table == "favorites" && is_media {
                 let content = if excluded_by.is_some() {
@@ -238,9 +246,11 @@ pub(super) fn merge_local(stage: &Path, active: &Path) -> Result<()> {
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         if internal(&key) && key != WAKE_HOTKEY_MIGRATED {
+            // 原样保留本机设置，损坏的暂停状态由启动时的暂停逻辑处理。
+            let value = rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(1)?);
             tx.execute(
                 "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
-                (key, row.get::<_, String>(1)?),
+                (key, value),
             )?;
         }
     }

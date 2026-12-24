@@ -79,12 +79,12 @@ describe("counts", () => {
   test("the confirmation names pinned and out-of-view entries", () => {
     expect(batchDeleteMessage(t, { total: 3, pinned: 0, outsideView: 0 }).split("\n")).toEqual([
       "batch_delete_confirm:3:0",
-      "batch_delete_irreversible:{count}:{pinned}",
+      "history_undo_limit:{count}:{pinned}",
     ]);
     expect(batchDeleteMessage(t, { total: 5, pinned: 2, outsideView: 1 }).split("\n")).toEqual([
       "batch_delete_confirm_pinned:5:2",
       "batch_delete_outside:1:{pinned}",
-      "batch_delete_irreversible:{count}:{pinned}",
+      "history_undo_limit:{count}:{pinned}",
     ]);
   });
 });

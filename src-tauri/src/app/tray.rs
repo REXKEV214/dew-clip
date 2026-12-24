@@ -34,6 +34,7 @@ struct Labels {
     resume: String,
     resume_timed: String,
     paused_tooltip: String,
+    recording_state_not_saved: String,
     sequential_start: String,
     sequential_end: String,
     update_available: String,
@@ -147,6 +148,11 @@ fn rebuild_tray(app: &AppHandle, tray: &TrayIcon) -> tauri::Result<()> {
             pause.append(&MenuItem::with_id(app, option.menu_id(), &option.text, true, None::<&str>)?)?;
         }
         menu.append(&pause)?;
+    }
+    if status.save_failed {
+        menu.append(&MenuItem::with_id(
+            app, "recording_not_saved", &labels.recording_state_not_saved, false, None::<&str>,
+        )?)?;
     }
     let (id, label) = {
         let queue = app.state::<PasteQueue>();

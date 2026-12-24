@@ -462,7 +462,7 @@ where
             rewrite_text(&value, &source.join(folder), &destination.join(folder))
         })
     };
-    for table in ["clipboard_history", "favorites"] {
+    for table in ["clipboard_history", "deleted_history", "favorites"] {
         let mut statement = transaction
             .prepare(&format!("PRAGMA table_info({table})"))
             .map_err(|e| error("检查数据字段", e))?;
@@ -517,6 +517,8 @@ where
             }
         }
     }
+    crate::infrastructure::repository::clipboard_repo::copies::rewrite_paths(&transaction, source, destination)
+        .map_err(|e| error("更新复制来源路径", e))?;
     let has_queue: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_attachment_deletions')",
         [], |row| row.get(0),

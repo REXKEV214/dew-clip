@@ -75,7 +75,8 @@ let model: ReturnType<typeof useHistorySelection>;
 function Search({ items = documents, loaded = true, historyReady = true, ...changes }: SearchState) {
   const props = { ...options, ...changes };
   results = useFavoriteResults(props, items, loaded);
-  model = useHistorySelection(results.rows, props.search, props.typeFilter, historyReady && results.ready, props.batchMode);
+  const query = JSON.stringify([props.typeFilter, props.search, props.filtersActive]);
+  model = useHistorySelection(results.rows, query, historyReady && results.ready, props.batchMode);
   return null;
 }
 const render = (state: SearchState = {}) => act(() => root.render(<Search {...state} />));
@@ -133,7 +134,7 @@ function documentLibrary() {
   function SearchWindow({ search, open }: { search: string; open: boolean }) {
     library = useFavoriteLibrary(Boolean(search), open, read);
     results = useFavoriteResults({ ...options, search }, library.items, library.ready);
-    model = useHistorySelection(results.rows, search, null, results.ready, false);
+    model = useHistorySelection(results.rows, search, results.ready, false);
     const { pushToast, openConfirm, closeConfirm } = useOverlays(t);
     const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
     return open && <FavoritesPanel hidden={false} t={t} library={library}
@@ -189,9 +190,12 @@ function Panels() {
   const { pushToast, openConfirm, closeConfirm, confirmDialog, toasts } = useOverlays(t);
   const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
   actions = useFavoriteActions({ t, pushToast, requestRemoval, editItem: main.edit, onPasteFailed: console.error });
-  const selection = useHistorySelection(main.rows, search, null, main.ready, false);
-  preview = useEntryPreview({ items: main.rows, model: selection, favoritesRef, panels, enabled: true, sequentialActive: false });
-  const { failed } = usePasteActions({ t, pushToast, deleteAfterPaste: false, moveToTopAfterPaste: false, afterPaste: liveSearch.clear });
+  const selection = useHistorySelection(main.rows, search, main.ready, false);
+  preview = useEntryPreview({ items: main.rows, search, model: selection, favoritesRef, panels, enabled: true, sequentialActive: false });
+  const { failed } = usePasteActions({
+    t, pushToast, openConfirm, closeConfirm, hiddenAt: useRef(null),
+    deleteAfterPaste: false, moveToTopAfterPaste: false, afterPaste: liveSearch.clear,
+  });
   previewActions = usePreviewActions({ preview, panels, t, pushToast, onPasteFailed: failed });
   return <>
     <HistorySearchBox t={t} liveSearch={liveSearch} settled onClear={liveSearch.clear} />

@@ -66,7 +66,7 @@ export const batchDeleteMessage = (t: Translate, counts: SelectionCounts) => {
       .replace("{pinned}", String(counts.pinned)),
   ];
   if (counts.outsideView > 0) lines.push(t("batch_delete_outside").replace("{count}", String(counts.outsideView)));
-  lines.push(t("batch_delete_irreversible"));
+  lines.push(t("history_undo_limit"));
   return lines.join("\n");
 };
 

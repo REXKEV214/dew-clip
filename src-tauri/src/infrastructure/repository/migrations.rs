@@ -506,6 +506,10 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
     for (name, definition) in [
         ("preview", "TEXT NOT NULL DEFAULT ''"),
         ("html_content", "TEXT"),
+        ("source_app", "TEXT NOT NULL DEFAULT ''"),
+        ("source_app_path", "TEXT"),
+        ("use_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("is_external", "INTEGER NOT NULL DEFAULT 0"),
         ("image_width", "INTEGER"),
         ("image_height", "INTEGER"),
     ] {
@@ -525,6 +529,25 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS pending_attachment_deletions (
              path TEXT PRIMARY KEY,
              delete_after INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS deleted_history (
+             id INTEGER PRIMARY KEY,
+             batch_id INTEGER NOT NULL,
+             expires_at INTEGER NOT NULL,
+             entry_id INTEGER NOT NULL,
+             entry_tags TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_deleted_history_batch ON deleted_history(batch_id, expires_at);
+         CREATE INDEX IF NOT EXISTS idx_deleted_history_expiry ON deleted_history(expires_at);
+         CREATE TEMP TABLE IF NOT EXISTS deleted_session_history (
+             batch_id INTEGER NOT NULL,
+             expires_at INTEGER NOT NULL,
+             entry TEXT NOT NULL
+         );
+         CREATE TEMP TABLE IF NOT EXISTS history_restore_targets (
+             deleted_id INTEGER PRIMARY KEY,
+             target_id INTEGER NOT NULL,
+             merged INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS idx_history_media_content ON clipboard_history(content_type, content)
              WHERE content_type IN ('file','video');
@@ -546,7 +569,25 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
              WHERE f.id=favorite_id AND f.created_at=favorite_created_at);",
         encoded_history_filter()
     ))?;
-    Ok(())
+    // 按实际列名复制，旧库升级时的列顺序可能不同。临时表只存在于使用内存临时存储的写连接。
+    let mut missing = conn.prepare(
+        "SELECT printf('\"%w\"', name), printf('\"%w\"', type), dflt_value
+         FROM pragma_table_info('clipboard_history')
+         WHERE name <> 'id' AND name NOT IN (SELECT name FROM pragma_table_info('deleted_history'))",
+    )?;
+    let columns = missing.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+    })?.collect::<Result<Vec<_>>>()?;
+    drop(missing);
+    if !columns.is_empty() {
+        let tx = conn.unchecked_transaction()?;
+        for (name, kind, default) in columns {
+            let default = default.map(|value| format!(" DEFAULT {value}")).unwrap_or_default();
+            tx.execute(&format!("ALTER TABLE deleted_history ADD COLUMN {name} {kind}{default}"), [])?;
+        }
+        tx.commit()?;
+    }
+    super::clipboard_repo::copies::ensure_schema(conn)
 }
 
 fn has_column(conn: &Connection, table_name: &str, column_name: &str) -> Result<bool> {

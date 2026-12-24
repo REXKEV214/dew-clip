@@ -7,6 +7,7 @@ import { canPreview, entryIdFromCard, panelAfterPreview, useSpacePreview, type P
 
 interface PreviewOptions {
   items: PreviewEntry[];
+  search: string;
   model: ReturnType<typeof useHistorySelection>;
   panels: ReturnType<typeof useSidePanel>;
   favoritesRef: RefObject<FavoritesPanelHandle | null>;
@@ -14,11 +15,11 @@ interface PreviewOptions {
   sequentialActive: boolean;
 }
 
-export function useEntryPreview({ items, model, panels, favoritesRef, enabled, sequentialActive }: PreviewOptions) {
+export function useEntryPreview({ items, search, model, panels, favoritesRef, enabled, sequentialActive }: PreviewOptions) {
   const { requestedKind, open, closePreview, underPreview } = panels;
-  const { selection, search, ready, getSelectedIndex, setSelectedIndex, markReplacement } = model;
+  const { selection, query, ready, getSelectedIndex, setSelectedIndex, markReplacement } = model;
   const panelRef = useRef<PreviewPanelHandle>(null);
-  const shownSearch = useRef<string | null>(search);
+  const shownQuery = useRef<string | null>(query);
   const [preview, setPreview] = useState<PreviewEntry | null>(null);
   const fromFavorites = preview?.favoriteQuery !== undefined;
   const index = preview && !fromFavorites ? selectionIndex(items, selectionKey(preview)) : null;
@@ -34,7 +35,7 @@ export function useEntryPreview({ items, model, panels, favoritesRef, enabled, s
       if (current === null) return;
       setSelectedIndex(current);
     }
-    shownSearch.current = search;
+    shownQuery.current = query;
     setPreview(item);
     open("preview");
   };
@@ -74,13 +75,13 @@ export function useEntryPreview({ items, model, panels, favoritesRef, enabled, s
     }
     if (fromFavorites) return;
     const selected = getSelectedIndex();
-    if (shownSearch.current !== search) {
+    if (shownQuery.current !== query) {
       if (!ready) {
         // 等待期间退格回到原搜索词，也要重新跟随列表的选择。
-        shownSearch.current = null;
+        shownQuery.current = null;
         return;
       }
-      shownSearch.current = search;
+      shownQuery.current = query;
       if (selected === null) close();
       else select(selected);
     } else if (!entry || selected !== index || !selection.get()?.explicit) close();

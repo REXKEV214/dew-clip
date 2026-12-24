@@ -4,8 +4,10 @@ use crate::database::{
     DbState, PendingAttachments,
 };
 use crate::domain::models::{ClipboardEntry, EntryIdentity, EntryVersion};
+use crate::infrastructure::macos_api::clipboard::clipboard_file_references;
+use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
 use crate::services::clipboard::utils::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -262,6 +264,8 @@ impl PipelineStage for DiscoveryStage {
             note: String::new(),
             ocr_text: None,
             ocr_match: false,
+            session_copied_at: (!ctx.persistent).then_some(ctx.timestamp),
+            matched_copy: None,
             use_count: 0,
             is_external,
             pinned_order: 0,
@@ -766,14 +770,82 @@ fn complete_remote_images(job: RemoteImagesJob) {
     }
 }
 
-use crate::app::data_directory::session_storage_root;
+use crate::app::data_directory::{owns_session, session_storage_root};
 
-/// Delete session-only image files no session entry shows any more. Entries
-/// leave the session history in many ways (delete, clear, tag delete, the
-/// 500-item cap, paste-and-delete); sweeping by reference catches all of them.
-/// Run right after user deletes, and every 30 s by start_session_file_sweeper.
-pub fn sweep_session_files(app: &tauri::AppHandle) {
-    sweep_files(app, false);
+fn sweep_session_attachments(
+    repo: &SqliteClipboardRepository,
+    data_dir: &Path,
+    session: Option<&SessionHistory>,
+    clipboard_files: impl FnOnce() -> Option<Vec<String>>,
+) -> crate::error::AppResult<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = session_storage_root(data_dir);
+    let candidates = {
+        let history = session.map(|history| history.0.read().unwrap());
+        repo.unreferenced_session_files(&root, history.as_deref())?
+    };
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    // 不持有历史或数据库锁读取剪贴板。按文件身份比较，兼容路径别名和硬链接。
+    let Some(files) = clipboard_files() else { return Ok(()) };
+    let mut referenced = std::collections::HashSet::new();
+    for file in files {
+        let meta = match std::fs::metadata(file) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Ok(()),
+        };
+        referenced.insert((meta.dev(), meta.ino()));
+    }
+    let attachments = root.join("attachments");
+    if !owns_session(&root) || !attachments.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    for path in candidates {
+        if !crate::database::managed_attachment(&path, &attachments) {
+            continue;
+        }
+        let meta = path.symlink_metadata()?;
+        if meta.is_file() && !referenced.contains(&(meta.dev(), meta.ino())) {
+            SqliteClipboardRepository::remove_attachment_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn wait_for_attachment_writers<'a>(
+    writers: &'a std::sync::RwLock<()>,
+    root: &Path,
+    timeout: Duration,
+) -> Option<std::sync::RwLockWriteGuard<'a, ()>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        // 下载或编辑图片的线程可能已经释放写入锁，仍在提交文件引用。
+        match writers.try_write() {
+            Ok(guard) if !crate::database::media_writes_pending(root) => return Some(guard),
+            Ok(_) | Err(std::sync::TryLockError::WouldBlock) => {}
+            Err(std::sync::TryLockError::Poisoned(_)) => return None,
+        }
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+pub(crate) fn end_session_files(app: &AppHandle) {
+    crate::database::stop_attachment_writes();
+    let Some(data_dir) = crate::services::content_handler::app_data_dir(app) else { return };
+    let Some(db) = app.try_state::<DbState>() else { return };
+    let Some(_guard) = wait_for_attachment_writers(
+        &crate::database::ATTACHMENT_WRITERS, &session_storage_root(&data_dir), Duration::from_secs(1),
+    ) else {
+        crate::error!(">>> [ATTACHMENTS] Cannot confirm attachment writes have finished, skipping cleanup");
+        return;
+    };
+    if let Err(error) = sweep_session_attachments(&db.repo, &data_dir, None, clipboard_file_references) {
+        crate::error!(">>> [ATTACHMENTS] {error}");
+    }
 }
 
 pub(crate) fn sweep_files(app: &tauri::AppHandle, reconcile: bool) -> bool {
@@ -783,46 +855,33 @@ pub(crate) fn sweep_files(app: &tauri::AppHandle, reconcile: bool) -> bool {
     };
     let data_dir = app.state::<AppDataDir>().0.lock().unwrap().clone();
     let session = app.state::<SessionHistory>();
-    let session = session.0.read().unwrap();
     let db = app.state::<DbState>();
-    let conn = db.conn.lock().unwrap();
-    let root = session_storage_root(&data_dir);
-    let attachments = root.join("attachments");
-    let mut candidates = Vec::new();
-    if crate::app::data_directory::owns_session(&root)
-        && attachments.symlink_metadata().is_ok_and(|meta| meta.is_dir())
-    {
-        if let Ok(files) = std::fs::read_dir(attachments) {
-            for file in files.flatten() {
-                let path = file.path();
-                if file.file_type().is_ok_and(|kind| kind.is_file()) {
-                    candidates.push(path);
-                } else if file.file_type().is_ok_and(|kind| kind.is_dir()) && crate::database::is_image_backup_dir(&path) {
-                    if let Ok(children) = std::fs::read_dir(path) {
-                        candidates.extend(children.flatten().filter(|child| child.file_type().is_ok_and(|kind| kind.is_file())).map(|child| child.path()));
-                    }
-                }
-            }
-        }
-    }
-    let result = (|| {
-        if reconcile {
-            candidates.extend(db.repo.disk_reconciliation_candidates(&conn, &data_dir)?);
-        }
+    let persistent = (|| {
+        let session = session.0.read().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let candidates = if reconcile {
+            db.repo.disk_reconciliation_candidates(&conn, &data_dir)?
+        } else {
+            Vec::new()
+        };
         db.repo.sweep_attachment_deletions(&conn, &data_dir, candidates, session.iter())
     })();
-    if let Err(error) = result {
+    if let Err(error) = &persistent {
+        crate::error!(">>> [ATTACHMENTS] {error}");
+    }
+    if let Err(error) = sweep_session_attachments(&db.repo, &data_dir, Some(&session), clipboard_file_references) {
         crate::error!(">>> [ATTACHMENTS] {error}");
         return false;
     }
-    true
+    persistent.is_ok()
 }
 
-/// Startup: the previous run's session images are unreachable now; delete
-/// them, then keep sweeping while the app runs.
 pub fn start_session_file_sweeper(app: tauri::AppHandle) {
     crate::services::storage_manager::start_sweeper(app);
 }
+
+#[cfg(test)]
+mod session_file_tests;
 
 #[cfg(test)]
 mod copy_notice_tests {
@@ -1003,6 +1062,48 @@ mod copy_notice_tests {
 #[cfg(test)]
 mod dedup_tests {
     use super::*;
+
+    #[test]
+    fn copying_after_undo_updates_the_restored_entry_with_its_metadata() {
+        use crate::infrastructure::repository::{
+            clipboard_repo::{deletion::{delete_history, undo_deletion}, SqliteClipboardRepository},
+            settings_repo::SqliteSettingsRepository,
+            tag_repo::SqliteTagRepository,
+        };
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clipboard.db");
+        let conn = Arc::new(Mutex::new(crate::database::init_db(path.to_str().unwrap()).unwrap()));
+        let state = DbState {
+            repo: SqliteClipboardRepository::with_reader(conn.clone(), &path).unwrap(),
+            settings_repo: SqliteSettingsRepository::new(conn.clone()),
+            tag_repo: SqliteTagRepository::new(conn.clone()),
+            conn,
+        };
+        let conn = state.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,created_at,
+                 sort_at,preview,use_count,note)
+             VALUES('rich_text','copy','<b>copy</b>','Notes',10,10,10,'copy',2,'remember');",
+        ).unwrap();
+        let mut copy = state.repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap();
+        copy.id = 0;
+        copy.created_at = 20;
+        copy.timestamp = 20;
+        copy.sort_at = 20;
+        copy.note.clear();
+        let mut session = Default::default();
+        delete_history(&conn, &mut session, None).unwrap().unwrap();
+        let restored = undo_deletion(&state.repo, &conn, &mut session, None).unwrap();
+        let hash = calc_text_hash(&copy.content) as i64;
+        deduplicate_persistent(&state, &conn, &mut copy, Some(hash), false);
+        assert_eq!(EntryIdentity::from_entry(&copy), restored.identities[0]);
+        let saved = state.repo.save_with_conn(&conn, &copy, Some(dir.path()), Some(hash)).unwrap();
+        let entry = state.repo.get_entry_by_id_with_conn(&conn, saved).unwrap().unwrap();
+        assert_eq!((entry.id, entry.created_at, entry.use_count), (1, 10, 3));
+        assert_eq!(entry.note, "remember");
+        assert_eq!(entry.html_content, copy.html_content);
+    }
 
     #[test]
     fn finder_backup_keeps_its_filename_after_original_is_removed() {

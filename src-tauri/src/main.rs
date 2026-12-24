@@ -119,10 +119,14 @@ fn main() -> AppResult<()> {
             services::content_handler::open_content,
             services::content_handler::share_content,
             services::clipboard_ops::copy_to_clipboard,
+            services::clipboard_ops::paste_format::get_paste_target,
+            services::clipboard_ops::paste_format::get_paste_format_rules,
+            services::clipboard_ops::paste_format::set_paste_format_rule,
             services::clipboard_ops::paste_text,
             services::clipboard_ops::paste_entry_as_markdown,
             services::clipboard_ops::paste_image_text,
-            services::clipboard_ops::paste_batch,
+            services::clipboard_ops::batch::paste_batch,
+            services::clipboard_ops::batch::copy_batch,
             services::translate::translation_supported,
             services::translate::translation_status,
             services::translate::translate_text,
@@ -130,17 +134,22 @@ fn main() -> AppResult<()> {
             services::translate::save_translation_config,
             services::translate::test_translation_config,
             app::commands::get_clipboard_history,
+            app::commands::list_history_sources,
             app::commands::get_clipboard_list_entry,
             app::commands::search_clipboard_history,
             app::commands::delete_clipboard_entry,
             app::commands::delete_clipboard_entries,
             app::commands::get_clipboard_entry_states,
             app::commands::clear_clipboard_history,
+            app::commands::undo_history_deletion,
+            app::commands::get_pending_history_deletion,
             app::commands::get_clipboard_content,
             app::commands::set_sequential_hotkey,
             services::paste_queue::get_sequential_queue,
             services::paste_queue::start_sequential_session,
             services::paste_queue::start_sequential_from_entries,
+            services::paste_queue::start_sequential_from_lines,
+            services::paste_queue::stop_sequential_collection,
             services::paste_queue::stop_sequential_session,
             services::paste_queue::enqueue_sequential_entry,
             services::paste_queue::remove_sequential_entry,
@@ -242,6 +251,11 @@ fn main() -> AppResult<()> {
             app.run(|app_handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
                     use tauri::Manager;
+                    services::recording_pause::begin_exit(app_handle);
+                    // 先提交暂存的复制，再清理本次会话的图片。
+                    #[cfg(target_os = "macos")]
+                    services::clipboard::stop_clipboard_monitor(app_handle);
+                    services::clipboard::end_session_files(app_handle);
                     app::commands::thumbnail_cmd::sweep_session_previews(app_handle, true);
                     if let Some(positions) = app_handle.try_state::<app::window_positions::WindowPositions>() {
                         if let Err(error) = positions.flush() { error!("Flushing window settings: {error}"); }

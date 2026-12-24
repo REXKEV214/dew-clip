@@ -1,0 +1,40 @@
+import type { ConfirmDialogState, Translate } from "../../shared/types";
+
+export interface BatchPasteResult {
+  sent: number;
+  total: number;
+  stopReason: "paste_target_unavailable" | "paste_target_changed" | "clipboard_changed_during_paste" |
+    "accessibility_permission_required" | "file_missing" | "paste_keystroke_failed" | "clipboard_write_failed" | null;
+}
+
+export function batchStopMessage({ sent, stopReason }: BatchPasteResult, t: Translate) {
+  if (!stopReason) return null;
+  if (stopReason === "paste_target_unavailable") return t("batch_target_unavailable");
+  const key = stopReason === "paste_target_changed" ? "batch_target_changed" : "batch_stopped";
+  const suffix = sent === 0 ? "_none" : sent === 1 ? "_one" : "";
+  const message = t(key + suffix).replace("{sent}", String(sent));
+  if (stopReason === "paste_target_changed") return message;
+  const reason = stopReason === "accessibility_permission_required" ? "sequential_permission_hint" : stopReason;
+  return t(reason) + " " + message;
+}
+
+const PARTIAL_FILES = "[validation] files_partially_missing ";
+
+export function missingFilesConfirmation(
+  error: unknown, t: Translate, retry: (missing: string[]) => void
+): Omit<ConfirmDialogState, "show"> | null {
+  const detail = String(error);
+  if (!detail.startsWith(PARTIAL_FILES)) return null;
+  const paths: string[] = JSON.parse(detail.slice(PARTIAL_FILES.length));
+  const names = paths.slice(0, 4).map((path) => {
+    const name = Array.from(path.slice(path.lastIndexOf("/") + 1));
+    return name.length > 36 ? name.slice(0, 22).join("") + "…" + name.slice(-12).join("") : name.join("");
+  });
+  if (paths.length > names.length) names.push("…");
+  return {
+    title: t(paths.length === 1 ? "paste_missing_file_one" : "paste_missing_files").replace("{count}", String(paths.length)),
+    message: names.join("\n") + "\n\n" + t("paste_remaining_hint"),
+    confirmLabel: t("paste_remaining_files"),
+    onConfirm: () => retry(paths),
+  };
+}

@@ -5,6 +5,7 @@ import { cycleTypeFilter, isEditableEntry, type TypeFilter } from "../../shared/
 import type { useEntryPreview } from "../preview/useEntryPreview";
 import type { PreviewEntry } from "../preview/useSpacePreview";
 import type { SearchSelection } from "./SearchBox";
+import type { HistoryFiltersState } from "./useHistoryFilters";
 import { isBrowserFindSuppressed, isRecordingHotkey } from "../../shared/lib/blockBrowserAccelerators";
 import { resolveKey } from "./keyboardRules";
 
@@ -25,6 +26,7 @@ interface KeyboardOptions {
   menu?: (entry: PreviewEntry) => void;
   openFavorites?: () => void;
   undoDelete?: () => void;
+  filters?: Pick<HistoryFiltersState, "open" | "setOpen">;
   preview?: ReturnType<typeof useEntryPreview>;
   focusSearch: (selection: SearchSelection) => void;
   openSettings?: () => void;
@@ -104,6 +106,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
       const selectedIndex = current.selectedIndex;
       const action = resolveKey(event, {
         dialogOpen,
+        filtersOpen: current.filters?.open && document.querySelectorAll("[aria-modal='true']").length === 1,
         recordingHotkey: isRecordingHotkey(),
         settingFixedPosition: current.settingFixedPosition,
         inSearch,
@@ -152,6 +155,9 @@ export const useKeyboard = (options: KeyboardOptions) => {
           return;
         case "focusSearch":
           current.focusSearch("all");
+          return;
+        case "toggleFilters":
+          current.filters?.setOpen(open => !open);
           return;
         case "spacePreview":
         case "togglePreview":

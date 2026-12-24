@@ -1,6 +1,5 @@
 mod pipeline;
-pub(crate) use pipeline::sweep_files;
-pub use pipeline::{start_session_file_sweeper, sweep_session_files};
+pub(crate) use pipeline::{end_session_files, start_session_file_sweeper, sweep_files};
 mod utils;
 
 use crate::app_state::SettingsState;
@@ -8,7 +7,14 @@ pub use crate::database::DbState;
 #[cfg(target_os = "macos")]
 use crate::global_state::{copy_notice_generation, interrupt_copy_notices};
 #[cfg(target_os = "macos")]
-use crate::infrastructure::macos_api::{clipboard as native, window::get_active_app_snapshot};
+use crate::infrastructure::macos_api::{
+    clipboard as native, permissions::time_since_left_mouse_up, window::get_active_app_snapshot,
+};
+#[cfg(target_os = "macos")]
+use crate::services::clipboard_listener::{
+    selection::{Change, Content, ObservedCopy},
+    ClipboardMonitor,
+};
 
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -51,20 +57,9 @@ struct CaptureSnapshot {
 
 #[cfg(target_os = "macos")]
 impl CaptureSnapshot {
-    fn read(app: &AppHandle, count: isize, previous_count: isize) -> Result<Option<Self>, ()> {
+    fn read(app: &AppHandle, count: isize, previous_count: isize) -> Result<Change<Self>, ()> {
         let captured_at = std::time::Instant::now();
-        if native::change_count() != count {
-            return Err(());
-        }
-        if native::is_own_change(count) || native::is_clipboard_marked_private() {
-            return if native::change_count() == count {
-                interrupt_copy_notices();
-                Ok(None)
-            } else {
-                Err(())
-            };
-        }
-
+        let since_mouse_up = time_since_left_mouse_up();
         let generation = copy_notice_generation();
         let settings = app.state::<SettingsState>();
         let active_app = get_active_app_snapshot();
@@ -72,12 +67,17 @@ impl CaptureSnapshot {
         let capture_rich_text = settings.capture_rich_text.load(Ordering::Relaxed);
         let persistent = settings.persistent.load(Ordering::Relaxed);
         let capsule_enabled = settings.capsule_enabled.load(Ordering::Relaxed);
-        let files = native::get_clipboard_files();
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        let mut snapshot = Self {
+        let Some(formats) = native::read_capture(
+            count, MAX_PIPELINE_TEXT_BYTES, MAX_PIPELINE_HTML_BYTES, MAX_CAPTURE_IMAGE_BYTES,
+        )? else {
+            interrupt_copy_notices();
+            return Ok(Change::Baseline(Content::Private));
+        };
+        let snapshot = Self {
             observation: pipeline::CaptureObservation {
                 captured_at,
                 wall_timestamp: timestamp,
@@ -85,11 +85,11 @@ impl CaptureSnapshot {
                 generation,
                 capsule_enabled,
             },
-            files,
-            text: None,
-            html: None,
-            rtf: None,
-            image: None,
+            files: formats.files,
+            text: formats.text,
+            html: formats.html,
+            rtf: formats.rtf,
+            image: formats.image,
             source_app: active_app.app_name,
             source_app_path: active_app.process_path,
             timestamp,
@@ -97,28 +97,42 @@ impl CaptureSnapshot {
             capture_rich_text,
             persistent,
         };
-        if snapshot.files.is_none() {
-            snapshot.text =
-                native::get_clipboard_text().filter(|s| s.len() <= MAX_PIPELINE_TEXT_BYTES);
-            if capture_rich_text {
-                snapshot.html =
-                    native::get_clipboard_html().filter(|s| s.len() <= MAX_PIPELINE_HTML_BYTES);
-                snapshot.rtf = native::get_clipboard_rtf(MAX_PIPELINE_TEXT_BYTES);
-            }
-            snapshot.image = native::get_clipboard_image_bytes(MAX_CAPTURE_IMAGE_BYTES);
+        if formats.own {
+            interrupt_copy_notices();
         }
-        if native::is_clipboard_marked_private() {
-            return if native::change_count() == count {
-                interrupt_copy_notices();
-                Ok(None)
-            } else {
-                Err(())
-            };
+        Ok(snapshot.into_change(since_mouse_up, formats.own, formats.complete))
+    }
+
+    fn into_change(
+        mut self, since_mouse_up: Option<std::time::Duration>, own: bool, complete: bool,
+    ) -> Change<Self> {
+        let content = if complete {
+            Content::fingerprint(
+                self.files.as_deref(), self.text.as_deref(), self.html.as_deref(),
+                self.rtf.as_deref(), self.image.as_ref(),
+            )
+        } else {
+            Content::Unknown
+        };
+        if own {
+            return Change::Baseline(content);
         }
-        if native::change_count() != count {
-            return Err(());
+        // 比较写回时要看全部格式，暂存和保存只保留用户允许采集的部分。
+        if self.files.is_some() {
+            self.text = None;
+            self.image = None;
         }
-        Ok(Some(snapshot))
+        if self.files.is_some() || !self.capture_rich_text {
+            self.html = None;
+            self.rtf = None;
+        }
+        Change::Copy(ObservedCopy {
+            content,
+            captured_at: self.observation.captured_at,
+            since_mouse_up,
+            change_count_delta: self.observation.change_count_delta,
+            payload: self,
+        })
     }
 
     fn into_data(&mut self) -> Option<ClipboardData> {
@@ -180,16 +194,17 @@ pub fn start_clipboard_monitor(app: AppHandle) {
     #[cfg(target_os = "macos")]
     {
         let snapshot_app = app.clone();
+        let pipeline_app = app.clone();
         let mut last_timestamp = 0;
         let mut pipeline = ClipboardPipeline::new();
-        crate::services::clipboard_listener::listen_clipboard(
+        let monitor = crate::services::clipboard_listener::listen_clipboard(
             move |count, previous_count| {
-                let mut snapshot = CaptureSnapshot::read(&snapshot_app, count, previous_count)?;
-                if let Some(snapshot) = &mut snapshot {
-                    snapshot.timestamp = snapshot.timestamp.max(last_timestamp + 1);
-                    last_timestamp = snapshot.timestamp;
+                let mut change = CaptureSnapshot::read(&snapshot_app, count, previous_count)?;
+                if let Change::Copy(copy) = &mut change {
+                    copy.payload.timestamp = copy.payload.timestamp.max(last_timestamp + 1);
+                    last_timestamp = copy.payload.timestamp;
                 }
-                Ok(snapshot)
+                Ok(change)
             },
             move |mut snapshot| {
                 let Some(data) = snapshot.into_data().filter(payload_within_limits) else {
@@ -197,7 +212,7 @@ pub fn start_clipboard_monitor(app: AppHandle) {
                     return;
                 };
                 let mut context = PipelineContext::new(
-                    app.clone(),
+                    pipeline_app.clone(),
                     data,
                     snapshot.source_app,
                     snapshot.source_app_path,
@@ -208,11 +223,18 @@ pub fn start_clipboard_monitor(app: AppHandle) {
                 pipeline.execute(&mut context);
             },
         );
+        app.manage(monitor);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
 }
 
+#[cfg(target_os = "macos")]
+pub fn stop_clipboard_monitor(app: &AppHandle) {
+    if let Some(monitor) = app.try_state::<std::sync::Arc<ClipboardMonitor<CaptureSnapshot>>>() {
+        monitor.stop();
+    }
+}
 
 
 pub use pipeline::{ClipboardData, ClipboardPipeline, PipelineContext};
@@ -258,6 +280,8 @@ fn payload_within_limits(data: &ClipboardData) -> bool {
 #[cfg(test)]
 mod capture_tests {
     use super::*;
+    use crate::services::clipboard_listener::selection::SelectionFilter;
+    use std::time::{Duration, Instant};
 
     fn observation() -> pipeline::CaptureObservation {
         pipeline::CaptureObservation {
@@ -267,6 +291,54 @@ mod capture_tests {
             generation: 0,
             capsule_enabled: true,
         }
+    }
+
+    #[test]
+    fn delayed_capture_keeps_original_metadata_and_compares_formats_before_applying_settings() {
+        let start = Instant::now();
+        let snapshot = |captured_at, app: &str, html: &str| CaptureSnapshot {
+            observation: pipeline::CaptureObservation {
+                captured_at,
+                wall_timestamp: 1250,
+                change_count_delta: 2,
+                generation: 7,
+                capsule_enabled: true,
+            },
+            files: None,
+            text: Some("资料".into()),
+            html: Some(html.to_string()),
+            rtf: None,
+            image: None,
+            source_app: app.to_string(),
+            source_app_path: Some(format!("/Applications/{app}.app")),
+            timestamp: 1251,
+            capture_files: true,
+            capture_rich_text: false,
+            persistent: false,
+        };
+        let mouse = Some(Duration::from_millis(35));
+        let mut filter = SelectionFilter::new();
+        let original = snapshot(start, "DewClip", "<a href='/docs'>资料</a>");
+        assert!(filter.observe(original.into_change(None, true, true)).is_empty());
+        let at = start + Duration::from_secs(1);
+        let external = snapshot(at, "Chrome", "<a href='/news'>资料</a>");
+        assert!(filter.observe(external.into_change(mouse, false, true)).is_empty());
+        let mut saved = filter.flush_due(at + Duration::from_millis(250)).unwrap();
+        assert_eq!(saved.observation.captured_at, at);
+        assert_eq!(saved.observation.wall_timestamp, 1250);
+        assert_eq!(saved.timestamp, 1251);
+        assert_eq!(saved.observation.change_count_delta, 2);
+        assert_eq!(saved.observation.generation, 7);
+        assert!(saved.observation.capsule_enabled);
+        assert_eq!(saved.source_app, "Chrome");
+        assert_eq!(saved.source_app_path.as_deref(), Some("/Applications/Chrome.app"));
+        assert!(!saved.persistent);
+        assert!(matches!(saved.into_data(), Some(ClipboardData::Text(text)) if text == "资料"));
+
+        let later = at + Duration::from_secs(1);
+        let incomplete = snapshot(later, "Chrome", "<a href='/news'>资料</a>");
+        assert!(filter.observe(incomplete.into_change(mouse, false, false)).is_empty());
+        assert!(filter.flush_due(later + Duration::from_millis(250)).is_some());
     }
 
     #[test]

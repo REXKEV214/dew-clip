@@ -165,7 +165,8 @@ pub(super) fn export(root: &Path, target: &Path) -> Result<Manifest> {
         return Err(failure("backup_media"));
     }
     let public = inventory_names(root, public, &paths)?;
-    let private = inventory_names(
+    // 在同一份快照中找出受保护的媒体和待删除的附件，包括这些文件的硬链接。
+    let excluded = inventory_names(
         root,
         crate::infrastructure::encryption::read_with_key(|| {
             database::media(&database::read(&raw_db)?, root, Some(&db))
@@ -192,7 +193,7 @@ pub(super) fn export(root: &Path, target: &Path) -> Result<Manifest> {
     )?;
     io::copy(&mut File::open(db)?, &mut zip)?;
     for (name, metadata) in paths {
-        if !owned_by(&private, &name) || owned_by(&public, &name) {
+        if !owned_by(&excluded, &name) || owned_by(&public, &name) {
             add_media(&mut zip, root, &name, &metadata)?;
         }
     }

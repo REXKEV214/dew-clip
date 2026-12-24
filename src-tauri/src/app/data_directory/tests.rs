@@ -63,6 +63,9 @@ fn requested_move_snapshots_latest_wal_and_rewrites_owned_paths() {
         [background.to_str().unwrap()],
     ).unwrap();
     conn.execute("INSERT INTO pending_attachment_deletions VALUES (?1, 120000)", [image_path]).unwrap();
+    let app = source.join("favorites/saved/Editor.app");
+    conn.execute("UPDATE clipboard_history SET source_app_path=?1 WHERE id=1", [app.to_str().unwrap()]).unwrap();
+    crate::infrastructure::repository::migrations::migrate_storage(&conn).unwrap();
     assert!(!config.join("datapath.txt").exists());
     let moved = apply_requested_move(&config, &source).unwrap().unwrap();
     assert_eq!(moved, target.canonicalize().unwrap());
@@ -90,6 +93,10 @@ fn requested_move_snapshots_latest_wal_and_rewrites_owned_paths() {
         expected_path.to_str().unwrap()
     );
     assert_eq!(read_text("SELECT content FROM favorites"), favorite_path);
+    let moved_app = moved.join("favorites/saved/Editor.app");
+    assert_eq!(read_text("SELECT source_key FROM history_copies WHERE entry_id=1"), moved_app.to_str().unwrap());
+    assert_eq!(read_text("SELECT source_app_path FROM clipboard_history WHERE id=1"), moved_app.to_str().unwrap());
+    assert_eq!(read_text("SELECT source_key FROM history_copies WHERE entry_id=2"), "Notes");
     assert_eq!(
         std::fs::read(moved.join("favorites").join(favorite_path)).unwrap(),
         b"favorite attachment"
@@ -104,6 +111,46 @@ fn requested_move_snapshots_latest_wal_and_rewrites_owned_paths() {
     assert_eq!(std::fs::read(expected_path).unwrap(), b"attachment");
     assert_eq!(std::fs::read(image).unwrap(), b"attachment");
     assert_eq!(conn.query_row("SELECT count(*) FROM clipboard_history", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+}
+
+#[test]
+fn undo_after_a_directory_move_restores_the_new_image_and_rich_text_paths() {
+    use crate::infrastructure::repository::clipboard_repo::{
+        deletion::{delete_history, undo_deletion}, SqliteClipboardRepository,
+    };
+    use std::sync::{Arc, Mutex};
+    let folder = Folder::new();
+    let source = folder.default_path();
+    let target = folder.custom_path();
+    let config = folder.0.join("config");
+    for path in [&source, &target, &config] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let path = source.join("attachments/img_1.png");
+    std::fs::create_dir(source.join("attachments")).unwrap();
+    std::fs::write(&path, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    let writer = crate::database::init_db(source.join("clipboard.db").to_str().unwrap()).unwrap();
+    let html = |path: &Path| format!("<img src=\"file://{}\">", path.display());
+    writer.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview,is_external)
+         VALUES('image',?1,?2,'Preview',1,'Image',1)",
+        rusqlite::params![path.to_str().unwrap(), html(&path)],
+    ).unwrap();
+    let mut session = Default::default();
+    let deletion = delete_history(&writer, &mut session, None).unwrap().unwrap();
+    drop(writer);
+    request_move(&config, &source, &target).unwrap();
+    let moved = apply_requested_move(&config, &source).unwrap().unwrap();
+    let conn = crate::database::init_db(moved.join("clipboard.db").to_str().unwrap()).unwrap();
+    let writer = Arc::new(Mutex::new(conn));
+    let repo = SqliteClipboardRepository::new(writer.clone());
+    let conn = writer.lock().unwrap();
+    undo_deletion(&repo, &conn, &mut session, Some(deletion.pending.undo_id)).unwrap();
+    let restored = repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap();
+    let expected = moved.join("attachments/img_1.png");
+    assert_eq!(restored.content, expected.to_str().unwrap());
+    assert_eq!(restored.html_content, Some(html(&expected)));
+    assert_eq!(std::fs::read(expected).unwrap(), std::fs::read(path).unwrap());
 }
 
 #[test]

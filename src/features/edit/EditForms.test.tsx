@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync, statSync } from "node:fs";
-import { act, createRef, useLayoutEffect } from "react";
+import { act, createRef, useLayoutEffect, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
@@ -39,7 +39,7 @@ function Panel({ kind, initial }: { kind: "edit" | "translate"; initial: string 
   useLayoutEffect(() => { open(kind); }, [kind, open]);
   const { pushToast, toasts, openConfirm, closeConfirm, confirmDialog } = useOverlays(t);
   const settings = { t, pushToast, deleteAfterPaste: true, moveToTopAfterPaste: true };
-  const { failed } = usePasteActions({ ...settings, afterPaste: close });
+  const { failed } = usePasteActions({ ...settings, openConfirm, closeConfirm, hiddenAt: useRef(null), afterPaste: close });
   const windowClose = useWindowClose({
     t, blocked: hasOpenDialog, hasUnsavedChanges: () => Boolean(edit.current?.hasUnsavedChanges() ||
       translation.current?.hasUnsavedChanges()), hideWindow: close, openConfirm, closeConfirm,
