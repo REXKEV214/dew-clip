@@ -898,8 +898,9 @@ pub async fn paste_favorite(
     created_at: Option<i64>,
     plain: Option<bool>,
     copy_only: Option<bool>,
+    confirmed_missing: Option<Vec<String>>,
 ) -> AppResult<()> {
-    use crate::services::clipboard_ops::{paste_format::PasteRequest, resolve_paste_application};
+    use crate::services::clipboard_ops::resolve_paste_application;
     let generation = crate::infrastructure::macos_api::window::panel_generation();
     let destination = resolve_paste_application();
     let handle = app_handle.clone();
@@ -923,11 +924,9 @@ pub async fn paste_favorite(
         &content,
         &favorite.content_type,
         favorite.html_content.as_deref(),
-        if copy_only == Some(true) {
-            PasteRequest::Copy
-        } else {
-            PasteRequest::Favorite { plain: plain == Some(true) }
-        },
+        copy_only == Some(true),
+        plain == Some(true),
+        confirmed_missing.as_deref(),
         generation,
     )
     .await
