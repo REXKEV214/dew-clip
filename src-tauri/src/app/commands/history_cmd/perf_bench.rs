@@ -37,8 +37,9 @@ fn ms(duration: Duration) -> f64 {
 
 fn seed_copies(conn: &rusqlite::Connection) {
     conn.execute_batch(
-        "INSERT INTO history_copies(entry_id,entry_created_at,slot,source_key,source_app,copied_at,is_first)
-         SELECT id,created_at,(created_at + delta)/900000,source_app_path,source_app,created_at+delta,delta=0
+        "INSERT INTO history_copies(entry_id,entry_created_at,slot,source_key,source_app,copied_at,first_copied_at)
+         SELECT id,created_at,(created_at + delta)/900000,source_app_path,source_app,created_at+delta,
+                CASE WHEN delta=0 THEN created_at END
          FROM clipboard_history CROSS JOIN (
              SELECT 0 AS delta UNION ALL SELECT 86400000 UNION ALL SELECT 172800000 UNION ALL SELECT 259200000
          )",

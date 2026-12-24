@@ -129,96 +129,114 @@ pub(super) fn rewrite(database: &Path, source: &Path, target: &Path) -> Result<(
     Ok(())
 }
 
-fn attachment_name(path: &Path, attachments: &Path) -> Option<PathBuf> {
-    // 旧数据库里可能仍是迁移前的目录。
-    let owned = path.strip_prefix(attachments).ok().or_else(|| {
-        path.ancestors()
-            .find(|dir| dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case("attachments")))
-            .and_then(|dir| path.strip_prefix(dir).ok())
-    })?;
-    let name = owned.to_str().filter(|name| super::safe_relative(name))?;
-    Some(Path::new("attachments").join(name))
+// 仅在导出的副本里修正旧目录路径。恢复时只检查压缩包内的引用，不查找本机文件。
+pub(super) fn export_media(database: &Path, root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let mut conn = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = conn.transaction()?;
+    let files = media(&tx, Some(root))?;
+    tx.commit()?;
+    Ok(files)
 }
 
-pub(super) fn media(
-    conn: &Connection,
-    root: &Path,
-    excluded_by: Option<&Path>,
-) -> Result<BTreeSet<PathBuf>> {
-    if let Some(exported) = excluded_by {
-        conn.execute(
-            "ATTACH DATABASE ? AS exported",
-            [exported.to_str().ok_or_else(|| failure("backup_invalid"))?],
-        )?;
+fn repair_attachment_path(content: Option<&mut String>, html: Option<&mut String>, old: &Path, current: &Path) {
+    if let Some(paths) = content {
+        let target = current.to_string_lossy();
+        // 单张图片的访达原名可以含换行。文件列表只改完整的一行，避免误改同名前缀的其他文件。
+        if Path::new(paths.as_str()) == old {
+            *paths = target.into_owned();
+        } else {
+            *paths = paths.split('\n').map(|line| {
+                if Path::new(line.trim()) == old { target.as_ref() } else { line }
+            }).collect::<Vec<_>>().join("\n");
+        }
     }
-    let mut files = BTreeSet::new();
-    let attachments = root.join("attachments");
-    if excluded_by.is_some() {
-        let mut pending = conn.prepare("SELECT path FROM main.pending_attachment_deletions")?;
-        for path in pending.query_map([], |row| row.get::<_, String>(0))? {
-            if let Some(name) = attachment_name(Path::new(&path?), &attachments) {
-                files.insert(name);
+    if let Some(html) = html {
+        for (from, to) in super::super::data_directory::path_replacements(old, current) {
+            // 同一篇富文本里也可能有同名前缀的图片。只替换完整路径，保留网址参数和图片标记。
+            let ranges: Vec<_> = html.rmatch_indices(&from).filter_map(|(start, text)| {
+                let end = start + text.len();
+                let suffix = html[end..].trim_start();
+                (suffix.starts_with(['"', '\'', '?', '#', '>']) || suffix.starts_with("-->"))
+                    .then_some(start..end)
+            }).collect();
+            for range in ranges {
+                html.replace_range(range, &to);
             }
         }
     }
-    for table in ["clipboard_history", "favorites", "deleted_history"] {
-        if table == "deleted_history" && excluded_by.is_none() {
-            continue;
-        }
-        let condition = if excluded_by.is_some() && table != "deleted_history" {
-            format!("WHERE id NOT IN (SELECT id FROM exported.{table})")
-        } else {
-            String::new()
-        };
-        let external = if table != "favorites" {
-            "is_external"
-        } else {
-            "0"
-        };
+}
+
+pub(super) fn media(conn: &Connection, export_root: Option<&Path>) -> Result<BTreeSet<PathBuf>> {
+    let root = export_root.unwrap_or_else(|| Path::new(ARCHIVE_ROOT));
+    let attachments = root.join("attachments");
+    let favorites = root.join("favorites");
+    let mut files = BTreeSet::new();
+    for table in ["clipboard_history", "favorites"] {
+        let external = if table == "favorites" { "0" } else { "is_external" };
         let mut stmt = conn.prepare(&format!(
-            "SELECT content_type,content,html_content,{external} FROM main.{table} {condition}"
+            "SELECT id,CASE WHEN {external} OR content_type IN ('image','file','video','audio')
+                            THEN content END,html_content FROM {table}"
         ))?;
         let mut rows = stmt.query([])?;
+        let mut repairs = Vec::new();
         while let Some(row) = rows.next()? {
-            let kind: String = row.get(0)?;
-            let is_media = matches!(kind.as_str(), "image" | "file" | "video" | "audio")
-                || row.get::<_, bool>(3)?;
-            let content = if is_media {
-                row.get::<_, String>(1)?
-            } else {
-                String::new()
-            };
-            let html: Option<String> = row.get(2)?;
-            for path in SqliteClipboardRepository::attachment_paths(
-                &content,
-                html.as_deref(),
-                is_media,
-                |path| {
-                    path.starts_with(&attachments)
-                        || (excluded_by.is_some()
-                            && path.ancestors().any(|a| {
-                                a.file_name()
-                                    .is_some_and(|v| v.eq_ignore_ascii_case("attachments"))
-                            }))
-                },
-            )
-            .map_err(|_| failure("backup_protected_media"))?
-            {
-                files.insert(attachment_name(&path, &attachments).ok_or_else(|| failure("backup_invalid"))?);
+            let mut content: Option<String> = row.get(1)?;
+            let mut html: Option<String> = row.get(2)?;
+            if content.is_none() && html.is_none() {
+                continue;
             }
-            if table == "favorites" && is_media {
-                let content = if excluded_by.is_some() {
-                    encryption::decrypt_stored_value(&content)
-                        .map_err(|_| failure("backup_protected_media"))?
-                } else {
-                    content
-                };
-                for name in content.lines() {
-                    if !super::safe_relative(name) {
-                        return Err(failure("backup_invalid"));
+            if table == "favorites" {
+                if let Some(names) = &content {
+                    for name in names.lines() {
+                        if !super::safe_relative(name) {
+                            return Err(failure("backup_invalid"));
+                        }
+                        files.insert(Path::new("favorites").join(name));
                     }
-                    files.insert(Path::new("favorites").join(name));
                 }
+            }
+            let paths = SqliteClipboardRepository::plain_attachment_paths(
+                content.as_deref().unwrap_or_default(),
+                html.as_deref(),
+                content.is_some(),
+                Path::is_absolute,
+            ).map_err(|_| failure("backup_media"))?;
+            let mut changed = false;
+            for path in paths {
+                let current = if path.starts_with(&attachments) {
+                    path
+                } else if path.starts_with(&favorites) {
+                    // 直接引用常用文件的历史可能比常用内容保留更久。
+                    if export_root.is_none() || !path.is_file() {
+                        continue;
+                    }
+                    path
+                } else {
+                    // 迁移后旧目录可能仍在，备份只收当前目录里的副本。
+                    let Some(data_dir) = export_root else { continue };
+                    let Some(found) = crate::database::resolve_current_attachment(&path, data_dir) else {
+                        continue;
+                    };
+                    repair_attachment_path(content.as_mut(), html.as_mut(), &path, &found);
+                    changed = true;
+                    found
+                };
+                let name = current.strip_prefix(root)?;
+                if name == Path::new("attachments") || !name.to_str().is_some_and(super::safe_relative) {
+                    return Err(failure("backup_invalid"));
+                }
+                files.insert(name.to_owned());
+            }
+            if changed {
+                repairs.push((row.get::<_, i64>(0)?, content, html));
+            }
+        }
+        if !repairs.is_empty() {
+            let mut update = conn.prepare(&format!(
+                "UPDATE {table} SET content=coalesce(?2,content),html_content=?3 WHERE id=?1"
+            ))?;
+            for repair in repairs {
+                update.execute(repair)?;
             }
         }
     }
@@ -234,7 +252,7 @@ pub(super) fn merge_local(stage: &Path, active: &Path) -> Result<()> {
     if schema(&restored)? != super::SCHEMA_VERSION {
         return Err(failure("backup_schema"));
     }
-    for path in media(&restored, Path::new(ARCHIVE_ROOT), None)? {
+    for path in media(&restored, None)? {
         let path = stage.join(path);
         if !path.canonicalize()?.starts_with(stage.canonicalize()?) {
             return Err(failure("backup_media"));

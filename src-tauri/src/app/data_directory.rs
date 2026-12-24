@@ -389,7 +389,7 @@ fn redirected_directory(default: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn rewrite_text(value: &str, source: &Path, destination: &Path) -> String {
+pub(super) fn path_replacements(source: &Path, destination: &Path) -> [(String, String); 3] {
     let old = source.to_string_lossy();
     let new = destination.to_string_lossy();
     let encoded = |s: &str| {
@@ -398,15 +398,19 @@ fn rewrite_text(value: &str, source: &Path, destination: &Path) -> String {
             .collect::<Vec<_>>()
             .join("/")
     };
-    let mut result = value.to_owned();
-    for (from, to) in [
+    [
         (old.to_string(), new.to_string()),
         (encoded(&old), encoded(&new)),
         (
             urlencoding::encode(&old).into_owned(),
             urlencoding::encode(&new).into_owned(),
         ),
-    ] {
+    ]
+}
+
+fn rewrite_text(value: &str, source: &Path, destination: &Path) -> String {
+    let mut result = value.to_owned();
+    for (from, to) in path_replacements(source, destination) {
         if result == from {
             result = to;
         } else {

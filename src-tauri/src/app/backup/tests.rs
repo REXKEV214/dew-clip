@@ -89,9 +89,9 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
     let target = tmp.path().join("archive.zip");
     writer.execute_batch(
         "UPDATE clipboard_history SET created_at=timestamp, sort_at=timestamp;
-         INSERT INTO history_copies(entry_id,entry_created_at,slot,source_key,source_app,copied_at,is_first)
-         VALUES (1,11,0,'Preview','Preview',12,0),
-                (2,12,0,'PrivateEditor','PrivateEditor',13,0);",
+         INSERT INTO history_copies(entry_id,entry_created_at,slot,source_key,source_app,copied_at,first_copied_at)
+         VALUES (1,11,0,'Preview','Preview',12,NULL),
+                (2,12,0,'PrivateEditor','PrivateEditor',13,NULL);",
     ).unwrap();
     let manifest = archive::export(&source, &target).unwrap();
     assert_eq!(manifest.skipped_encrypted, 2);
@@ -157,17 +157,9 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         string("SELECT content FROM clipboard_history"),
         local.join(image).to_str().unwrap()
     );
-    for relative in [
-        image,
-        "attachments/notes/kept.txt",
-        "favorites/documents/extra/kept.txt",
-    ] {
-        assert_eq!(
-            fs::read(local.join(relative)).unwrap(),
-            fs::read(source.join(relative)).unwrap()
-        );
-    }
-    assert!(local.join("attachments/notes/empty").is_dir());
+    assert_eq!(fs::read(local.join(image)).unwrap(), fs::read(source.join(image)).unwrap());
+    assert!(!local.join("attachments/notes").exists());
+    assert!(!local.join("favorites/documents/extra").exists());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -223,7 +215,7 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
 }
 
 #[test]
-fn export_skips_unrecognized_pending_paths_and_excludes_valid_ones() {
+fn export_ignores_pending_paths_and_unreferenced_files() {
     let tmp = tempfile::tempdir().unwrap();
     let source = directory(tmp.path(), "source");
     let writer = crate::database::init_db(source.join(DB).to_str().unwrap()).unwrap();
@@ -243,7 +235,7 @@ fn export_skips_unrecognized_pending_paths_and_excludes_valid_ones() {
     archive::export(&source, &target).unwrap();
     let archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
     let names: Vec<_> = archive.file_names().collect();
-    assert!(names.contains(&"attachments/kept.png"));
+    assert!(!names.contains(&"attachments/kept.png"));
     assert!(!names.contains(&"attachments/queued.png"));
 }
 
@@ -282,7 +274,7 @@ fn export_excludes_undoable_and_queued_images_and_keeps_public_owners() {
         assert!(!names.contains(&"attachments/img_deleted.png"));
         assert!(!names.contains(&"attachments/another_name.png"));
         assert!(names.contains(&"attachments/img_shared.png"));
-        assert!(names.contains(&"attachments/img_orphan.png"));
+        assert!(!names.contains(&"attachments/img_orphan.png"));
         let exported = tmp.path().join(format!("{name}.db"));
         std::io::copy(&mut archive.by_name(DB).unwrap(), &mut fs::File::create(&exported).unwrap()).unwrap();
         let db = database::read(&exported).unwrap();
@@ -296,6 +288,189 @@ fn export_excludes_undoable_and_queued_images_and_keeps_public_owners() {
             assert_eq!(writer.query_row("SELECT count(*) FROM pending_attachment_deletions", [], |r| r.get::<_, usize>(0)).unwrap(), 2);
         }
     }
+}
+
+#[test]
+fn expired_images_with_an_unavailable_key_leave_only_public_names_in_the_archive() {
+    use crate::infrastructure::encryption;
+    use crate::infrastructure::repository::clipboard_repo::deletion::{delete_history, expire_deletions};
+    use base64::Engine;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = directory(tmp.path(), "source");
+    let folder = directory(&root, "attachments");
+    let open = || crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
+    let conn = open();
+    let private = folder.join("private.png");
+    let shared = folder.join("shared.png");
+    for path in [&private, &shared] {
+        fs::write(path, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+        // 使用另一把密钥写入真实密文，重开数据库的进程没有这把密钥。
+        let mut key = [0; 32];
+        let mut nonce = [0; 12];
+        encryption::fill_random(&mut key).unwrap();
+        encryption::fill_random(&mut nonce).unwrap();
+        let sealed = encryption::aes_gcm_seal(&key, &nonce, &[], path.as_os_str().as_encoded_bytes()).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode([nonce.as_slice(), &sealed].concat());
+        let cipher = format!("{}{encoded}", encryption::ENCRYPT_PREFIX);
+        assert!(encryption::decrypt_stored_value(&cipher).is_err());
+        conn.execute(
+            "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,created_at,preview,is_external)
+             VALUES ('image',?,'Preview',1,1,'',1)", [cipher],
+        ).unwrap();
+    }
+    fs::hard_link(&shared, folder.join("private-name.png")).unwrap();
+    let spelling = folder.join("SHARED.PNG");
+    let public = if spelling.exists() { &spelling } else { &shared };
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,created_at,preview,is_pinned)
+         VALUES ('image',?,'Finder',3,3,'',1)", [public.to_str().unwrap()],
+    ).unwrap();
+    let deletion = delete_history(&conn, &mut Default::default(), None).unwrap().unwrap();
+    drop(conn);
+    let reopened = open();
+    assert_eq!(expire_deletions(&reopened, &root, deletion.pending.expires_at).unwrap(), 2);
+    assert_eq!(reopened.query_row("SELECT count(*) FROM pending_attachment_deletions", [],
+        |r| r.get::<_, usize>(0)).unwrap(), 0);
+    assert!(private.is_file() && shared.is_file());
+    let target = tmp.path().join("public.zip");
+    archive::export(&root, &target).unwrap();
+    let zip = zip::ZipArchive::new(fs::File::open(target).unwrap()).unwrap();
+    let names: Vec<_> = zip.file_names().filter(|n| n.starts_with("attachments/")).collect();
+    assert_eq!(names, ["attachments/shared.png"]);
+}
+
+fn restore_archive(parent: &Path, target: &Path) -> PathBuf {
+    let active = directory(parent, "restored");
+    drop(crate::database::init_db(active.join(DB).to_str().unwrap()).unwrap());
+    let (stage, _) = archive::prepare(&active, target).unwrap();
+    schedule(&active, &stage.keep()).unwrap();
+    let safety = apply_requested(&active).unwrap().unwrap();
+    finish(&active, &safety);
+    active
+}
+
+#[test]
+fn old_attachment_paths_restore_as_openable_screenshots_and_named_finder_images() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = directory(tmp.path(), "current");
+    let old = tmp.path().join("旧目录");
+    let conn = crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
+    let png = include_bytes!("../../../icons/tray-icon.png");
+    let screenshot = crate::database::save_image_bytes_to_file(png, &root).unwrap();
+    let original = tmp.path().join("访达\n原名.png");
+    fs::write(&original, png).unwrap();
+    let (named, _) = crate::database::copy_named_image(&original, &root.join("attachments"), None).unwrap();
+    let paths = [Path::new(&screenshot), &named];
+    for path in paths {
+        let legacy = old.join(path.strip_prefix(&root).unwrap());
+        assert_eq!(crate::database::resolve_entry_file_path(legacy.to_str().unwrap(), &root).as_deref(), Some(path));
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::copy(path, &legacy).unwrap();
+        assert_eq!(crate::database::resolve_entry_file_path(legacy.to_str().unwrap(), &root).as_ref(), Some(&legacy));
+        conn.execute(
+            "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,preview,is_external)
+             VALUES ('image',?,'Finder',1,'',1)", [legacy.to_str().unwrap()],
+        ).unwrap();
+    }
+    let target = tmp.path().join("old.zip");
+    archive::export(&root, &target).unwrap();
+    fs::remove_dir_all(&old).unwrap();
+    let active = restore_archive(tmp.path(), &target);
+    let restored = database::read(&active.join(DB)).unwrap();
+    for (index, path) in paths.into_iter().enumerate() {
+        let read = |db: &Connection| db.query_row("SELECT content FROM clipboard_history WHERE id=?",
+            [index + 1], |row| row.get::<_, String>(0)).unwrap();
+        let relative = path.strip_prefix(&root).unwrap();
+        assert_eq!(Path::new(&read(&conn)), old.join(relative));
+        let stored = read(&restored);
+        assert_eq!(Path::new(&stored), active.join(relative));
+        assert_eq!(fs::read(&stored).unwrap(), png.as_slice());
+        image::open(&stored).unwrap();
+    }
+}
+
+#[test]
+fn rich_images_direct_favorite_files_and_whole_favorite_folders_survive_restore() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = directory(tmp.path(), "source");
+    let conn = crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
+    let attachments = directory(&root, "attachments");
+    let favorites = directory(&root, "favorites");
+    let folder = directory(&favorites, "project");
+    directory(&folder, "empty");
+    fs::write(folder.join("notes.txt"), b"notes").unwrap();
+    fs::write(favorites.join("report.txt"), b"report").unwrap();
+    let png = include_bytes!("../../../icons/tray-icon.png");
+    fs::write(attachments.join("local image.png"), png).unwrap();
+    fs::write(attachments.join("fallback.png"), png).unwrap();
+    fs::write(favorites.join("cover.png"), png).unwrap();
+    let html = |images: &Path, covers: &Path| format!(
+        "<img src=\"file://{}/attachments/local%20image.png?v=1#preview\"><img src=\"file://{}/favorites/cover.png\">",
+        images.display(), covers.display()
+    );
+    let rich = |dir: &Path| crate::services::clipboard::attach_rich_image_fallback(
+        "with fallback", dir.join("attachments/fallback.png").to_str().unwrap(),
+    );
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview)
+         VALUES ('rich_text','body',?,'Notes',1,''),('file',?,NULL,'Finder',2,'')",
+        [html(&tmp.path().join("old"), &root), favorites.join("report.txt").to_string_lossy().into_owned()],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO favorites(content_type,content,html_content,sort_order,created_at,updated_at)
+         VALUES ('file','project',NULL,1,1,1),('rich_text','with fallback',?,2,2,2)", [rich(&root)],
+    ).unwrap();
+    let target = tmp.path().join("rich.zip");
+    archive::export(&root, &target).unwrap();
+    let active = restore_archive(tmp.path(), &target);
+    let restored = database::read(&active.join(DB)).unwrap();
+    let field = |sql| restored.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+    let body = field("SELECT html_content FROM clipboard_history WHERE content_type='rich_text'");
+    assert_eq!(body, html(&active, &active));
+    assert_eq!(crate::services::clipboard::embed_local_images(&body).matches("data:image/png;").count(), 2);
+    assert_eq!(field("SELECT html_content FROM favorites WHERE content_type='rich_text'"), rich(&active));
+    assert_eq!(fs::read(active.join("attachments/fallback.png")).unwrap(), png.as_slice());
+    let report = field("SELECT content FROM clipboard_history WHERE content_type='file'");
+    assert_eq!(Path::new(&report), active.join("favorites/report.txt"));
+    assert_eq!(fs::read(&report).unwrap(), b"report");
+    assert!(active.join("favorites/project/empty").is_dir());
+    assert_eq!(fs::read(active.join("favorites/project/notes.txt")).unwrap(), b"notes");
+}
+
+#[test]
+fn missing_legacy_and_direct_favorite_files_are_optional_but_owned_attachments_are_required() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = directory(tmp.path(), "source");
+    let conn = crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
+    let old = tmp.path().join("old/attachments/photo.png");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(old.with_file_name("gone.png"), include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    fs::write(directory(&root, "attachments").join("photo.png"), include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    let files = format!("{}\n{}.gone\n{}", old.display(), old.display(), root.join("favorites/gone.txt").display());
+    let html = format!("<img src='file://{0}'><img src='file://{0}.gone'>", old.display());
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,preview)
+         VALUES ('image',?,'Preview',1,''),('file',?,'Finder',2,'')",
+        [tmp.path().join("old/attachments/gone.png").to_str().unwrap(), &files],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview)
+         VALUES ('rich_text','body',?,'Notes',3,'')", [html],
+    ).unwrap();
+    let target = tmp.path().join("missing.zip");
+    assert_eq!(archive::export(&root, &target).unwrap().history.len(), 3);
+    let active = restore_archive(tmp.path(), &target);
+    let restored = database::read(&active.join(DB)).unwrap();
+    assert_eq!(database::counts(&restored, "clipboard_history").unwrap().len(), 3);
+    let files: String = restored.query_row("SELECT content FROM clipboard_history WHERE content_type='file'",
+        [], |row| row.get(0)).unwrap();
+    assert!(files.lines().any(|name| name == format!("{}.gone", old.display())));
+    assert!(active.join("attachments/photo.png").is_file());
+    assert!(!active.join("attachments/gone.png").exists());
+    conn.execute("UPDATE clipboard_history SET content=? WHERE content_type='image'",
+        [root.join("attachments/gone.png").to_str().unwrap()]).unwrap();
+    assert_eq!(archive::export(&root, &target).unwrap_err().to_string(), "backup_media");
 }
 
 #[test]
@@ -415,7 +590,7 @@ fn an_older_database_is_migrated_in_staging_and_a_post_exchange_failure_can_be_r
     let safety = apply_requested(&live).unwrap().unwrap();
     let upgraded = database::read(&live.join(DB)).unwrap();
     assert_eq!(database::schema(&upgraded).unwrap(), 21);
-    assert_eq!(upgraded.query_row("SELECT copied_at FROM history_copies WHERE source_key='Notes' AND is_first=1",
+    assert_eq!(upgraded.query_row("SELECT first_copied_at FROM history_copies WHERE source_key='Notes'",
         [], |r| r.get::<_,i64>(0)).unwrap(), 1);
     assert_eq!(
         upgraded

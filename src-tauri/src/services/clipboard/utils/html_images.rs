@@ -86,7 +86,7 @@ fn looks_like_gif_image_src(src: &str) -> bool {
         || lower.contains("image/gif")
 }
 
-fn resolve_local_image_src_path(src: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_local_image_src_path(src: &str) -> Option<std::path::PathBuf> {
     let is_local = src.starts_with("file://")
         || (src.len() > 2
             && src.chars().nth(1) == Some(':')
@@ -116,12 +116,8 @@ fn resolve_local_image_src_path(src: &str) -> Option<std::path::PathBuf> {
         .split('#')
         .next()
         .unwrap_or(&decoded_path);
-    let path = std::path::Path::new(clean_path);
-    if !path.exists() {
-        return None;
-    }
-
-    Some(path.to_path_buf())
+    // 备份还要核对缺失的图片。粘贴时由后续读取文件的调用确认是否存在。
+    Some(std::path::PathBuf::from(clean_path))
 }
 
 fn gif_data_url_from_bytes(bytes: &[u8]) -> Option<String> {

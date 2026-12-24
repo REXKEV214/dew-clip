@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::data_directory::prepare_session;
-use crate::infrastructure::repository::clipboard_repo::deletion::delete_history;
+use crate::infrastructure::repository::clipboard_repo::deletion::{delete_history, undo_deletion};
 use std::collections::VecDeque;
 use std::fs;
 use std::sync::{Arc, Mutex, RwLock};
@@ -27,6 +27,59 @@ fn capture_session_image(data: &Path) -> ClipboardEntry {
     ).unwrap();
     assert!(Path::new(&entry.content).is_file());
     entry
+}
+
+#[test]
+fn next_capture_after_undo_trims_all_excess_entries_and_releases_their_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let (conn, repo) = database(data);
+    let mut entries = VecDeque::new();
+    let mut image = capture_session_image(data);
+    let mut removals = Vec::new();
+    image.id = 0;
+    update_session_after_capture(&mut entries, &mut image, false, &mut removals);
+    let text = |index: i64| serde_json::from_value::<ClipboardEntry>(serde_json::json!({
+        "id": 0, "content_type": "text", "content": format!("line {index}"), "source_app": "Notes",
+        "timestamp": index, "created_at": index, "preview": "", "is_pinned": false,
+    })).unwrap();
+    for index in 1..500 {
+        update_session_after_capture(&mut entries, &mut text(index), false, &mut removals);
+    }
+    let pending = delete_history(&conn.lock().unwrap(), &mut entries, None).unwrap().unwrap();
+    assert_eq!(pending.pending.count, 500);
+    for index in 500..510 {
+        update_session_after_capture(&mut entries, &mut text(index), false, &mut removals);
+    }
+    undo_deletion(&repo, &conn.lock().unwrap(), &mut entries, None).unwrap();
+    assert_eq!(entries.len(), 510);
+    assert!(removals.is_empty());
+
+    let mut repeated = entries.clone();
+    let mut current = image.clone();
+    current.id = 0;
+    update_session_after_capture(&mut repeated, &mut current, false, &mut removals);
+    assert_eq!(repeated.len(), 500);
+    assert_eq!(repeated[0].id, image.id);
+    assert_eq!(removals, entries.iter().skip(1).take(10).map(EntryIdentity::from_entry).collect::<Vec<_>>());
+
+    removals.clear();
+    let mut next = text(510);
+    let expected: Vec<_> = entries.iter().take(11).map(EntryIdentity::from_entry).collect();
+    update_session_after_capture(&mut entries, &mut next, false, &mut removals);
+    assert_eq!(entries.len(), 500);
+    assert_eq!(entries.back().unwrap().id, next.id);
+    assert_eq!(removals, expected);
+    assert!(entries.iter().all(|item| !removals.contains(&EntryIdentity::from_entry(item))));
+    let published = std::cell::RefCell::new(Vec::new());
+    crate::app::commands::history_cmd::publish_capture(
+        &next, data, &removals, |id| published.borrow_mut().push(id),
+        |listed| assert_eq!(listed.id, next.id),
+    );
+    assert_eq!(published.into_inner(), expected);
+    let session = SessionHistory(RwLock::new(entries));
+    sweep_session_attachments(&repo, data, Some(&session), || Some(Vec::new())).unwrap();
+    assert!(!Path::new(&image.content).exists());
 }
 
 #[test]

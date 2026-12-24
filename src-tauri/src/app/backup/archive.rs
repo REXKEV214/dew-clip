@@ -107,36 +107,27 @@ fn add_media(
     Ok(())
 }
 
-// Resolve case variants and hard links to the same file on the source volume.
+// 按目录项的实际拼写导出。即使指向同一文件，未被引用的硬链接名称也不属于备份。
 fn inventory_names(
     root: &Path,
-    mut references: BTreeSet<PathBuf>,
+    references: BTreeSet<PathBuf>,
     paths: &[(PathBuf, fs::Metadata)],
 ) -> Result<BTreeSet<PathBuf>> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let mut identities = HashSet::new();
-        for name in &references {
-            match fs::symlink_metadata(root.join(name)) {
-                Ok(m) => {
-                    identities.insert((m.dev(), m.ino()));
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
+    let inventory: HashSet<_> = paths.iter().map(|(name, _)| name.as_path()).collect();
+    let actual_root = root.canonicalize()?;
+    references.into_iter().map(|name| {
+        if inventory.contains(name.as_path()) {
+            return Ok(name);
         }
-        for (name, m) in paths {
-            if identities.contains(&(m.dev(), m.ino())) {
-                references.insert(name.clone());
-            }
-        }
-    }
-    Ok(references)
+        let file = root.join(name).canonicalize().map_err(|_| failure("backup_media"))?;
+        file.strip_prefix(&actual_root).ok().filter(|name| inventory.contains(name))
+            .map(Path::to_owned).ok_or_else(|| failure("backup_media"))
+    }).collect()
 }
 
 fn owned_by(paths: &BTreeSet<PathBuf>, file: &Path) -> bool {
-    file.ancestors().any(|ancestor| paths.contains(ancestor))
+    paths.contains(file) || (file.starts_with("favorites")
+        && file.ancestors().skip(1).any(|ancestor| paths.contains(ancestor)))
 }
 
 pub(super) fn export(root: &Path, target: &Path) -> Result<Manifest> {
@@ -159,20 +150,8 @@ pub(super) fn export(root: &Path, target: &Path) -> Result<Manifest> {
     let paths = snapshot(root, &raw_db)?;
     let db = work.path().join(DB);
     let skipped = database::portable_database(&raw_db, &db)?;
+    let public = inventory_names(root, database::export_media(&db, root)?, &paths)?;
     let conn = database::read(&db)?;
-    let public = database::media(&conn, root, None)?;
-    if !public.iter().all(|name| root.join(name).exists()) {
-        return Err(failure("backup_media"));
-    }
-    let public = inventory_names(root, public, &paths)?;
-    // 在同一份快照中找出受保护的媒体和待删除的附件，包括这些文件的硬链接。
-    let excluded = inventory_names(
-        root,
-        crate::infrastructure::encryption::read_with_key(|| {
-            database::media(&database::read(&raw_db)?, root, Some(&db))
-        })?,
-        &paths,
-    )?;
     let manifest = Manifest {
         app_version: env!("CARGO_PKG_VERSION").into(),
         schema_version: database::schema(&conn)?,
@@ -193,7 +172,7 @@ pub(super) fn export(root: &Path, target: &Path) -> Result<Manifest> {
     )?;
     io::copy(&mut File::open(db)?, &mut zip)?;
     for (name, metadata) in paths {
-        if !owned_by(&excluded, &name) || owned_by(&public, &name) {
+        if owned_by(&public, &name) {
             add_media(&mut zip, root, &name, &metadata)?;
         }
     }
@@ -307,7 +286,7 @@ pub(super) fn prepare(root: &Path, source: &Path) -> Result<(TempDir, Manifest)>
     {
         return Err(failure("backup_invalid"));
     }
-    for name in database::media(&prepared, Path::new(ARCHIVE_ROOT), None)? {
+    for name in database::media(&prepared, None)? {
         if !stage.path().join(name).exists() {
             return Err(failure("backup_media"));
         }
