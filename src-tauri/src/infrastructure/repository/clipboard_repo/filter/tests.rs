@@ -258,6 +258,48 @@ fn same_time_different_sources_have_one_winner_and_unreadable_content_is_not_lis
 }
 
 #[test]
+fn searched_copies_keep_the_matched_source_date_and_session_excerpt_on_the_same_page() {
+    let repo = repository();
+    let body = format!("{}发票由财务统一寄出", "会议记录".repeat(650));
+    let mut entry = text(&body, "备忘录", START);
+    entry.preview = "会议记录".into();
+    entry.source_app_path = Some(NOTES.into());
+    capture(&repo, &mut entry, START);
+    let mut session = entry.clone();
+    session.id = -1;
+    session.content_type = "rich_text".into();
+    session.content = format!("{}临时发票", "临时".repeat(1100));
+    session.session_copied_at = Some(START + 100);
+    let mut image = session.clone();
+    image.id = -2;
+    image.content = "img.png".into();
+    image.content_type = "image".into();
+    image.ocr_text = Some("发票已寄出".into());
+    image.session_copied_at = Some(START + 200);
+    entry.source_app = "Safari".into();
+    entry.source_app_path = None;
+    capture(&repo, &mut entry, START + DAY);
+    let filter = HistoryFilter { source_key: Some(NOTES.into()), ..day(START) };
+    let rows = repo.search_page(Some("发票"), 3, 0, false, false, None,
+        vec![&session, &image], Some(&filter)).unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, (time, source, suffix)) in rows.iter().zip([
+        (START + 200, "ocr", "发票已寄出"),
+        (START + 100, "content", "临时发票"),
+        (START, "content", "发票由财务统一寄出"),
+    ]) {
+        let copy = row.matched_copy.as_ref().unwrap();
+        assert_eq!(copy.copied_at, Some(time));
+        assert_eq!(copy.source_app, "备忘录");
+        let hit = row.match_excerpt.as_ref().unwrap();
+        assert_eq!(hit.source, source);
+        assert!(hit.text.ends_with(suffix));
+    }
+    assert_eq!(rows[2].source_app, "Safari");
+    assert!(session.match_excerpt.is_none() && image.match_excerpt.is_none());
+}
+
+#[test]
 fn filtered_and_plain_pages_preserve_embedded_nuls_and_limit_long_unicode_by_character() {
     let repo = repository();
     let body = "中📝".repeat(1800);

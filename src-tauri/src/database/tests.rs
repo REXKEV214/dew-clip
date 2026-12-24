@@ -58,6 +58,7 @@ fn test_save_and_get_history() {
         ocr_match: false,
         session_copied_at: None,
         matched_copy: None,
+        match_excerpt: None,
         use_count: 0,
         is_external: false,
         pinned_order: 0,

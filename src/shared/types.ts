@@ -27,6 +27,7 @@ export interface ClipboardEntry {
   image_height?: number;
   /** Search results only: an image found by the text in it. */
   ocr_match?: boolean;
+  match_excerpt?: { source: "content" | "ocr"; text: string };
 }
 
 export interface FavoriteItem {

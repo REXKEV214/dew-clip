@@ -3,7 +3,7 @@ import type { ClipboardEntry } from "../../shared/types";
 import { entryKey } from "../../shared/lib/clipboardTypes";
 import { DatabaseSync } from "node:sqlite";
 import { appendPage, compareEntries, insertEntry, promoteEntry, readNextHistoryPage, removedEntries, refreshCount, removeEntries,
-  removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
+  pendingHistoryRows, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 
 const entry = (id: number, extra: Partial<ClipboardEntry> = {}): ClipboardEntry => ({
   id,
@@ -41,6 +41,28 @@ class Store {
 }
 
 const PAGE = 10;
+
+test("refreshes reuse unchanged excerpts and replace them when a different word or field matched", () => {
+  const old = entry(1, { match_excerpt: { source: "content", text: "…发票已寄出" } });
+  const refresh = (match_excerpt: ClipboardEntry["match_excerpt"]) =>
+    reuseRows([old], [{ ...old, match_excerpt }])[0];
+  expect(refresh({ source: "content", text: "…发票已寄出" })).toBe(old);
+  expect(refresh({ source: "content", text: "…财务确认" }).match_excerpt?.text).toBe("…财务确认");
+  expect(refresh({ source: "ocr", text: "…发票已寄出" })).not.toBe(old);
+  expect(reuseRows([old], [entry(1)])[0].match_excerpt).toBeUndefined();
+});
+
+test("typing keeps the last filtered page until a different source or date is requested", () => {
+  const filter = JSON.stringify({ sourceKey: "Notes", from: 1000 });
+  const rows = [entry(1, { matched_copy: { source_app: "Notes", source_app_path: null, copied_at: 2000 } })];
+  expect(pendingHistoryRows(rows, filter, filter, null)).toBe(rows);
+  expect(pendingHistoryRows(rows, filter, filter, "text")).toEqual(rows);
+  expect(pendingHistoryRows(rows, filter, filter, "image")).toEqual([]);
+  expect(pendingHistoryRows(rows, filter, JSON.stringify({ sourceKey: "Notes", from: 3000 }), null)).toEqual([]);
+  expect(pendingHistoryRows(rows, filter, JSON.stringify({ sourceKey: "Mail", from: 1000 }), null)).toEqual([]);
+  expect(pendingHistoryRows(rows, filter, undefined, null)).toEqual([]);
+  expect(pendingHistoryRows([entry(1)], undefined, filter, null)).toEqual([]);
+});
 
 test("reuse a filtered card only while the displayed source, path and copy time agree", () => {
   const copy: NonNullable<ClipboardEntry["matched_copy"]> = { source_app: "Notes", source_app_path: null, copied_at: 2000 };

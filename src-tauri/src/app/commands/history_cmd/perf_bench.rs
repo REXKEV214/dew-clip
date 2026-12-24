@@ -159,6 +159,43 @@ fn history_clear_and_undo() {
 }
 
 #[test]
+#[ignore = "measures a full page of matches at the end of 200 KiB entries"]
+fn history_long_match_latency() {
+    let dir = BenchDir::new();
+    let db = init_db(dir.0.join("clipboard.db").to_str().unwrap()).unwrap();
+    let db = Arc::new(Mutex::new(db));
+    let repo = SqliteClipboardRepository::new(db.clone());
+    for (prefix, term) in [("会议记录", "发票"), ("meeting notes ", "receipt")] {
+        let size = 200 * 1024 - term.len();
+        let padding = " ".repeat(size % prefix.len());
+        let body = format!("{}{padding}{term}", prefix.repeat(size / prefix.len()));
+        assert_eq!(body.len(), 200 * 1024);
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("DELETE FROM clipboard_history", []).unwrap();
+            conn.execute(
+                "WITH RECURSIVE entries(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM entries WHERE n<?1)
+                 INSERT INTO clipboard_history(content_type,content,source_app,preview,timestamp,created_at,sort_at)
+                 SELECT 'text',?2,'Notes',?3,n,n,n FROM entries",
+                rusqlite::params![PAGE_SIZE, body, prefix],
+            ).unwrap();
+        }
+        let mut samples = Vec::new();
+        for index in 0..21 {
+            let start = Instant::now();
+            let page = repo.search_filtered(term, PAGE_SIZE, false, false, None).unwrap();
+            let elapsed = ms(start.elapsed());
+            assert_eq!(page.len(), PAGE_SIZE as usize);
+            assert!(page.iter().all(|row| row.match_excerpt.as_ref().is_some_and(|hit| hit.text.ends_with(term))));
+            if index > 0 { samples.push(elapsed); }
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("200 KiB x {PAGE_SIZE} ascii={} median={:.2} p95={:.2} ms",
+            term.is_ascii(), samples[9], samples[18]);
+    }
+}
+
+#[test]
 #[ignore = "measures search on 50,000 real SQLite rows"]
 fn history_search_latency() {
     let dir = BenchDir::new();

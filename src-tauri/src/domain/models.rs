@@ -57,6 +57,21 @@ pub struct ClipboardEntry {
     pub session_copied_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched_copy: Option<MatchedCopy>,
+    /// 只随当前搜索结果发给卡片，不接受前端回传的片段。
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub match_excerpt: Option<MatchExcerpt>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct MatchExcerpt {
+    pub source: &'static str,
+    pub text: String,
+}
+
+impl std::fmt::Debug for MatchExcerpt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatchExcerpt").field("source", &self.source).finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

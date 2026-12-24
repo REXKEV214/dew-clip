@@ -15,6 +15,30 @@ function receivePage(history: ReturnType<typeof createHistoryPublication>, page:
   history.endQuery(revision);
 }
 
+test("pinning, pasting and copying wait for fresh search excerpts instead of publishing the event preview", () => {
+  const renders: HistoryPage[] = [];
+  const history = createHistoryPublication(() => true, page => renders.push(page));
+  const entry = row(3);
+  const hit = { ...entry, match_excerpt: { source: "content" as const, text: "…发票已寄出" } };
+  receivePage(history, { rows: [hit], hasMore: false, settledQuery: "发票" });
+  const view = { term: "发票", typeFilter: null };
+  const refresh = () => history.startQuery();
+  for (const event of [{ ...entry, is_pinned: true }, { ...entry, timestamp: 4 }, { ...entry, source_app: "Mail" }]) {
+    history.applyClipboardUpdate(event, undefined, view, refresh);
+    expect(history.queryInFlight).toBe(true);
+    expect(history.current.rows[0]).toBe(hit);
+  }
+  expect(renders).toHaveLength(1);
+  const current = history.queryRevision;
+  expect(history.replaceQuery(current - 1, { rows: [entry], hasMore: false, settledQuery: "发票" })).toBe(false);
+  expect(history.replaceQuery(current, { rows: [{ ...hit, is_pinned: true }], hasMore: false, settledQuery: "发票" })).toBe(true);
+  expect(renders.map(page => page.rows[0].match_excerpt?.text)).toEqual(["…发票已寄出", "…发票已寄出"]);
+  history.endQuery(current);
+  history.applyClipboardUpdate(row(4), undefined, { ...view, term: "", filter: { sourceKey: "Notes" } }, refresh);
+  expect(renders).toHaveLength(2);
+  expect(history.queryInFlight).toBe(true);
+});
+
 test("repeated row changes bound the first-page read and a subsequent retry can publish", async () => {
   const renders: HistoryPage[] = [];
   const history = createHistoryPublication(() => true, page => renders.push(page));

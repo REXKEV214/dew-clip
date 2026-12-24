@@ -2,6 +2,8 @@ use super::*;
 use crate::database::ENCRYPT_PREFIX;
 use crate::infrastructure::repository::migrations::run_migrations;
 
+mod excerpts;
+
 #[test]
 fn thousands_of_attachment_names_match_literal_url_and_html_forms() {
     let root = std::env::temp_dir().join(format!("dewclip-attachments-{}", uuid::Uuid::new_v4()));

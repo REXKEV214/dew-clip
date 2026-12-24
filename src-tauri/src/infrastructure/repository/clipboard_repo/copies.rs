@@ -124,50 +124,6 @@ pub(super) fn save(conn: &Connection, id: i64, entry: &ClipboardEntry) -> Result
     Ok(())
 }
 
-// 只改跟数据目录一起移动的应用路径，保留普通应用路径和没有路径的名称。
-pub(crate) fn rewrite_paths(
-    conn: &Connection,
-    source: &std::path::Path,
-    target: &std::path::Path,
-) -> Result<()> {
-    let has_copies = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-        WHERE type='table' AND name='history_copies')",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if source == target || !has_copies {
-        return Ok(());
-    }
-    let mut stmt =
-        conn.prepare("SELECT DISTINCT source_key FROM history_copies WHERE source_key LIKE '/%'")?;
-    let paths = stmt
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>>>()?;
-    for key in paths {
-        let Ok(relative) = std::path::Path::new(&key).strip_prefix(source) else {
-            continue;
-        };
-        if !relative.starts_with("attachments") && !relative.starts_with("favorites") {
-            continue;
-        }
-        let updated = target.join(relative);
-        let args = params![key, updated.to_string_lossy()];
-        conn.execute(&format!(
-            "INSERT INTO history_copies(entry_id,entry_created_at,slot,source_key,source_app,copied_at,is_first)
-             SELECT entry_id,entry_created_at,slot,?2,source_app,copied_at,is_first
-             FROM history_copies WHERE source_key=?1 {MERGE}"), args)?;
-        conn.execute("DELETE FROM history_copies WHERE source_key=?", [&key])?;
-        for table in ["clipboard_history", "deleted_history"] {
-            conn.execute(
-                &format!("UPDATE {table} SET source_app_path=?2 WHERE source_app_path=?1"),
-                args,
-            )?;
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn restore(conn: &Connection) -> Result<()> {
     // 原编号未变时，撤销不需要搬动复制记录。改号和合并都以恢复后的完整身份为准。
     conn.execute(&format!(

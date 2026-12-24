@@ -315,6 +315,41 @@
   margin-top: 2px;
 }
 
+.card-ocr,
+.card-ocr-text {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.card-ocr {
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.card-ocr-label {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.card-ocr-text {
+  flex: 1;
+}
+
+.card-ocr-before,
+.card-ocr-match {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 从左端截掉过长的前文，给第一个匹配词留出空间。 */
+.card-ocr-before {
+  flex: none;
+  max-width: 42%;
+  direction: rtl;
+}
+
 /* Until the size is known. After that cardImageBox sets it inline. */
 .card-image {
   display: block;

@@ -91,7 +91,7 @@ const Harness = ({
     get selectedIndex() { return getSelectedIndex(); },
     setSelectedIndex,
     typeFilter: null,
-    setTypeFilter: noAction,
+    setTypeFilter: (type) => used.push(`type ${type}`),
     paste: (entry) => used.push(`paste ${entry.id}`),
     pastePlain: (entry) => used.push(`plain ${entry.id}`),
     copy: (entry) => used.push(`copy ${entry.id}`),
@@ -198,18 +198,21 @@ test.each([true, false])("browser shortcuts reach the recorder with developer sh
   expect(received).toEqual(["C", "r", "f", "0"]);
 });
 
-test("Tab reaches the history filters and Escape there preserves the main search", () => {
+test("Tab cycles types in search and closing filters restores focus without clearing text", () => {
   mount();
   edit("Notes");
   act(() => input().focus());
-  key("Tab", {}, input());
+  expect(key("Tab", {}, input()).defaultPrevented).toBe(true);
+  expect(key("Tab", { shiftKey: true }, input()).defaultPrevented).toBe(true);
+  expect(used).toEqual(["type text", "type code"]);
+  expect(document.activeElement).toBe(input());
   const trigger = host.querySelector<HTMLButtonElement>(".history-filter-trigger")!;
-  expect(document.activeElement).toBe(trigger);
-  act(() => trigger.click());
+  act(() => { trigger.focus(); trigger.click(); });
   const field = document.querySelector<HTMLInputElement>('[role="combobox"]')!;
   expect(field).not.toBeNull();
   key("Escape", {}, field);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(input());
   expect(input().value).toBe("Notes");
 });
 

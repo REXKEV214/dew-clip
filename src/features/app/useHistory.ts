@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ClipboardEntry } from "../../shared/types";
-import { entryKey, entryMatchesType, isEntry, type EntryKey, type TypeFilter } from "../../shared/lib/clipboardTypes";
+import { entryKey, isEntry, type EntryKey, type TypeFilter } from "../../shared/lib/clipboardTypes";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
-import { insertEntry, promoteEntry, readNextHistoryPage, refreshCount, removedEntries, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
+import { pendingHistoryRows, readNextHistoryPage, refreshCount, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 import { createHistoryPublication, EMPTY_HISTORY } from "./historyPublication";
 import type { PendingHistoryDeletion } from "./HistoryUndo";
 import type { HistoryFilter } from "./historyFilter";
@@ -25,10 +25,11 @@ export const useHistory = (
   const [failedQuery, setFailedQuery] = useState<string | null>(null);
   const [page, setPage] = useState(EMPTY_HISTORY);
   const [publication] = useState(() => createHistoryPublication(canPublish, setPage));
-  const [removed] = useState(removedEntries);
+  const { removed } = publication;
   const optimisticDeletes = useRef(0);
   const seenVisibility = useRef(0);
   const term = search.trim();
+  const filterKey = JSON.stringify(filter);
   const query = JSON.stringify([typeFilter, term, filter]);
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -51,6 +52,7 @@ export const useHistory = (
           rows: reuseRows(publication.current.rows, found.slice(0, count)),
           hasMore: found.length > count,
           settledQuery: query,
+          settledFilter: filterKey,
         });
       } catch (error) {
         if (query !== queryRef.current || revision !== publication.queryRevision) return;
@@ -61,7 +63,7 @@ export const useHistory = (
         publication.endQuery(revision);
       }
     },
-    [publication, query, readPage]
+    [publication, query, filterKey, readPage]
   );
 
   const refetch = useCallback(
@@ -173,40 +175,23 @@ export const useHistory = (
 
   const fetchRef = useRef(refetch);
   fetchRef.current = refetch;
-  const termRef = useRef(term);
-  termRef.current = term;
-  const needsQuery = useRef(false);
-  needsQuery.current = Boolean(term || filter);
-  const filterRef = useRef(typeFilter);
-  filterRef.current = typeFilter;
+  const view = useRef({ term, filter, typeFilter });
+  view.current = { term, filter, typeFilter };
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const retry = () => void fetchRef.current(true);
     let ocrTimer: number | undefined;
-    const applyEntry = (entry: ClipboardEntry, previous?: EntryKey) => {
-      if (previous) removed.remember(previous);
-      if (needsQuery.current) {
-        void fetchRef.current(true);
-        return;
-      }
-      const { rows, hasMore } = publication.current;
-      const identity = entryKey(entry);
-      if (removed.has(identity)) {
-        publication.applyTargetedRows(previous ? removeIdentities(rows, [previous]) : undefined, retry);
-      } else {
-        const next = previous ? promoteEntry(rows, previous, entry, filterRef.current, hasMore)
-          : insertEntry(rows, entry, filterRef.current, hasMore);
-        publication.applyTargetedRows(next, retry);
-      }
-    };
+    const applyEntry = (entry: ClipboardEntry, previous?: EntryKey) =>
+      publication.applyClipboardUpdate(entry, previous, view.current, retry);
+    const searchesImages = () => view.current.term && (!view.current.typeFilter || view.current.typeFilter === "image");
     const subscriptions = [
       listen<ClipboardEntry>("clipboard-updated", ({ payload }) => applyEntry(payload)),
       listen<{ previous: EntryKey; entry: ClipboardEntry }>("clipboard-promoted", ({ payload }) =>
         applyEntry(payload.entry, payload.previous)),
       listen<EntryKey>("clipboard-removed", ({ payload }) => {
         removed.remember(payload);
-        if (needsQuery.current) {
+        if (view.current.term || view.current.filter) {
           void fetchRef.current(true);
           return;
         }
@@ -219,10 +204,10 @@ export const useHistory = (
       listen("clipboard-changed", () => void fetchRef.current(true)),
       // A searched word may be in an image that has only now been read.
       listen("clipboard-ocr-ready", () => {
-        if (!termRef.current || (filterRef.current && filterRef.current !== "image") || ocrTimer !== undefined) return;
+        if (!searchesImages() || ocrTimer !== undefined) return;
         ocrTimer = window.setTimeout(() => {
           ocrTimer = undefined;
-          if (termRef.current && (!filterRef.current || filterRef.current === "image")) retry();
+          if (searchesImages()) retry();
         }, 150);
       }),
     ];
@@ -234,10 +219,8 @@ export const useHistory = (
 
   const visible = useMemo(() => {
     if (page.settledQuery === query) return page.rows;
-    // Only the backend knows which copy to display after a filter change.
-    if (filter || page.rows[0]?.matched_copy) return [];
-    return typeFilter ? page.rows.filter((item) => entryMatchesType(item.content_type, typeFilter)) : page.rows;
-  }, [filter, page.rows, page.settledQuery, query, typeFilter]);
+    return pendingHistoryRows(page.rows, page.settledFilter, filterKey, typeFilter);
+  }, [filterKey, page.rows, page.settledFilter, page.settledQuery, query, typeFilter]);
 
   return {
     query,
