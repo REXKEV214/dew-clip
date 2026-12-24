@@ -300,6 +300,11 @@ const zh = {
   edit_paste_once: "只粘贴这一次",
   join_lines: "合并断行",
   undo_join: "还原",
+  preview_previous_match: "上一处",
+  preview_next_match: "下一处",
+  preview_at_least: "至少 {count}",
+  preview_paste_selection: "粘贴所选文字",
+  preview_copy_selection: "复制所选文字",
 
   // Settings: sections
   section_common: "常用设置",
@@ -800,6 +805,11 @@ const en: Record<TranslationKey, string> = {
   edit_paste_once: "Paste Without Saving",
   join_lines: "Join Lines",
   undo_join: "Undo Join",
+  preview_previous_match: "Previous Match",
+  preview_next_match: "Next Match",
+  preview_at_least: "at least {count}",
+  preview_paste_selection: "Paste Selected Text",
+  preview_copy_selection: "Copy Selected Text",
 
   section_common: "General",
   section_interface: "Personalization",

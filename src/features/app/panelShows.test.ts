@@ -5,6 +5,29 @@ import { hasOpenDialog } from "./useKeyboard";
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
+test("restoring a collapsed preview resumes history without resetting the selection or focusing search", async () => {
+  const resets: boolean[] = [];
+  let focused = 0;
+  const shows = createPanelShows((_, reset) => resets.push(reset), () => {}, () => { focused++; });
+  try {
+    shows.visibilityChanged(true);
+    shows.hidden();
+    shows.shown(true);
+    await nextFrame();
+    expect(resets).toEqual([false]);
+    expect(focused).toBe(0);
+    shows.searchRequested();
+    expect(focused).toBe(1);
+    shows.hidden();
+    shows.shown();
+    await nextFrame();
+    expect(resets).toEqual([false, true]);
+    expect(focused).toBe(2);
+  } finally {
+    shows.dispose();
+  }
+});
+
 test("only native shows and the pinned shortcut request search focus, hiding cancels a queued request", async () => {
   const resets: boolean[] = [];
   let focused = 0;

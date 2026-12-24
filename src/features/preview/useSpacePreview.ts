@@ -6,7 +6,7 @@ import { hasOpenDialog } from "../app/useKeyboard";
 const HOLD_MS = 250;
 const CARD_ID_PREFIX = "clipboard-item-";
 
-export type PreviewEntry = ClipboardEntry & { favorite?: FavoriteItem; fromFavoritesPanel?: boolean };
+export type PreviewEntry = ClipboardEntry & { favorite?: FavoriteItem; favoriteQuery?: string };
 
 export const canPreview = (entry: ClipboardEntry) => entry.content_type !== "file" || Boolean(entry.content.trim());
 

@@ -12,8 +12,11 @@ import { HistorySearchBox } from "../app/SearchBox";
 import { useHistorySelection } from "../app/useHistorySelection";
 import { useItemRemoval } from "../app/useItemRemoval";
 import { useOverlays } from "../app/useOverlays";
+import { usePasteActions } from "../app/usePasteActions";
 import { useSidePanel } from "../app/useSidePanel";
 import { useEntryPreview } from "../preview/useEntryPreview";
+import PreviewPanel from "../preview/PreviewPanel";
+import { usePreviewActions } from "../preview/usePreviewActions";
 import { matchFavorites } from "./favoriteList";
 import { FavoriteSearchResult } from "./FavoriteSearchResult";
 import FavoritesPanel, { type FavoritesPanelHandle } from "./FavoritesPanel";
@@ -120,6 +123,7 @@ test("empty favorites settle immediately, and batch, filters and blank searches 
 
 let main: ReturnType<typeof useFavoriteSearch>;
 let preview: ReturnType<typeof useEntryPreview>;
+let previewActions: ReturnType<typeof usePreviewActions>;
 let actions: ReturnType<typeof useFavoriteActions>;
 
 function documentLibrary() {
@@ -182,11 +186,13 @@ function Panels() {
   const liveSearch = useLiveSearchController(0);
   const { search } = liveSearch;
   main = useFavoriteSearch({ ...options, search, history: [] }, panels);
-  const { pushToast, openConfirm, closeConfirm, confirmDialog } = useOverlays(t);
+  const { pushToast, openConfirm, closeConfirm, confirmDialog, toasts } = useOverlays(t);
   const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
   actions = useFavoriteActions({ t, pushToast, requestRemoval, editItem: main.edit, onPasteFailed: console.error });
   const selection = useHistorySelection(main.rows, search, null, main.ready, false);
   preview = useEntryPreview({ items: main.rows, model: selection, favoritesRef, panels, enabled: true, sequentialActive: false });
+  const { failed } = usePasteActions({ t, pushToast, deleteAfterPaste: false, moveToTopAfterPaste: false, afterPaste: liveSearch.clear });
+  previewActions = usePreviewActions({ preview, panels, t, pushToast, onPasteFailed: failed });
   return <>
     <HistorySearchBox t={t} liveSearch={liveSearch} settled onClear={liveSearch.clear} />
     {main.matches?.top.map((item, index) => (
@@ -200,6 +206,9 @@ function Panels() {
         library={main.library} request={main.request} onPreviewChange={preview.fromFavorites ? preview.setFavorite : undefined}
         onPreviewMissing={preview.missing} requestRemoval={requestRemoval} onPasteFailed={console.error} pushToast={pushToast} />
     )}
+    {preview.entry && <PreviewPanel key={preview.entry.id} t={t} ref={preview.panelRef}
+      entry={preview.entry} query={preview.query} onSelection={previewActions.onSelection} />}
+    <output>{toasts.map(toast => toast.msg)}</output>
   </>;
 }
 const typeMain = (value: string) => act(() => {
@@ -273,4 +282,47 @@ test("a main-list favorite preview stays independent of an open panel and closes
   expect(preview.entry).toBeNull();
   expect(preview.consumeReplacement()).toBe(true);
   expect(host.querySelector<HTMLElement>(".favorites-panel")?.style.display).not.toBe("none");
+});
+
+test("the same favorite uses the query from the panel that opened its preview", () => {
+  showPanels();
+  click(".search-favorites-all");
+  typeMain("剪贴板");
+  act(() => preview.toggle(false));
+  const hit = () => host.querySelector(".preview-text mark[aria-current]")?.textContent?.toLowerCase();
+  expect(hit()).toBe("剪贴板");
+  act(() => preview.close());
+  act(() => host.querySelector<HTMLElement>(`[data-favorite-id="${translated.id}"]`)!.focus());
+  act(() => preview.toggle(false));
+  expect(preview.fromFavorites).toBe(true);
+  expect(preview.entry?.id).toBe(translated.id);
+  expect(hit()).toBe(options.search);
+  act(() => preview.handleFavoriteKey(new KeyboardEvent("keydown", { key: "ArrowDown" })));
+  expect(preview.entry?.id).toBe(changelog.id);
+  expect(hit()).toBe(options.search);
+});
+
+test("a failed selection paste keeps the same preview and restores it only after a native collapse", async () => {
+  showPanels();
+  act(() => preview.toggle(false));
+  const panel = host.querySelector(".preview-panel");
+  const range = document.createRange();
+  range.selectNodeContents(host.querySelector(".preview-text mark")!);
+  act(() => {
+    window.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  for (const collapsed of [false, true]) {
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(".preview-actions .is-primary")!.click();
+      if (collapsed) expect(previewActions.deferCollapse()).toBe(true);
+    });
+    expect(previewActions.deferCollapse()).toBe(false);
+    expect(previewActions.consumeRestore()).toBe(collapsed);
+    expect(previewActions.consumeRestore()).toBe(false);
+    expect(host.querySelector(".preview-panel")).toBe(panel);
+    expect(host.querySelector("output")!.textContent).toContain(t("copy_failed"));
+    expect(window.getSelection()!.toString()).toBe(range.toString());
+  }
+  act(() => window.getSelection()!.removeAllRanges());
 });

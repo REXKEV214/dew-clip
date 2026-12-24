@@ -91,6 +91,12 @@ export const useKeyboard = (options: KeyboardOptions) => {
       const inFavorite = event.target instanceof Element && Boolean(event.target.closest(".favorites-panel"));
       const dialogOpen = hasOpenDialog();
       const preview = current.preview;
+      if (preview?.entry && !dialogOpen && !current.blocked && !isRecordingHotkey() &&
+          preview.panelRef.current?.handleKey(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (!dialogOpen && preview?.fromFavorites) {
         preview.handleFavoriteKey(event);
         if (event.defaultPrevented) return;

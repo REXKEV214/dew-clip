@@ -18,21 +18,30 @@ const searchPattern = (needle: string) => {
 };
 
 /** 保留原文中的大小写，分别标出各个查询词。 */
-export const splitMatches = (text: string, term: string): TextPart[] => {
+export const splitMatches = (text: string, term: string): TextPart[] => searchParts(text, term).parts;
+
+export function searchParts(text: string, term: string, limit = Infinity) {
   const needle = term.trim();
-  if (!needle || !text) return [{ text, match: false }];
+  if (!needle || !text) return { parts: [{ text, match: false }], count: 0, more: false };
   const parts: TextPart[] = [];
   const pattern = searchPattern(needle);
   let last = 0;
+  let count = 0;
+  let more = false;
   for (const found of text.matchAll(pattern)) {
+    if (count === limit) {
+      more = true;
+      break;
+    }
+    count++;
     const start = found.index ?? 0;
     if (start > last) parts.push({ text: text.slice(last, start), match: false });
     parts.push({ text: found[0], match: true });
     last = start + found[0].length;
   }
   if (last < text.length) parts.push({ text: text.slice(last), match: false });
-  return parts.length ? parts : [{ text, match: false }];
-};
+  return { parts, count, more };
+}
 
 export const hasMatch = (parts: TextPart[]) => parts.some((part) => part.match);
 

@@ -114,7 +114,7 @@ export const useHistorySelection = (
   }, [items, ready, search, typeFilter, batchMode, show, getSelectedIndex, selection, markReplacement]);
 
   return {
-    selection, getSelectedIndex, setSelectedIndex, resetSelection, hoveredCard, preferSelection,
+    selection, search, ready, getSelectedIndex, setSelectedIndex, resetSelection, hoveredCard, preferSelection,
     markKeyboardRemoval, markReplacement, consumeReplacement,
   };
 };

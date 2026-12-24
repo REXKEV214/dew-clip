@@ -48,6 +48,7 @@ import {
   type EntryState,
 } from "./features/batch/batchSelection";
 import { useEntryPreview } from "./features/preview/useEntryPreview";
+import { usePreviewActions } from "./features/preview/usePreviewActions";
 import type { PreviewEntry } from "./features/preview/useSpacePreview";
 import { useIgnoredApps } from "./features/settings/useIgnoredApps";
 import PermissionOnboarding from "./shared/components/PermissionOnboarding";
@@ -358,6 +359,7 @@ const App = () => {
     items: favorites.rows, model, panels, favoritesRef, sequentialActive, enabled: !searchBlocked && !batchMode && !searchPending,
   });
   const { entry: previewEntry, reset: resetPreview, close: hidePreview } = preview;
+  const { onSelection, deferCollapse, consumeRestore } = usePreviewActions({ preview, panels, t, pushToast, onPasteFailed: failed });
   useSearchAfterPanelClose(searchRef, panel.kind, searchBlocked);
   const focusOnShow = useSearchOnShow(searchRef, ready, searchBlocked, resetSelection, hidePreview);
   const windowClose = useWindowClose({
@@ -469,11 +471,11 @@ const App = () => {
     document.addEventListener("visibilitychange", onVisibilityChange);
     onVisibilityChange();
     const subscriptions = [
-      listen("clipboard-shown", shows.shown),
+      listen("clipboard-shown", () => shows.shown(consumeRestore())),
       listen("clipboard-search-requested", shows.searchRequested),
       listen("clipboard-hidden", shows.hidden),
       listen("side-panel-collapsed", () => {
-        if (editRef.current?.deferCollapse()) return;
+        if (editRef.current?.deferCollapse() || deferCollapse()) return;
         collapsed();
         resetPreview();
         setEditing(null);
@@ -485,7 +487,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [clearSearch, collapsed, focusOnShow, openQueuePanel, resetPreview]);
+  }, [clearSearch, collapsed, consumeRestore, deferCollapse, focusOnShow, openQueuePanel, resetPreview]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -744,7 +746,8 @@ const App = () => {
             />
           )}
           {panel.kind === "preview" && previewEntry && (
-            <PreviewPanel key={`${previewEntry.favorite ? "favorite" : "history"}:${previewEntry.id}:${previewEntry.created_at ?? 0}`} t={t} entry={previewEntry} />
+            <PreviewPanel key={`${previewEntry.favorite ? "favorite" : "history"}:${previewEntry.id}:${previewEntry.created_at ?? 0}`}
+              ref={preview.panelRef} t={t} entry={previewEntry} query={preview.query} onSelection={onSelection} />
           )}
           {panel.kind === "queue" && sequentialActive && (
             <QueuePanel

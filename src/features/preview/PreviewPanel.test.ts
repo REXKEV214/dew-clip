@@ -27,16 +27,18 @@ it("shows the unavailable message when the full-content command fails", async ()
     is_pinned: false,
   };
   try {
-    await act(async () => root.render(createElement(PreviewPanel, { t: (key) => key, entry })));
+    await act(async () => root.render(createElement(PreviewPanel, { t: (key) => key, entry, onSelection: console.error })));
     expect(container.querySelector(".preview-message")?.textContent).toBe("preview_unavailable");
     expect(container.textContent).not.toContain(entry.preview);
 
     const paths = ["../../../package.json", "../../../package-lock.json"].map(path => new URL(path, import.meta.url).pathname);
     await act(async () => root.render(createElement(PreviewPanel, {
-      t: (key) => key, entry: { ...entry, content_type: "file", content: paths.join("\n") },
+      t: (key) => key, entry: { ...entry, content_type: "file", content: paths.join("\n") }, query: "package", onSelection: console.error,
     })));
     expect([...container.querySelectorAll(".preview-files li div")].map(node => node.textContent)).toEqual(paths);
     expect([...container.querySelectorAll(".preview-files strong")].map(node => node.textContent)).toEqual(["package.json", "package-lock.json"]);
+    expect([...container.querySelectorAll("mark")].map(node => node.textContent)).toEqual(["package", "package"]);
+    expect(container.querySelector(".preview-navigation")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     environment.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;

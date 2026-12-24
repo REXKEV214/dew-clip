@@ -112,10 +112,12 @@ export function createPanelShows(
         cancel();
       }
     },
-    shown() {
+    shown(restoringPreview = false) {
       if (disposed || resetPending || resetDone) return;
       panelHidden = false;
-      resetPending = true;
+      // 粘贴按键发送失败后恢复的是同一次预览，保留搜索、选中项和侧栏。
+      resetPending = !restoringPreview;
+      resetDone = restoringPreview;
       pause();
       whenVisible();
     },

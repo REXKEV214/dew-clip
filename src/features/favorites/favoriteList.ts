@@ -10,8 +10,8 @@ export const FAVORITE_TABS: FavoriteTab[] = ["text", "media"];
 export const inTab = (item: FavoriteItem, tab: FavoriteTab) =>
   tab === "media" ? !isEditableEntry(item.content_type) : isEditableEntry(item.content_type);
 
-export const favoritePreview = (item: FavoriteItem, fromFavoritesPanel = false): PreviewEntry => ({
-  ...item, favorite: item, fromFavoritesPanel, is_pinned: false, timestamp: item.created_at,
+export const favoritePreview = (item: FavoriteItem, favoriteQuery?: string): PreviewEntry => ({
+  ...item, favorite: item, favoriteQuery, is_pinned: false, timestamp: item.created_at,
   html_content: item.html_content ?? undefined,
   content: isEditableEntry(item.content_type) ? item.content : item.paths.join("\n"),
 });

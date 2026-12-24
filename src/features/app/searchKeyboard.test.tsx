@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { act, lazy, Profiler, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -160,10 +160,14 @@ const Harness = ({
       {profile && <>
         <Profiler id="tabs" onRender={(id) => commits.push(id)}><TypeTabs t={t} value={null} onChange={noAction} /></Profiler>
         <Profiler id="preview" onRender={(id) => commits.push(id)}>
-          <PreviewPanel t={t} entry={{ ...items[0]!, content_type: "image", content: previewImage }} />
+          <PreviewPanel t={t} entry={{ ...items[0]!, content_type: "image", content: previewImage }} onSelection={console.error} />
         </Profiler>
       </>}
       <SelectionOutput model={model} text={search.search} badges={badges} renders={renders.current} rows={rows} t={t} />
+      {panels.panel.kind === "preview" && preview.entry?.favorite && (
+        <PreviewPanel key={preview.entry.id} ref={preview.panelRef} entry={preview.entry} t={t}
+          query={preview.query} onSelection={(action, text) => used.push(`${action} selection ${text}`)} />
+      )}
       <p data-preview={panels.panel.kind === "preview" && preview.entry ? targetName(preview.entry) : undefined}>{preview.entry?.content ?? "Preview text"}</p>
       <textarea aria-label="Editor" />
       <AppModal open={dialogOpen} onClose={noAction} ariaLabel="Open dialog"><button>Close</button></AppModal>
@@ -378,15 +382,97 @@ describe("the WebView keyboard listeners", () => {
     expect(used).toEqual(["paste 1"]);
   });
 
-  test("a new query takes priority over preview even when it returns the same rows", () => {
+  test("a new query moves the open preview to the new default without pasting on submit", () => {
     mount();
     key("ArrowDown");
     key("y", { metaKey: true });
     edit("notes");
     key("Enter", {}, input());
-    expect(previewed()).toBeUndefined();
+    expect(previewed()).toBe("1");
     expect(picked()).toBe("clipboard-item-1");
     expect(used).toEqual([]);
+  });
+
+  test("the preview waits for a new search, then follows its first result or closes on no results", () => {
+    mount();
+    key("y", { metaKey: true });
+    mount({ settled: false });
+    edit("second");
+    advance(150);
+    key("Enter", {}, input());
+    expect(used).toEqual([]);
+    mount({ rows: [items[1]] });
+    expect(previewed()).toBe("2");
+    edit("absent");
+    mount({ settled: false, rows: [] });
+    advance(150);
+    mount({ rows: [] });
+    expect(previewed()).toBeUndefined();
+  });
+
+  test("returning to the previous query before results arrive keeps the preview on the new default", () => {
+    mount();
+    key("ArrowDown");
+    key("y", { metaKey: true });
+    mount({ settled: false });
+    edit("notes");
+    advance(150);
+    edit("");
+    advance(150);
+    mount();
+    expect(previewed()).toBe("1");
+  });
+
+  test("preview navigation respects composition and routes only command shortcuts to the selected text", () => {
+    const rows = ["README.zh-CN.md", "README.md"].map(path => {
+      const file = statSync(path);
+      const content = readFileSync(path, "utf8");
+      return favoritePreview({
+        id: file.ino, created_at: file.birthtimeMs, content, preview: content.slice(0, 160), content_type: "text",
+        source_app: "Git", paths: [], title: path, tags: [], sort_order: 0,
+      });
+    });
+    mount({ rows });
+    edit("dewclip");
+    advance(150);
+    key("y", { metaKey: true });
+    const active = () => host.querySelector(".preview-text mark[aria-current]");
+    const marks = host.querySelectorAll(".preview-text mark");
+    expect(active()).toBe(marks[0]);
+    const range = document.createRange();
+    range.setStartBefore(marks[0]);
+    range.setEndAfter(marks[1]);
+    const text = range.toString();
+    expect(text).toContain("\n");
+    act(() => {
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(host.querySelectorAll(".preview-actions button")).toHaveLength(2);
+    for (const name of ["g", "Enter"]) key(name, { metaKey: true, isComposing: true }, input());
+    act(() => input().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+    for (const name of ["g", "Enter"]) key(name, { metaKey: true }, input());
+    act(() => input().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+    expect(active()).toBe(marks[0]);
+    expect(used).toEqual([]);
+    key("g", { metaKey: true });
+    expect(active()).toBe(marks[1]);
+    key("G", { shiftKey: true, metaKey: true });
+    key("G", { shiftKey: true, metaKey: true });
+    expect(active()).toBe(marks[marks.length - 1]);
+    key("g", { metaKey: true });
+    expect(active()).toBe(marks[0]);
+    expect(key("c", { metaKey: true }).defaultPrevented).toBe(true);
+    expect(key("Enter", { metaKey: true }).defaultPrevented).toBe(true);
+    key("Enter", { metaKey: true, repeat: true });
+    key("Enter");
+    expect(used).toEqual([`copy selection ${text}`, `paste selection ${text}`, `paste favorite ${rows[0].id}`]);
+    key("ArrowDown");
+    expect(previewed()).toBe(`favorite ${rows[1].id}`);
+    expect(host.querySelector(".preview-actions")).toBeNull();
+    expect(active()).toBe(host.querySelector(".preview-text mark"));
+    key("Escape");
+    expect(host.querySelector(".preview-panel")).toBeNull();
   });
 
   test("holding Return cannot paste the replacement after the previous item vanishes", () => {
@@ -845,7 +931,7 @@ describe("the WebView keyboard listeners", () => {
         onClose: () => closePreview("favorites"),
       });
       return panel.kind === "preview"
-        ? <LazyPreview entry={items[0]} t={key => translations.en[key as TranslationKey]} />
+        ? <LazyPreview entry={items[0]} t={key => translations.en[key as TranslationKey]} onSelection={console.error} />
         : <button onClick={() => open("favorites")} onKeyDown={event => {
           if (event.code === "Space") space.press(items[0]);
         }}>{panel.kind}</button>;

@@ -344,9 +344,9 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
   }, [onNavigate, query, tab, selectedTag]);
   useLayoutEffect(() => {
     if (!hidden || !onPreviewChange) return;
-    if (current) onPreviewChange(favoritePreview(current, true));
+    if (current) onPreviewChange(favoritePreview(current, query));
     else onPreviewMissing?.();
-  }, [hidden, current, onPreviewChange, onPreviewMissing]);
+  }, [hidden, current, query, onPreviewChange, onPreviewMissing]);
   useLayoutEffect(() => {
     const returnToSearch = wasHidden.current && document.activeElement?.classList.contains("searchbox-input");
     wasHidden.current = hidden;
@@ -420,7 +420,7 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
       if (hidden || !panelRef.current) return undefined;
       if (!hoveredId && !panelRef.current.contains(document.activeElement)) return undefined;
       const item = hoveredId ? visible.find(candidate => candidate.id === Number(hoveredId)) : current;
-      return item ? favoritePreview(item, true) : null;
+      return item ? favoritePreview(item, query) : null;
     },
     selectPreview: (entry) => {
       const item = visible.find(candidate => sameFavorite(candidate, entry));
