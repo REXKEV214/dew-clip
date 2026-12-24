@@ -605,6 +605,20 @@ fn extract_first_image_data_url_from_html_accepts_static_png_data_url() {
 }
 
 #[test]
+fn local_images_respect_encoded_and_literal_separators_before_url_parameters() {
+    let path = create_test_png_file("图片#1.png");
+    let url = file_url_for(&path);
+    let encoded = url.replace('#', "%23");
+    for src in [encoded.clone(), url.clone(), format!("{url}?v=1#preview")] {
+        let html = format!("<img src='{src}'>");
+        assert!(super::embed_local_images(&html).contains("data:image/png;base64,"));
+    }
+    let absent = format!("<img src='{encoded}%23missing'>");
+    assert_eq!(super::embed_local_images(&absent), absent);
+    cleanup_test_path(&path);
+}
+
+#[test]
 fn extract_first_image_data_url_from_html_reads_local_file_url() {
     let path = create_test_png_file("rich_local.png");
     let html = format!(

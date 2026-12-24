@@ -389,22 +389,27 @@ fn redirected_directory(default: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(super) fn path_replacements(source: &Path, destination: &Path) -> [(String, String); 3] {
+pub(super) fn path_replacements(source: &Path, destination: &Path) -> [(String, String); 4] {
     let old = source.to_string_lossy();
     let new = destination.to_string_lossy();
-    let encoded = |s: &str| {
-        s.split('/')
-            .map(|part| urlencoding::encode(part).into_owned())
-            .collect::<Vec<_>>()
-            .join("/")
+    // urlencoding 保留字母、数字和 -_.~。浏览器的文件地址还保留括号等路径字符。
+    let encode = |path: &str, keep: &str| {
+        let mut result = String::with_capacity(path.len());
+        let mut start = 0;
+        for (index, literal) in path.match_indices(|ch: char| keep.contains(ch)) {
+            result.push_str(&urlencoding::encode(&path[start..index]));
+            result.push_str(literal);
+            start = index + literal.len();
+        }
+        result.push_str(&urlencoding::encode(&path[start..]));
+        result
     };
+    let encoded = |keep: &str| (encode(&old, keep), encode(&new, keep));
     [
         (old.to_string(), new.to_string()),
-        (encoded(&old), encoded(&new)),
-        (
-            urlencoding::encode(&old).into_owned(),
-            urlencoding::encode(&new).into_owned(),
-        ),
+        encoded("/"),
+        encoded("/!$&'()*+,;=:@"),
+        encoded(""),
     ]
 }
 

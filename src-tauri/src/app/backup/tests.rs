@@ -341,13 +341,89 @@ fn expired_images_with_an_unavailable_key_leave_only_public_names_in_the_archive
 }
 
 fn restore_archive(parent: &Path, target: &Path) -> PathBuf {
-    let active = directory(parent, "restored");
+    restore_archive_to(directory(parent, "restored"), target)
+}
+
+fn restore_archive_to(active: PathBuf, target: &Path) -> PathBuf {
     drop(crate::database::init_db(active.join(DB).to_str().unwrap()).unwrap());
     let (stage, _) = archive::prepare(&active, target).unwrap();
     schedule(&active, &stage.keep()).unwrap();
     let safety = apply_requested(&active).unwrap().unwrap();
     finish(&active, &safety);
     active
+}
+
+#[cfg(unix)]
+#[test]
+fn undoable_images_do_not_replace_different_or_unreadable_project_files() {
+    use crate::infrastructure::repository::clipboard_repo::deletion::delete_history;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = directory(tmp.path(), "current");
+    let conn = crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
+    let attachments = directory(&root, "attachments");
+    let project = directory(tmp.path(), "project");
+    let external = directory(&project, "attachments");
+    let changed = external.join("img_1.png");
+    let unreadable = external.join("img_2.png");
+    for path in [&changed, &unreadable] {
+        let original = attachments.join(path.file_name().unwrap());
+        image::RgbImage::new(1, 1).save(&original).unwrap();
+        fs::copy(&original, path).unwrap();
+        conn.execute(
+            "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,preview)
+             VALUES ('image',?,'Preview',1,'')", [original.to_str().unwrap()],
+        ).unwrap();
+    }
+    let mut image = image::RgbImage::new(1, 1);
+    image.put_pixel(0, 0, image::Rgb([1, 2, 3]));
+    image.save(&changed).unwrap();
+    let original = fs::read(attachments.join("img_1.png")).unwrap();
+    let edited = fs::read(&changed).unwrap();
+    assert_eq!(original.len(), edited.len());
+    assert_ne!(original, edited);
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(fs::read(&unreadable).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    let deleted = delete_history(&conn, &mut Default::default(), None).unwrap().unwrap();
+    assert_eq!(deleted.pending.count, 2);
+    let files = format!("{}\n{}", changed.display(), unreadable.display());
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,preview)
+         VALUES ('file',?,'Finder',2,'')", [&files],
+    ).unwrap();
+    let target = tmp.path().join("project.zip");
+    archive::export(&root, &target).unwrap();
+    let archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
+    assert!(!archive.file_names().any(|name| name.starts_with("attachments/")));
+    let active = restore_archive(tmp.path(), &target);
+    let restored = database::read(&active.join(DB)).unwrap();
+    let paths: String = restored.query_row("SELECT content FROM clipboard_history", [], |r| r.get(0)).unwrap();
+    assert_eq!(paths, files);
+}
+
+#[test]
+fn an_external_image_name_is_not_shortened_to_an_unrelated_attachment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = directory(tmp.path(), "current");
+    let conn = crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
+    let original = directory(&root, "attachments").join("x.png");
+    fs::write(&original, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    let project = directory(tmp.path(), "project");
+    let edited = directory(&project, "attachments").join("x.png#edited");
+    image::RgbImage::new(1, 1).save_with_format(&edited, image::ImageFormat::Png).unwrap();
+    let html = format!("<img src='file://{}?v=1#preview'>", edited.display());
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview)
+         VALUES ('rich_text','body',?,'Notes',1,'')", [&html],
+    ).unwrap();
+    let target = tmp.path().join("external.zip");
+    archive::export(&root, &target).unwrap();
+    let active = restore_archive(tmp.path(), &target);
+    assert!(!active.join("attachments/x.png").exists());
+    let restored = database::read(&active.join(DB)).unwrap();
+    let body: String = restored.query_row("SELECT html_content FROM clipboard_history", [], |r| r.get(0)).unwrap();
+    assert_eq!(body, html);
 }
 
 #[test]
@@ -388,6 +464,64 @@ fn old_attachment_paths_restore_as_openable_screenshots_and_named_finder_images(
         assert_eq!(fs::read(&stored).unwrap(), png.as_slice());
         image::open(&stored).unwrap();
     }
+}
+
+#[test]
+fn rich_image_urls_survive_special_characters_in_both_data_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let name = "a b (1)#?";
+    let root = directory(tmp.path(), name);
+    let attachments = directory(&root, "attachments");
+    let conn = crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
+    let png = include_bytes!("../../../icons/tray-icon.png");
+    let names = ["图片#1.png", "图片#2.png", "x.png"];
+    for name in names {
+        fs::write(attachments.join(name), png).unwrap();
+    }
+    let html = |dir: &Path| format!(
+        "<img src='file://{0}/attachments/图片%231.png'><img src='file://{0}/attachments/x.png?v=1#preview'><img src='file://{0}/attachments/图片#2.png'>",
+        dir.display()
+    );
+    let source = html(&root)
+        .replacen(name, &urlencoding::encode(name), 1)
+        .replacen(name, "a%20b%20(1)%23%3F", 1);
+    assert_eq!(crate::services::clipboard::embed_local_images(&source).matches("data:image/png;").count(), 3);
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview)
+         VALUES ('rich_text','body',?,'Notes',1,'')", [source],
+    ).unwrap();
+    let target = tmp.path().join("rich.zip");
+    archive::export(&root, &target).unwrap();
+    drop(conn);
+    fs::remove_dir_all(&root).unwrap();
+    let active = restore_archive_to(directory(tmp.path(), "恢复?2#"), &target);
+    let restored = database::read(&active.join(DB)).unwrap();
+    let body: String = restored.query_row("SELECT html_content FROM clipboard_history", [], |r| r.get(0)).unwrap();
+    assert_eq!(body, html(&active));
+    for name in names {
+        assert_eq!(fs::read(active.join("attachments").join(name)).unwrap(), png.as_slice());
+    }
+    assert_eq!(crate::services::clipboard::embed_local_images(&body).matches("data:image/png;").count(), 3);
+}
+
+#[test]
+fn missing_rich_image_after_archive_path_rewrite_preserves_the_previous_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = directory(tmp.path(), "资料#1?");
+    let image = directory(&root, "attachments").join("x.png");
+    fs::write(&image, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    let conn = crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview)
+         VALUES ('rich_text','body',?,'Notes',1,'')",
+        [format!("<img src='file://{}?v=1#preview'>", image.display())],
+    ).unwrap();
+    let target = tmp.path().join("previous.zip");
+    archive::export(&root, &target).unwrap();
+    let before = fs::read(&target).unwrap();
+    fs::remove_file(image).unwrap();
+    assert_eq!(archive::export(&root, &target).unwrap_err().to_string(), "backup_media");
+    assert_eq!(fs::read(&target).unwrap(), before);
 }
 
 #[test]
