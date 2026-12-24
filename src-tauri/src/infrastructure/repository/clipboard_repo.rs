@@ -503,15 +503,24 @@ impl SqliteClipboardRepository {
         is_external: bool,
         owned: impl Fn(&std::path::Path) -> bool,
     ) -> Result<Vec<PathBuf>, String> {
-        let mut paths = HashSet::new();
-
         let content = decode_for_cleanup(content_raw)?;
+        let html = html_raw.map(decode_for_cleanup).transpose()?;
+        Self::plain_attachment_paths(&content, html.as_deref(), is_external, owned)
+    }
+
+    pub(crate) fn plain_attachment_paths(
+        content: &str,
+        html: Option<&str>,
+        is_external: bool,
+        owned: impl Fn(&std::path::Path) -> bool,
+    ) -> Result<Vec<PathBuf>, String> {
+        let mut paths = HashSet::new();
         // A Finder image can have a newline in its basename. A file list has
         // another absolute path after the line break.
-        if is_external && owned(std::path::Path::new(content.as_ref()))
+        if is_external && owned(std::path::Path::new(content))
             && !content.lines().skip(1).any(|line| std::path::Path::new(line.trim()).is_absolute())
         {
-            paths.insert(PathBuf::from(content.as_ref()));
+            paths.insert(PathBuf::from(content));
         } else if is_external {
             for line in content.lines() {
                 let path = PathBuf::from(line.trim());
@@ -521,16 +530,15 @@ impl SqliteClipboardRepository {
             }
         }
 
-        if let Some(html_raw_value) = html_raw {
-            let html = decode_for_cleanup(html_raw_value)?;
-            if let Some(payload) = Self::extract_rich_image_fallback_payload(&html) {
+        if let Some(html) = html {
+            if let Some(payload) = Self::extract_rich_image_fallback_payload(html) {
                 if let Some(path) = Self::fallback_payload_to_path(&payload) {
                     if owned(&path) {
                         paths.insert(path);
                     }
                 }
             }
-            if html.contains("attachments") {
+            if html.contains("attachments") || html.contains("favorites") {
                 let attributes = Arc::new(Mutex::new(Vec::new()));
                 let sources = attributes.clone();
                 htmd::HtmlToMarkdown::builder()
@@ -542,9 +550,11 @@ impl SqliteClipboardRepository {
                         }
                         None
                     })
-                    .build().convert(&html).map_err(|e| e.to_string())?;
+                    .build().convert(html).map_err(|e| e.to_string())?;
                 for source in attributes.lock().unwrap().iter() {
-                    if let Some(path) = Self::fallback_payload_to_path(source) {
+                    if let Some(path) = crate::services::clipboard::resolve_local_image_src_path(source.trim())
+                        .or_else(|| Self::fallback_payload_to_path(source))
+                    {
                         if owned(&path) {
                             paths.insert(path);
                         }

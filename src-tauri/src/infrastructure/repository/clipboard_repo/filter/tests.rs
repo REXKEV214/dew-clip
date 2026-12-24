@@ -48,6 +48,14 @@ fn day(start: i64) -> HistoryFilter {
     }
 }
 
+fn first_day(start: i64, app: Option<&str>) -> HistoryFilter {
+    HistoryFilter {
+        source_key: app.map(str::to_owned),
+        date_field: DateField::First,
+        ..day(start)
+    }
+}
+
 fn page(repo: &SqliteClipboardRepository, filter: &HistoryFilter) -> Vec<ClipboardEntry> {
     repo.search_page(None, 80, 0, false, false, None, vec![], Some(filter))
         .unwrap()
@@ -124,6 +132,30 @@ fn copies_merge_by_quarter_hour_preserve_first_and_match_both_conditions_togethe
         }
     )
     .is_empty());
+}
+
+#[test]
+fn first_date_orders_by_the_exact_first_time_within_a_quarter_hour() {
+    let repo = repository();
+    let ten = START + 10 * 3_600_000;
+    let minute = 60_000;
+    let mut address = text("address", "Notes", ten + minute);
+    let mut name = text("name", "Notes", ten + 8 * minute);
+    capture(&repo, &mut address, ten + minute);
+    capture(&repo, &mut name, ten + 8 * minute);
+    capture(&repo, &mut address, ten + 14 * minute);
+    let ordered = |filter| page(&repo, &filter).into_iter()
+        .map(|row| (row.id, row.matched_copy.unwrap().copied_at.unwrap()))
+        .collect::<Vec<_>>();
+    let expected = [(name.id, ten + 8 * minute), (address.id, ten + minute)];
+    assert_eq!(ordered(first_day(START, None)), expected);
+    assert_eq!(ordered(first_day(START, Some("Notes"))), expected);
+    assert_eq!(ordered(day(START)), [(address.id, ten + 14 * minute), (name.id, ten + 8 * minute)]);
+    address.source_app = "Safari".into();
+    capture(&repo, &mut address, ten + 14 * minute + 1);
+    assert_eq!(ordered(first_day(START, None)), expected);
+    assert!(ordered(first_day(START, Some("Safari"))).is_empty());
+    assert_eq!(ordered(source("Safari")).len(), 1);
 }
 
 #[test]
@@ -384,6 +416,14 @@ fn legacy_rows_separate_known_inferred_and_unknown_times_and_survive_repeated_op
         }
     }
     assert_eq!(copies(&repo), 10);
+    let first = page(&repo, &first_day(0, None));
+    assert_eq!(first.len(), 6);
+    for row in first {
+        let hit = row.matched_copy.unwrap();
+        assert_eq!(hit.copied_at, Some(10));
+        assert_eq!(hit.source_app, if row.id == 1 { "Single" } else { "" });
+    }
+    assert!(page(&repo, &first_day(0, Some("Repeated"))).is_empty());
     let filter = |app: &str, start| HistoryFilter {
         source_key: Some(app.into()),
         from: Some(start),
@@ -517,7 +557,7 @@ fn undo_moves_copies_to_the_new_identity_and_expiry_only_deletes_its_own_copies(
 }
 
 #[test]
-fn undo_combines_sources_and_keeps_the_latest_time_and_first_marker() {
+fn undo_combines_sources_and_keeps_only_the_earliest_first_time() {
     let repo = repository();
     let mut session = Default::default();
     let later = chrono::Utc::now().timestamp_millis() / 900_000 * 900_000 + DAY;
@@ -551,17 +591,89 @@ fn undo_combines_sources_and_keeps_the_latest_time_and_first_marker() {
             .copied_at,
         Some(later + 1)
     );
-    let first = repo
-        .conn
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT count(*) FROM history_copies WHERE is_first=1",
-            [],
-            |r| r.get::<_, usize>(0),
-        )
-        .unwrap();
-    assert_eq!(first, 2);
+    assert_eq!(page(&repo, &first_day(START, Some("Old"))).len(), 1);
+    assert!(page(&repo, &first_day(later, None)).is_empty());
+    assert!(page(&repo, &first_day(later, Some("Shared"))).is_empty());
+}
+
+#[test]
+fn undo_preserves_the_original_day_and_app_after_recapture_and_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("clipboard.db");
+    let open = || SqliteClipboardRepository::new(Arc::new(Mutex::new(
+        crate::database::init_db(path.to_str().unwrap()).unwrap(),
+    )));
+    let repo = open();
+    let mut session = Default::default();
+    let friday = (chrono::Utc::now().timestamp_millis() / DAY + 1) * DAY;
+    let monday = friday - 4 * DAY;
+    capture(&repo, &mut text("invoice", "Notes", monday), monday);
+    let pending = delete_history(&repo.conn.lock().unwrap(), &mut session, None).unwrap().unwrap();
+    let mut current = text("invoice", "Safari", friday);
+    capture(&repo, &mut current, friday);
+    undo_deletion(&repo, &repo.conn.lock().unwrap(), &mut session, Some(pending.pending.undo_id)).unwrap();
+    drop(repo);
+
+    let reopened = open();
+    let rows = page(&reopened, &first_day(monday, Some("Notes")));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(EntryIdentity::from_entry(&rows[0]), EntryIdentity::from_entry(&current));
+    assert_eq!(rows[0].source_app, "Safari");
+    let hit = rows[0].matched_copy.as_ref().unwrap();
+    assert_eq!(hit.source_app, "Notes");
+    assert_eq!(hit.copied_at, Some(monday));
+    assert!(page(&reopened, &first_day(monday, Some("Safari"))).is_empty());
+    for app in [None, Some("Safari"), Some("Notes")] {
+        assert!(page(&reopened, &first_day(friday, app)).is_empty());
+    }
+    assert_eq!(page(&reopened, &day(friday))[0].matched_copy.as_ref().unwrap().source_app, "Safari");
+}
+
+#[test]
+fn undo_in_the_same_app_and_slot_keeps_first_and_latest_times_on_one_row() {
+    let repo = repository();
+    let mut session = Default::default();
+    let start = (chrono::Utc::now().timestamp_millis() / DAY + 1) * DAY;
+    let mut original = text("invoice", "Notes", start);
+    capture(&repo, &mut original, start);
+    capture(&repo, &mut original, start + 1000);
+    delete_history(&repo.conn.lock().unwrap(), &mut session, None).unwrap().unwrap();
+    let mut current = text("invoice", "Notes", start + 2000);
+    capture(&repo, &mut current, start + 2000);
+    undo_deletion(&repo, &repo.conn.lock().unwrap(), &mut session, None).unwrap();
+    assert_eq!(copies(&repo), 1);
+    let first = page(&repo, &first_day(start, Some("Notes")));
+    assert_eq!(first[0].created_at, current.created_at);
+    assert_eq!(first[0].matched_copy.as_ref().unwrap().copied_at, Some(start));
+    assert_eq!(page(&repo, &day(start))[0].matched_copy.as_ref().unwrap().copied_at, Some(start + 2000));
+}
+
+#[test]
+fn undo_of_saved_as_and_original_keeps_one_first_source_on_the_recaptured_entry() {
+    let repo = repository();
+    let mut session = Default::default();
+    let start = (chrono::Utc::now().timestamp_millis() / DAY + 1) * DAY;
+    for (app, time) in [("微信", start), ("Manual", start + 1)] {
+        capture(&repo, &mut text("invoice", app, time), time);
+    }
+    let removed = delete_history(&repo.conn.lock().unwrap(), &mut session, None).unwrap().unwrap();
+    assert_eq!(removed.pending.count, 2);
+    let mut current = text("invoice", "Safari", start + 2);
+    capture(&repo, &mut current, start + 2);
+    undo_deletion(&repo, &repo.conn.lock().unwrap(), &mut session, None).unwrap();
+    assert_eq!(repo.get_count().unwrap(), 1);
+    assert_eq!(copies(&repo), 3);
+    for app in ["微信", "Manual", "Safari"] {
+        let rows = page(&repo, &source(app));
+        assert_eq!(EntryIdentity::from_entry(&rows[0]), EntryIdentity::from_entry(&current));
+        let first = page(&repo, &first_day(start, Some(app)));
+        assert_eq!(first.len(), usize::from(app == "微信"));
+    }
+    let first = page(&repo, &first_day(start, None));
+    assert_eq!(first.len(), 1);
+    let hit = first[0].matched_copy.as_ref().unwrap();
+    assert_eq!(hit.source_app, "微信");
+    assert_eq!(hit.copied_at, Some(start));
 }
 
 #[test]

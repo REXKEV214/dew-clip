@@ -564,46 +564,46 @@ impl PipelineStage for PersistenceStage {
                 }
             }
             ctx.pending_attachments = PendingAttachments::default();
-            drop(conn);
-            let session = ctx.app_handle.state::<SessionHistory>();
-            session.0.write().unwrap().retain(|item| {
-                let duplicate = matches_capture(entry, item, ctx.formats_cleared);
-                if duplicate {
-                    ctx.pending_removals.push(EntryIdentity::from_entry(item));
-                }
-                !duplicate
-            });
-        } else {
-            let session = ctx.app_handle.state::<SessionHistory>();
-            let mut session = session.0.write().unwrap();
-            if let Some(index) = session
-                .iter()
-                .rposition(|item| matches_capture(entry, item, ctx.formats_cleared))
-            {
-                let existing = session[index].clone();
-                let id = existing.id;
-                preserve_entry_metadata(entry, existing);
-                session[index] = entry.clone();
-                session.retain(|item| {
-                    let duplicate =
-                        item.id != id && matches_capture(entry, item, ctx.formats_cleared);
-                    if duplicate {
-                        ctx.pending_removals.push(EntryIdentity::from_entry(item));
-                    }
-                    !duplicate
-                });
-                return;
-            }
-            static NEXT_SESSION_ID: std::sync::atomic::AtomicI64 =
-                std::sync::atomic::AtomicI64::new(-1);
-            entry.id = NEXT_SESSION_ID.fetch_sub(1, Ordering::Relaxed);
-            session.push_back(entry.clone());
-            if session.len() > 500 {
-                if let Some(removed) = session.pop_front() {
-                    ctx.pending_removals.push(EntryIdentity::from_entry(&removed));
-                }
-            }
         }
+        let session = ctx.app_handle.state::<SessionHistory>();
+        update_session_after_capture(
+            &mut session.0.write().unwrap(), entry, ctx.formats_cleared,
+            &mut ctx.pending_removals,
+        );
+    }
+}
+
+fn update_session_after_capture(
+    session: &mut std::collections::VecDeque<ClipboardEntry>,
+    entry: &mut ClipboardEntry,
+    formats_cleared: bool,
+    removals: &mut Vec<EntryIdentity>,
+) {
+    // 已写入数据库的记录有正编号。新临时记录先找重复项，再分配负编号。
+    if entry.id == 0 {
+        if let Some(existing) = session.iter_mut().rfind(|item| matches_capture(entry, item, formats_cleared)) {
+            preserve_entry_metadata(entry, existing.clone());
+            *existing = entry.clone();
+        }
+    }
+    if entry.id == 0 {
+        static NEXT_SESSION_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+        entry.id = NEXT_SESSION_ID.fetch_sub(1, Ordering::Relaxed);
+        session.push_back(entry.clone());
+    } else {
+        session.retain(|item| {
+            let duplicate = item.id != entry.id && matches_capture(entry, item, formats_cleared);
+            if duplicate {
+                removals.push(EntryIdentity::from_entry(item));
+            }
+            !duplicate
+        });
+    }
+    // 清空后撤销可能一次恢复多条。重复复制会沿用原位置，保留刚复制的那条。
+    while session.len() > 500 {
+        let oldest = usize::from(session[0].id == entry.id);
+        let removed = session.remove(oldest).unwrap();
+        removals.push(EntryIdentity::from_entry(&removed));
     }
 }
 

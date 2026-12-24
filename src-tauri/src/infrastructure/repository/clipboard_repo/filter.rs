@@ -115,12 +115,12 @@ impl HistoryFilter {
     ) -> rusqlite::Result<String> {
         let first = self.date_field == DateField::First;
         let time = if first {
-            "entry_created_at"
+            "first_copied_at"
         } else {
             "copied_at"
         };
         let criteria = |prefix: &str| {
-            let mut conditions = vec![
+            [
                 self.source_key
                     .as_ref()
                     .map_or("?8 IS NULL".into(), |_| format!("{prefix}source_key=?8")),
@@ -128,31 +128,28 @@ impl HistoryFilter {
                     .map_or("?9 IS NULL".into(), |_| format!("{prefix}{time}>=?9")),
                 self.to
                     .map_or("?10 IS NULL".into(), |_| format!("{prefix}{time}<?10")),
-            ];
-            if first {
-                conditions.push(format!("{prefix}is_first=1"));
-            }
-            conditions.join(" AND ")
+            ].join(" AND ")
         };
         let condition = criteria("c.");
         // 加一元 + 时只用归属主键查一条记录，避免遍历整个应用或日期范围。
         let pin_condition = criteria("+c.");
-        // 同一来源在每个时段最多一行。首次记录只需在同一归属的首次标记里消除撤销合并产生的重复。
-        let newer = if first {
-            "history_copies INDEXED BY idx_copies_first WHERE is_first=1
-             AND (copied_at,source_key)>(c.copied_at,c.source_key) AND (?8 IS NULL OR source_key=?8)"
-        } else if self.source_key.is_some() {
-            "history_copies WHERE slot>c.slot AND +source_key=?8 AND (?10 IS NULL OR copied_at<?10)"
+        let mut eligible = format!("ch.id=c.entry_id AND ch.created_at=c.entry_created_at AND {predicate}");
+        if first {
+            eligible.push_str(" AND c.first_copied_at IS NOT NULL");
         } else {
-            "history_copies WHERE slot>=c.slot AND (copied_at,source_key)>(c.copied_at,c.source_key)
-             AND (?10 IS NULL OR copied_at<?10)"
-        };
-        let eligible = format!(
-            "ch.id=c.entry_id AND ch.created_at=c.entry_created_at
-             AND NOT EXISTS (
-                 SELECT 1 FROM {newer} AND entry_id=c.entry_id AND entry_created_at=c.entry_created_at
-             ) AND {predicate}"
-        );
+            // 同一来源在每个时段最多一行。
+            let newer = if self.source_key.is_some() {
+                "slot>c.slot AND +source_key=?8"
+            } else {
+                "slot>=c.slot AND (copied_at,source_key)>(c.copied_at,c.source_key)"
+            };
+            eligible.push_str(&format!(
+                " AND NOT EXISTS (
+                    SELECT 1 FROM history_copies WHERE entry_id=c.entry_id AND entry_created_at=c.entry_created_at
+                    AND {newer} AND (?10 IS NULL OR copied_at<?10)
+                 )"
+            ));
+        }
         let fields = format!(
             "c.entry_id AS match_id,c.slot AS match_slot,c.source_key AS app_key,
              c.{time} AS copy_time,{ocr_flag} AS ocr"

@@ -392,6 +392,13 @@ pub fn resolve_entry_file_path(
     if path.exists() {
         return Some(path.to_path_buf());
     }
+    resolve_current_attachment(path, data_dir)
+}
+
+pub(crate) fn resolve_current_attachment(
+    path: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
     // Only an attachment of an older data folder moves with it. A missing
     // file of the user's own must not resolve to an unrelated attachment
     // that happens to share its name.
