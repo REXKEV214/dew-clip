@@ -505,7 +505,7 @@ impl SqliteClipboardRepository {
     ) -> Result<Vec<PathBuf>, String> {
         let content = decode_for_cleanup(content_raw)?;
         let html = html_raw.map(decode_for_cleanup).transpose()?;
-        Self::plain_attachment_paths(&content, html.as_deref(), is_external, owned)
+        Self::plain_attachment_paths(&content, html.as_deref(), is_external, owned, std::path::Path::is_file)
     }
 
     pub(crate) fn plain_attachment_paths(
@@ -513,6 +513,7 @@ impl SqliteClipboardRepository {
         html: Option<&str>,
         is_external: bool,
         owned: impl Fn(&std::path::Path) -> bool,
+        is_file: impl Fn(&std::path::Path) -> bool,
     ) -> Result<Vec<PathBuf>, String> {
         let mut paths = HashSet::new();
         // A Finder image can have a newline in its basename. A file list has
@@ -552,7 +553,7 @@ impl SqliteClipboardRepository {
                     })
                     .build().convert(html).map_err(|e| e.to_string())?;
                 for source in attributes.lock().unwrap().iter() {
-                    if let Some(path) = crate::services::clipboard::resolve_local_image_src_path(source.trim())
+                    if let Some(path) = crate::services::clipboard::resolve_local_image_src_path(source.trim(), &is_file)
                         .or_else(|| Self::fallback_payload_to_path(source))
                     {
                         if owned(&path) {

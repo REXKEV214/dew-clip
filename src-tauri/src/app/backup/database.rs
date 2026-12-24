@@ -9,6 +9,7 @@ use crate::infrastructure::{
 use crate::services::updater;
 use rusqlite::{functions::FunctionFlags, Connection, OpenFlags};
 use std::collections::{BTreeMap, BTreeSet};
+use std::{fs, io};
 use std::path::{Path, PathBuf};
 
 pub(super) fn read(path: &Path) -> Result<Connection> {
@@ -112,7 +113,7 @@ pub(super) fn portable_database(snapshot: &Path, destination: &Path) -> Result<i
     Ok(skipped)
 }
 
-pub(super) fn rewrite(database: &Path, source: &Path, target: &Path) -> Result<()> {
+fn rewrite(database: &Path, source: &Path, target: &Path) -> Result<()> {
     super::super::data_directory::rewrite_database(
         database,
         source,
@@ -129,13 +130,36 @@ pub(super) fn rewrite(database: &Path, source: &Path, target: &Path) -> Result<(
     Ok(())
 }
 
-// 仅在导出的副本里修正旧目录路径。恢复时只检查压缩包内的引用，不查找本机文件。
-pub(super) fn export_media(database: &Path, root: &Path) -> Result<BTreeSet<PathBuf>> {
+pub(super) fn export_media(
+    database: &Path,
+    root: &Path,
+    is_file: impl Fn(&Path) -> bool,
+) -> Result<BTreeSet<PathBuf>> {
     let mut conn = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = conn.transaction()?;
-    let files = media(&tx, Some(root))?;
+    let mut files = media(&tx, Some(root), &is_file)?;
     tx.commit()?;
+    // 目录名里的 ? 和 # 会影响缺失图片的地址解析。改写后再按恢复规则核对一次。
+    rewrite(database, root, Path::new(ARCHIVE_ROOT))?;
+    files.extend(media(&conn, None, &is_file)?);
     Ok(files)
+}
+
+pub(super) fn restored_media(conn: &Connection, stage: &Path) -> Result<BTreeSet<PathBuf>> {
+    media(conn, None, &|name| stage.join(name).is_file())
+}
+
+// 同名的外部文件可能已经被编辑。只有原路径确实不存在或两份内容相同时才可改写。
+fn can_relocate_attachment(original: &Path, current: &Path) -> io::Result<bool> {
+    let metadata = match original.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Ok(link) if link.is_symlink() => original.metadata()?,
+        result => result?,
+    };
+    if !metadata.is_file() || metadata.len() != current.metadata()?.len() {
+        return Ok(false);
+    }
+    Ok(fs::read(original)? == fs::read(current)?)
 }
 
 fn repair_attachment_path(content: Option<&mut String>, html: Option<&mut String>, old: &Path, current: &Path) {
@@ -166,10 +190,34 @@ fn repair_attachment_path(content: Option<&mut String>, html: Option<&mut String
     }
 }
 
-pub(super) fn media(conn: &Connection, export_root: Option<&Path>) -> Result<BTreeSet<PathBuf>> {
+fn media(
+    conn: &Connection,
+    export_root: Option<&Path>,
+    is_file: &impl Fn(&Path) -> bool,
+) -> Result<BTreeSet<PathBuf>> {
     let root = export_root.unwrap_or_else(|| Path::new(ARCHIVE_ROOT));
     let attachments = root.join("attachments");
     let favorites = root.join("favorites");
+    let in_backup = |path: &Path| {
+        path.strip_prefix(root).is_ok_and(|name| {
+            name.to_str().is_some_and(super::safe_relative) && is_file(name)
+        })
+    };
+    let image_exists = |path: &Path| {
+        if path.starts_with(&attachments) || path.starts_with(&favorites) {
+            return in_backup(path);
+        }
+        let Some(dir) = export_root else { return false };
+        if !path.iter().any(|part| part == "attachments") {
+            return false;
+        }
+        // 外部文件名也可能含 # 或 ?。无法确认它缺失时，不能截短后去匹配另一张图。
+        if !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            return true;
+        }
+        crate::database::resolve_current_attachment(path, dir)
+            .is_some_and(|current| in_backup(&current))
+    };
     let mut files = BTreeSet::new();
     for table in ["clipboard_history", "favorites"] {
         let external = if table == "favorites" { "0" } else { "is_external" };
@@ -200,6 +248,7 @@ pub(super) fn media(conn: &Connection, export_root: Option<&Path>) -> Result<BTr
                 html.as_deref(),
                 content.is_some(),
                 Path::is_absolute,
+                image_exists,
             ).map_err(|_| failure("backup_media"))?;
             let mut changed = false;
             for path in paths {
@@ -207,7 +256,7 @@ pub(super) fn media(conn: &Connection, export_root: Option<&Path>) -> Result<BTr
                     path
                 } else if path.starts_with(&favorites) {
                     // 直接引用常用文件的历史可能比常用内容保留更久。
-                    if export_root.is_none() || !path.is_file() {
+                    if !in_backup(&path) {
                         continue;
                     }
                     path
@@ -217,6 +266,9 @@ pub(super) fn media(conn: &Connection, export_root: Option<&Path>) -> Result<BTr
                     let Some(found) = crate::database::resolve_current_attachment(&path, data_dir) else {
                         continue;
                     };
+                    if !matches!(can_relocate_attachment(&path, &found), Ok(true)) {
+                        continue;
+                    }
                     repair_attachment_path(content.as_mut(), html.as_mut(), &path, &found);
                     changed = true;
                     found
@@ -252,7 +304,7 @@ pub(super) fn merge_local(stage: &Path, active: &Path) -> Result<()> {
     if schema(&restored)? != super::SCHEMA_VERSION {
         return Err(failure("backup_schema"));
     }
-    for path in media(&restored, None)? {
+    for path in restored_media(&restored, stage)? {
         let path = stage.join(path);
         if !path.canonicalize()?.starts_with(stage.canonicalize()?) {
             return Err(failure("backup_media"));

@@ -86,7 +86,10 @@ fn looks_like_gif_image_src(src: &str) -> bool {
         || lower.contains("image/gif")
 }
 
-pub(crate) fn resolve_local_image_src_path(src: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_local_image_src_path(
+    src: &str,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<std::path::PathBuf> {
     let is_local = src.starts_with("file://")
         || (src.len() > 2
             && src.chars().nth(1) == Some(':')
@@ -95,7 +98,7 @@ pub(crate) fn resolve_local_image_src_path(src: &str) -> Option<std::path::PathB
         return None;
     }
 
-    let path_str = if src.starts_with("file://") {
+    let mut candidate = if src.starts_with("file://") {
         let raw_path = src.trim_start_matches("file://");
         if raw_path.starts_with('/') && raw_path.chars().nth(2) == Some(':') {
             &raw_path[1..]
@@ -106,18 +109,15 @@ pub(crate) fn resolve_local_image_src_path(src: &str) -> Option<std::path::PathB
         src
     };
 
-    let decoded_path = decode(path_str)
-        .map(|p| p.into_owned())
-        .unwrap_or(path_str.to_string());
-    let clean_path = decoded_path
-        .split('?')
-        .next()
-        .unwrap_or(&decoded_path)
-        .split('#')
-        .next()
-        .unwrap_or(&decoded_path);
-    // 备份还要核对缺失的图片。粘贴时由后续读取文件的调用确认是否存在。
-    Some(std::path::PathBuf::from(clean_path))
+    // 文件名可以直接含 ? 和 #。只从原始地址末尾去掉参数，编码的 %23 和 %3F 始终属于路径。
+    loop {
+        let decoded = decode(candidate).unwrap_or_else(|_| candidate.into());
+        let path = Path::new(decoded.as_ref());
+        match candidate.rsplit_once(['?', '#']) {
+            Some((shorter, _)) if !is_file(path) => candidate = shorter,
+            _ => return Some(path.to_owned()),
+        }
+    }
 }
 
 fn gif_data_url_from_bytes(bytes: &[u8]) -> Option<String> {
@@ -155,7 +155,7 @@ fn resolve_image_src_to_data_url(src: &str) -> Option<String> {
         return Some(value.to_string());
     }
 
-    if let Some(path) = resolve_local_image_src_path(value) {
+    if let Some(path) = resolve_local_image_src_path(value, Path::is_file) {
         let bytes = std::fs::read(&path).ok()?;
         return image_data_url_from_bytes(&bytes);
     }
@@ -173,7 +173,7 @@ fn resolve_animated_image_src_to_data_url(src: &str) -> Option<String> {
         return None;
     }
 
-    if let Some(path) = resolve_local_image_src_path(value) {
+    if let Some(path) = resolve_local_image_src_path(value, Path::is_file) {
         let bytes = std::fs::read(&path).ok()?;
         return gif_data_url_from_bytes(&bytes);
     }
@@ -326,7 +326,7 @@ pub(super) fn html_image_sources() -> &'static Regex {
 }
 
 fn local_image_bytes(src: &str) -> Option<(Vec<u8>, std::path::PathBuf)> {
-    let path = resolve_local_image_src_path(src)?;
+    let path = resolve_local_image_src_path(src, Path::is_file)?;
     let file = std::fs::File::open(&path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;

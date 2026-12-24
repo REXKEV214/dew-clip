@@ -820,6 +820,39 @@ fn expire_history_now(conn: &Connection, root: &std::path::Path) -> usize {
 }
 
 #[test]
+fn expired_rich_text_queues_images_in_special_directories_and_keeps_shared_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("资料#1?");
+    let attachments = root.join("attachments");
+    std::fs::create_dir_all(&attachments).unwrap();
+    let unique = attachments.join("x.png");
+    let shared = attachments.join("图片#1.png");
+    for path in [&unique, &shared] {
+        std::fs::write(path, include_bytes!("../../../../icons/tray-icon.png")).unwrap();
+    }
+    let repo = search_repository("");
+    let conn = repo.conn.lock().unwrap();
+    let html = format!(
+        "<img src='file://{}/x.png?v=1#preview'><img src='file://{}/图片%231.png'>",
+        attachments.display(), attachments.display(),
+    );
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview,is_pinned)
+         VALUES ('rich_text','deleted',?,'Notes',1,'',0),('rich_text','kept',?,'Mail',2,'',1)",
+        [html, format!("<img src='file://{}'>", shared.display())],
+    ).unwrap();
+    deletion::delete_history(&conn, &mut Default::default(), None).unwrap().unwrap();
+    assert_eq!(expire_history_now(&conn, &root), 1);
+    let queued = conn.prepare("SELECT path FROM pending_attachment_deletions").unwrap()
+        .query_map([], |row| row.get::<_,String>(0).map(PathBuf::from)).unwrap()
+        .collect::<rusqlite::Result<HashSet<_>>>().unwrap();
+    assert_eq!(queued, HashSet::from([unique.clone(), shared.clone()]));
+    repo.sweep_attachment_deletions(&conn, &root, Vec::new(), std::iter::empty()).unwrap();
+    assert!(!unique.exists());
+    assert!(shared.is_file());
+}
+
+#[test]
 fn clear_history_expires_unreadable_html_and_queues_the_other_image() {
     let root = tempfile::tempdir().unwrap();
     let attachments = root.path().join("attachments");

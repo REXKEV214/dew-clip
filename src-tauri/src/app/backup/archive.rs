@@ -1,6 +1,6 @@
-use super::{database, failure, safe_relative, Manifest, Result, ARCHIVE_ROOT, DB};
+use super::{database, failure, safe_relative, Manifest, Result, DB};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -108,20 +108,24 @@ fn add_media(
 }
 
 // 按目录项的实际拼写导出。即使指向同一文件，未被引用的硬链接名称也不属于备份。
-fn inventory_names(
+fn prepare_export_media(
     root: &Path,
-    references: BTreeSet<PathBuf>,
+    database: &Path,
     paths: &[(PathBuf, fs::Metadata)],
 ) -> Result<BTreeSet<PathBuf>> {
-    let inventory: HashSet<_> = paths.iter().map(|(name, _)| name.as_path()).collect();
+    let inventory: HashMap<_, _> = paths.iter().map(|(name, meta)| (name.as_path(), meta.is_file())).collect();
     let actual_root = root.canonicalize()?;
+    let lookup = |name: &Path| {
+        inventory.get_key_value(name).or_else(|| {
+            let file = root.join(name).canonicalize().ok()?;
+            inventory.get_key_value(file.strip_prefix(&actual_root).ok()?)
+        })
+    };
+    let references = database::export_media(database, root, |name| {
+        lookup(name).is_some_and(|(_, is_file)| *is_file)
+    })?;
     references.into_iter().map(|name| {
-        if inventory.contains(name.as_path()) {
-            return Ok(name);
-        }
-        let file = root.join(name).canonicalize().map_err(|_| failure("backup_media"))?;
-        file.strip_prefix(&actual_root).ok().filter(|name| inventory.contains(name))
-            .map(Path::to_owned).ok_or_else(|| failure("backup_media"))
+        lookup(&name).map(|(actual, _)| actual.to_path_buf()).ok_or_else(|| failure("backup_media"))
     }).collect()
 }
 
@@ -150,7 +154,7 @@ pub(super) fn export(root: &Path, target: &Path) -> Result<Manifest> {
     let paths = snapshot(root, &raw_db)?;
     let db = work.path().join(DB);
     let skipped = database::portable_database(&raw_db, &db)?;
-    let public = inventory_names(root, database::export_media(&db, root)?, &paths)?;
+    let public = prepare_export_media(root, &db, &paths)?;
     let conn = database::read(&db)?;
     let manifest = Manifest {
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -161,7 +165,6 @@ pub(super) fn export(root: &Path, target: &Path) -> Result<Manifest> {
         skipped_encrypted: skipped,
     };
     drop(conn);
-    database::rewrite(&db, root, Path::new(ARCHIVE_ROOT))?;
     let mut output = NamedTempFile::new_in(parent)?;
     let mut zip = ZipWriter::new(output.as_file_mut());
     zip.start_file("manifest.json", SimpleFileOptions::default())?;
@@ -286,7 +289,7 @@ pub(super) fn prepare(root: &Path, source: &Path) -> Result<(TempDir, Manifest)>
     {
         return Err(failure("backup_invalid"));
     }
-    for name in database::media(&prepared, None)? {
+    for name in database::restored_media(&prepared, stage.path())? {
         if !stage.path().join(name).exists() {
             return Err(failure("backup_media"));
         }
