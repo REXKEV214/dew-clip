@@ -202,6 +202,48 @@ mod pasteboard_snapshot_tests {
 
     #[test]
     #[ignore = "requires the macOS pasteboard server"]
+    fn required_pasteboard_formats_include_html_only_when_present() {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            for (text, html) in [("正文", ""), ("正文", "<b>正文</b>"), ("", "<img src='file:///picture.png'>")] {
+                pb.clearContents();
+                write_text_and_html(&pb, text, html).unwrap();
+                assert_eq!(unsafe { pb.stringForType(NSPasteboardTypeString) }.unwrap().to_string(), text);
+                let written = unsafe { pb.stringForType(NSPasteboardTypeHTML) };
+                assert_eq!(written.map(|value| value.to_string()).as_deref(), (!html.is_empty()).then_some(html));
+            }
+            pb.clearContents();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the macOS pasteboard server"]
+    fn rich_text_write_reports_lost_pasteboard_ownership() {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            pb.clearContents();
+            // 同一进程按名称取到的是同一个对象，须由另一进程接管这个独立剪贴板。
+            let status = Command::new("/usr/bin/osascript")
+                .args(["-l", "JavaScript", "-e", r#"
+                    function run(args) {
+                        ObjC.import("AppKit")
+                        const board = $.NSPasteboard.pasteboardWithName(args[0])
+                        board.clearContents
+                        if (!board.setStringForType("新复制", $.NSPasteboardTypeString)) throw Error("write failed")
+                    }
+                "#])
+                .arg(pb.name().to_string())
+                .status().unwrap();
+            assert!(status.success());
+            let result = write_text_and_html(&pb, "正文", "<b>正文</b>");
+            assert_eq!(unsafe { pb.stringForType(NSPasteboardTypeString) }.unwrap().to_string(), "新复制");
+            assert_eq!(result.unwrap_err(), "clipboard_write_failed");
+            pb.clearContents();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the macOS pasteboard server"]
     fn merged_copy_writes_one_complete_plain_text_item_marked_as_our_own() {
         autoreleasepool(|_| {
             let pb = NSPasteboard::pasteboardWithUniqueName();
@@ -545,6 +587,20 @@ pub fn set_clipboard_text_html_and_image(
     set_clipboard_text_html_rtf_and_image(text, html, None, png_bytes)
 }
 
+fn write_text_and_html(pb: &NSPasteboard, text: &str, html: &str) -> Result<(), String> {
+    let ns_text = NSString::from_str(text);
+    if !unsafe { pb.setString_forType(&ns_text, NSPasteboardTypeString) } {
+        return Err("clipboard_write_failed".into());
+    }
+    if !html.is_empty() {
+        let ns_html = NSString::from_str(html);
+        if !unsafe { pb.setString_forType(&ns_html, NSPasteboardTypeHTML) } {
+            return Err("clipboard_write_failed".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn set_clipboard_text_html_rtf_and_image(
     text: &str,
     html: &str,
@@ -556,13 +612,8 @@ pub fn set_clipboard_text_html_rtf_and_image(
         let pb = NSPasteboard::generalPasteboard();
         let _write = clear_for_own_write(&pb);
 
-        let ns_text = NSString::from_str(text);
-        unsafe { pb.setString_forType(&ns_text, NSPasteboardTypeString) };
-
-        if !html.is_empty() {
-            let ns_html = NSString::from_str(html);
-            unsafe { pb.setString_forType(&ns_html, NSPasteboardTypeHTML) };
-        }
+        // 文字和非空 HTML 是粘贴正文，RTF 和图片只为兼容其他应用。
+        write_text_and_html(&pb, text, html)?;
 
         if let Some(bytes) = rtf_bytes {
             let ns_data = NSData::from_vec(bytes);
