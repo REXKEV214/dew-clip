@@ -139,6 +139,28 @@ fn single_rich_text_uses_the_app_format_and_joined_text_stays_plain() {
 }
 
 #[test]
+fn failed_rich_text_write_skips_the_keystroke_and_keeps_every_source() {
+    let repo = rich_entries();
+    let session = SessionHistory(RwLock::default());
+    let sources = [PICTURE, WORD];
+    let steps = resolve_batch_steps(&repo, &session, None, &sources, "\n", None, None).unwrap();
+    let result = tauri::async_runtime::block_on(run_batch_steps(
+        &steps,
+        async { Ok(()) },
+        || true,
+        |step| {
+            assert_eq!(step.html.as_deref(), Some(PICTURE_HTML));
+            Err(AppError::Internal("clipboard_write_failed".into()))
+        },
+        async || Ok(()),
+        |_| panic!("写入失败时不能发送粘贴按键"),
+    ));
+    assert_eq!((result.sent, result.total), (0, 2));
+    assert_eq!(result.stop_reason, Some("clipboard_write_failed"));
+    assert!(result.completed_sources(&sources).is_empty());
+}
+
+#[test]
 fn delete_after_paste_waits_for_the_image_only_html_step() {
     let repo = rich_entries();
     let session = SessionHistory(RwLock::default());
