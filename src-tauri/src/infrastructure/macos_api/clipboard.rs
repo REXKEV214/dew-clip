@@ -63,10 +63,12 @@ fn compute_clipboard_signature() -> u64 {
 /// changeCount of the latest write made by the app.
 static OWN_CHANGE_COUNT: Mutex<Option<isize>> = Mutex::new(None);
 
-fn clear_for_own_write(pb: &NSPasteboard) {
+// 清空剪贴板时计数就会变化，等所有格式都写好再让监听线程读取。
+fn clear_for_own_write(pb: &NSPasteboard) -> std::sync::MutexGuard<'static, Option<isize>> {
     let mut own_count = OWN_CHANGE_COUNT.lock().unwrap();
     *own_count = Some(pb.clearContents());
     crate::global_state::interrupt_copy_notices();
+    own_count
 }
 
 /// NSPasteboard's change counter (bumped on every write by any app).
@@ -133,7 +135,7 @@ pub fn restore_pasteboard(snapshot: &PasteboardSnapshot) -> Result<(), String> {
         let pb = NSPasteboard::generalPasteboard();
         // Mark the write as ours before the data goes in: the listener can see
         // the new change count while large snapshots are still being copied.
-        clear_for_own_write(&pb);
+        let _write = clear_for_own_write(&pb);
         let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
             snapshot_to_items(snapshot).into_iter().map(ProtocolObject::from_retained).collect();
         if objects.is_empty() || pb.writeObjects(&NSArray::from_retained_slice(&objects)) {
@@ -196,7 +198,7 @@ pub fn set_private_text(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
-        clear_for_own_write(&pb);
+        let _write = clear_for_own_write(&pb);
         let written = pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
             && pb.setString_forType(&NSString::from_str(""), &NSString::from_str("org.nspasteboard.ConcealedType"));
         if written {
@@ -204,15 +206,6 @@ pub fn set_private_text(text: &str) -> Result<(), String> {
         } else {
             Err("Failed to write the clipboard".to_string())
         }
-    });
-
-}
-
-pub fn get_clipboard_text() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    return autoreleasepool(|_| {
-        let pb = NSPasteboard::generalPasteboard();
-        unsafe { pb.stringForType(NSPasteboardTypeString) }.map(|s| s.to_string())
     });
 
 }
@@ -227,19 +220,6 @@ const PRIVATE_PASTEBOARD_TYPES: &[&str] = &[
     "de.petermaurer.TransientPasteboardType",
     "com.agilebits.onepassword",
 ];
-
-pub fn is_clipboard_marked_private() -> bool {
-    #[cfg(target_os = "macos")]
-    return autoreleasepool(|_| {
-        let pb = NSPasteboard::generalPasteboard();
-        pb.types().is_some_and(|types| {
-            types
-                .iter()
-                .any(|t| PRIVATE_PASTEBOARD_TYPES.contains(&t.to_string().as_str()))
-        })
-    });
-
-}
 
 pub fn get_clipboard_sequence_number() -> u32 {
     #[cfg(target_os = "macos")]
@@ -270,10 +250,6 @@ pub fn get_clipboard_sequence_number() -> u32 {
 
 pub fn get_clipboard_image() -> Option<ImageData> {
     None
-}
-
-pub fn get_clipboard_files() -> Option<Vec<String>> {
-    autoreleasepool(|_| file_paths_from(&NSPasteboard::generalPasteboard()))
 }
 
 fn file_paths_from(pb: &NSPasteboard) -> Option<Vec<String>> {
@@ -307,17 +283,101 @@ const RAW_IMAGE_TYPES: &[(&str, &str)] = &[
     ("public.tiff", "tiff"),
 ];
 
-/// The clipboard image in its original encoding, with its file extension.
-pub fn get_clipboard_image_bytes(max_bytes: usize) -> Option<(Vec<u8>, &'static str)> {
-    #[cfg(target_os = "macos")]
-    return autoreleasepool(|_| {
-        let pb = NSPasteboard::generalPasteboard();
-        RAW_IMAGE_TYPES.iter().find_map(|(uti, ext)| {
-            let data = pb.dataForType(&NSString::from_str(uti))?;
-            (!data.is_empty() && data.len() <= max_bytes).then(|| (data.to_vec(), *ext))
-        })
-    });
+#[derive(Default)]
+pub struct CaptureFormats {
+    pub own: bool,
+    pub complete: bool,
+    pub files: Option<Vec<String>>,
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub rtf: Option<Vec<u8>>,
+    pub image: Option<(Vec<u8>, &'static str)>,
+}
 
+// 私密标记只返回变化信号。计数已变或仍在写入时，让监听循环重试。
+pub fn read_capture(
+    count: isize,
+    max_text: usize,
+    max_html: usize,
+    max_image: usize,
+) -> Result<Option<CaptureFormats>, ()> {
+    autoreleasepool(|_| {
+        read_capture_from(&NSPasteboard::generalPasteboard(), count, max_text, max_html, max_image)
+    })
+}
+
+fn read_capture_from(
+    pb: &NSPasteboard,
+    count: isize,
+    max_text: usize,
+    max_html: usize,
+    max_image: usize,
+) -> Result<Option<CaptureFormats>, ()> {
+    use std::sync::TryLockError;
+    let own = match OWN_CHANGE_COUNT.try_lock() {
+        Ok(last) => *last == Some(count),
+        Err(TryLockError::WouldBlock) => return Err(()),
+        Err(error) => panic!("{error}"),
+    };
+    let types = || {
+        pb.types().iter().flat_map(|types| types.iter())
+            .map(|kind| kind.to_string()).collect::<Vec<_>>()
+    };
+    let private = |types: &[String]| {
+        types.iter().any(|kind| PRIVATE_PASTEBOARD_TYPES.contains(&kind.as_str()))
+    };
+    let check_count = || (pb.changeCount() == count).then_some(()).ok_or(());
+    let declared = types();
+    check_count()?;
+    if private(&declared) {
+        return Ok(None);
+    }
+    if declared.is_empty() {
+        return Ok(Some(CaptureFormats { own, ..Default::default() }));
+    }
+
+    let has = |kind: &str| declared.iter().any(|name| name == kind);
+    let files = file_paths_from(pb);
+    // 系统可能只成功解析了其中一部分文件。
+    let mut complete = !has("public.file-url") || files.as_ref().is_some_and(|paths| {
+        let expected = pb.pasteboardItems().iter().flat_map(|items| items.iter())
+            .filter(|item| item.types().iter().any(|kind| kind.to_string() == "public.file-url"))
+            .count();
+        paths.len() == expected
+    });
+    check_count()?;
+    let text = unsafe { pb.stringForType(NSPasteboardTypeString) }
+        .map(|s| s.to_string()).filter(|s| s.len() <= max_text);
+    check_count()?;
+    let html = unsafe { pb.stringForType(NSPasteboardTypeHTML) }
+        .map(|s| s.to_string()).filter(|s| s.len() <= max_html);
+    check_count()?;
+    let rtf = unsafe { pb.dataForType(NSPasteboardTypeRTF) }
+        .filter(|data| data.len() <= max_text).map(|data| data.to_vec());
+    // 缺少已声明的格式或内容超限时，仍然采集能读到的内容，但不能据此认定发生了写回。
+    complete &= (text.is_some() || !has("public.utf8-plain-text"))
+        && (html.is_some() || !has("public.html"))
+        && (rtf.is_some() || !has("public.rtf"));
+    let mut image = None;
+    for &(uti, extension) in RAW_IMAGE_TYPES {
+        check_count()?;
+        if let Some(data) = pb.dataForType(&NSString::from_str(uti)) {
+            if !data.is_empty() && data.len() <= max_image {
+                image = Some((data.to_vec(), extension));
+                break;
+            }
+            complete = false;
+        } else if has(uti) {
+            complete = false;
+        }
+    }
+    let after = types();
+    check_count()?;
+    if private(&after) {
+        return Ok(None);
+    }
+    complete &= declared == after;
+    Ok(Some(CaptureFormats { own, complete, files, text, html, rtf, image }))
 }
 
 pub fn encode_clipboard_png(bytes: &[u8], max_pixels: usize) -> Option<Vec<u8>> {
@@ -348,7 +408,7 @@ pub fn set_clipboard_image(
 ) -> Result<(), String> {
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
-        clear_for_own_write(&pb);
+        let _write = clear_for_own_write(&pb);
         write_image_formats(&pb, original, extension, static_png, file_path)
     })
 }
@@ -393,25 +453,6 @@ fn write_image_formats(pb: &NSPasteboard, original: &[u8], extension: &str,
     Ok(())
 }
 
-pub fn get_clipboard_html() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    return autoreleasepool(|_| {
-        let pb = NSPasteboard::generalPasteboard();
-        unsafe { pb.stringForType(NSPasteboardTypeHTML) }.map(|s| s.to_string())
-    });
-
-}
-
-pub fn get_clipboard_rtf(max_bytes: usize) -> Option<Vec<u8>> {
-    #[cfg(target_os = "macos")]
-    return autoreleasepool(|_| {
-        let pb = NSPasteboard::generalPasteboard();
-        let data = unsafe { pb.dataForType(NSPasteboardTypeRTF) }?;
-        (data.len() <= max_bytes).then(|| data.to_vec())
-    });
-
-}
-
 pub fn set_clipboard_files(paths: Vec<String>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return autoreleasepool(|_| {
@@ -420,7 +461,7 @@ pub fn set_clipboard_files(paths: Vec<String>) -> Result<(), String> {
         }
 
         let pb = NSPasteboard::generalPasteboard();
-        clear_for_own_write(&pb);
+        let _write = clear_for_own_write(&pb);
 
         let mut objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
             Vec::with_capacity(paths.len());
@@ -458,7 +499,7 @@ pub fn set_clipboard_text_html_rtf_and_image(
     #[cfg(target_os = "macos")]
     return autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
-        clear_for_own_write(&pb);
+        let _write = clear_for_own_write(&pb);
 
         let ns_text = NSString::from_str(text);
         unsafe { pb.setString_forType(&ns_text, NSPasteboardTypeString) };
@@ -593,12 +634,78 @@ mod tests {
                     ProtocolObject::from_retained(item),
                 ])));
             };
-            clear_for_own_write(&pasteboard);
-            write_text();
-            assert!(is_own_change(pasteboard.changeCount()));
+            {
+                let _write = clear_for_own_write(&pasteboard);
+                write_text();
+                assert!(read_capture_from(&pasteboard, pasteboard.changeCount(), 1024, 1024, 1024).is_err());
+            }
+            let count = pasteboard.changeCount();
+            assert!(is_own_change(count));
+            let own = read_capture_from(&pasteboard, count, 1024, 1024, 1024).unwrap().unwrap();
+            assert!(own.own && own.complete);
+            assert_eq!(own.text.as_deref(), Some("same text"));
             pasteboard.clearContents();
             write_text();
             assert!(!is_own_change(pasteboard.changeCount()));
+            assert!(read_capture_from(&pasteboard, count, 1024, 1024, 1024).is_err());
+            let copy = read_capture_from(&pasteboard, pasteboard.changeCount(), 1024, 1024, 1024)
+                .unwrap().unwrap();
+            assert!(!copy.own);
+            assert_eq!(own.text, copy.text);
+            pasteboard.clearContents();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the macOS pasteboard server"]
+    fn capture_distinguishes_private_changes_from_incomplete_formats() {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            let html = "<a href='/docs'>资料</a>";
+            unsafe {
+                assert!(pb.setString_forType(&NSString::from_str("资料"), NSPasteboardTypeString));
+                assert!(pb.setString_forType(&NSString::from_str(html), NSPasteboardTypeHTML));
+            }
+            let count = pb.changeCount();
+            let full = read_capture_from(&pb, count, 1024, 1024, 1024).unwrap().unwrap();
+            assert!(full.complete);
+            assert_eq!(full.html.as_deref(), Some(html));
+            let partial = read_capture_from(&pb, count, 1024, 8, 1024).unwrap().unwrap();
+            assert!(!partial.complete);
+            assert_eq!(partial.text.as_deref(), Some("资料"));
+            assert!(partial.html.is_none());
+            assert!(pb.setString_forType(
+                &NSString::from_str(""), &NSString::from_str("org.nspasteboard.ConcealedType"),
+            ));
+            assert!(read_capture_from(&pb, pb.changeCount(), 1024, 1024, 1024).unwrap().is_none());
+            pb.clearContents();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the macOS pasteboard server"]
+    fn capture_keeps_readable_files_but_cannot_match_a_partial_list() {
+        use objc2_app_kit::NSPasteboardTypeFileURL;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("notes.txt");
+        std::fs::write(&path, "Notes").unwrap();
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
+            let file = NSPasteboardItem::new();
+            let invalid = NSPasteboardItem::new();
+            unsafe {
+                assert!(file.setString_forType(&url.absoluteString().unwrap(), NSPasteboardTypeFileURL));
+                assert!(invalid.setString_forType(&NSString::from_str(""), NSPasteboardTypeFileURL));
+            }
+            assert!(pb.writeObjects(&NSArray::from_retained_slice(&[
+                ProtocolObject::from_retained(file),
+                ProtocolObject::from_retained(invalid),
+            ])));
+            let formats = read_capture_from(&pb, pb.changeCount(), 1024, 1024, 1024).unwrap().unwrap();
+            assert_eq!(formats.files.unwrap(), [path.to_str().unwrap()]);
+            assert!(!formats.complete);
+            pb.clearContents();
         });
     }
 
@@ -614,6 +721,10 @@ mod tests {
             let pb = NSPasteboard::pasteboardWithUniqueName();
             write_image_formats(&pb, &bytes, "png", None, photo.to_str()).unwrap();
             assert_eq!(file_paths_from(&pb).unwrap(), [photo.to_str().unwrap()]);
+            let capture = read_capture_from(&pb, pb.changeCount(), 1024, 1024, 1024).unwrap().unwrap();
+            assert!(capture.complete);
+            assert_eq!(capture.files.unwrap(), [photo.to_str().unwrap()]);
+            assert_eq!(capture.image.unwrap().0, bytes);
             let items = pb.pasteboardItems().unwrap();
             assert_eq!(items.len(), 1);
             let item = items.firstObject().unwrap();

@@ -242,6 +242,8 @@ fn main() -> AppResult<()> {
             app.run(|app_handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
                     use tauri::Manager;
+                    #[cfg(target_os = "macos")]
+                    services::clipboard::stop_clipboard_monitor(app_handle);
                     app::commands::thumbnail_cmd::sweep_session_previews(app_handle, true);
                     if let Some(positions) = app_handle.try_state::<app::window_positions::WindowPositions>() {
                         if let Err(error) = positions.flush() { error!("Flushing window settings: {error}"); }

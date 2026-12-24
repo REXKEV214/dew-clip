@@ -8,6 +8,49 @@ fn item(id: i64, text: &str) -> ClipboardEntry {
     .unwrap()
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn selection_after_a_dewclip_paste_does_not_restart_the_queue() {
+    use crate::services::clipboard_listener::selection::{Change, Content, ObservedCopy, SelectionFilter};
+    let mut queue = PasteQueueState {
+        kind: SequentialSessionKind::Recording,
+        ..Default::default()
+    };
+    let copied = Instant::now();
+    let pasted = copied + Duration::from_secs(1);
+    queue.collect(&item(1, "姓名"), copied);
+    queue.collect(&item(2, "地址"), copied);
+    queue.consume_head(Some(pasted));
+    let before = serde_json::to_value(queue.snapshot()).unwrap();
+    let text = |value: &str| Content::fingerprint(None, Some(value), None, None, None);
+    let mut filter = SelectionFilter::new();
+    filter.observe(Change::Baseline(text("姓名")));
+    for (elapsed, age, delta, entry) in [
+        (40, 40, 1, item(3, "划词")),
+        (70, 70, 1, item(1, "姓名")),
+        (1070, 70, 2, item(1, "姓名")),
+        (2040, 40, 1, item(1, "姓名")),
+        (2070, 70, 1, item(1, "姓名")),
+    ] {
+        let at = pasted + Duration::from_millis(elapsed);
+        let change = Change::Copy(ObservedCopy {
+            content: text(&entry.content),
+            captured_at: at,
+            since_mouse_up: Some(Duration::from_millis(age)),
+            change_count_delta: delta,
+            payload: (entry, at),
+        });
+        for (capture, captured_at) in filter.observe(change) {
+            queue.collect(&capture, captured_at);
+        }
+    }
+    if let Some((capture, at)) = filter.flush_due(pasted + Duration::from_secs(3)) {
+        queue.collect(&capture, at);
+    }
+    assert_eq!(serde_json::to_value(queue.snapshot()).unwrap(), before);
+    assert_eq!(queue.last_paste_at, Some(pasted));
+}
+
 #[test]
 fn an_unconfirmed_foreground_target_leaves_the_same_item_queued_for_retry() {
     let mut queue = PasteQueueState {
