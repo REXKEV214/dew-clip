@@ -93,7 +93,7 @@ pub struct PasteboardSnapshot {
     items: Vec<Vec<(String, Vec<u8>)>>,
 }
 
-/// None when the content is larger than `max_bytes` in total.
+/// 无法保存某个项目、总大小超限或读取期间发生变化时停止写入。
 pub fn snapshot_pasteboard(max_bytes: usize) -> Option<PasteboardSnapshot> {
     #[cfg(target_os = "macos")]
     return autoreleasepool(|_| snapshot_from(&NSPasteboard::generalPasteboard(), max_bytes));
@@ -102,21 +102,21 @@ pub fn snapshot_pasteboard(max_bytes: usize) -> Option<PasteboardSnapshot> {
 #[cfg(target_os = "macos")]
 fn snapshot_from(pb: &NSPasteboard, max_bytes: usize) -> Option<PasteboardSnapshot> {
     let change_count = pb.changeCount();
-    let items = pb.pasteboardItems();
-    let snapshot = snapshot_items(items.iter().flat_map(|items| items.iter()), max_bytes)?;
+    let snapshot = snapshot_items(pb.pasteboardItems().as_deref(), max_bytes)?;
     (pb.changeCount() == change_count).then_some(snapshot)
 }
 
 #[cfg(target_os = "macos")]
 fn snapshot_items(
-    pasteboard_items: impl IntoIterator<Item = Retained<NSPasteboardItem>>,
+    pasteboard_items: Option<&NSArray<NSPasteboardItem>>,
     max_bytes: usize,
 ) -> Option<PasteboardSnapshot> {
     let mut total = 0usize;
     let mut items = Vec::new();
-    for item in pasteboard_items {
+    for item in pasteboard_items?.iter() {
         let mut entries = Vec::new();
-        for pasteboard_type in item.types().iter() {
+        let types = item.types();
+        for pasteboard_type in types.iter() {
             if let Some(data) = item.dataForType(&pasteboard_type) {
                 total += data.len();
                 if total > max_bytes {
@@ -124,6 +124,10 @@ fn snapshot_items(
                 }
                 entries.push((pasteboard_type.to_string(), data.to_vec()));
             }
+        }
+        // 有些应用只声明了附加格式。至少要读到一种，才能恢复这一项。
+        if entries.is_empty() && !types.is_empty() {
+            return None;
         }
         items.push(entries);
     }
@@ -168,6 +172,35 @@ mod pasteboard_snapshot_tests {
     use super::*;
 
     #[test]
+    fn a_missing_item_list_is_not_an_empty_clipboard() {
+        assert!(snapshot_items(None, 1024).is_none());
+        let empty = NSArray::from_retained_slice(&[]);
+        assert!(snapshot_items(Some(&empty), 1024).unwrap().items.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the macOS pasteboard server"]
+    fn snapshots_require_one_readable_format_per_declared_item() {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            pb.clearContents();
+            assert!(snapshot_from(&pb, 1024).unwrap().items.is_empty());
+            let text = NSString::from_str("public.utf8-plain-text");
+            let promised = NSString::from_str("org.dewclip.test.unavailable");
+            let types = NSArray::from_retained_slice(&[promised.clone(), text.clone()]);
+            // 只声明格式，暂时不给数据。
+            let count = unsafe { pb.declareTypes_owner(&types, None) };
+            assert!(snapshot_from(&pb, 1024).is_none());
+            assert_eq!(pb.changeCount(), count);
+            assert!(pb.setString_forType(&NSString::from_str("Notes"), &text));
+            let snapshot = snapshot_from(&pb, 1024).unwrap();
+            assert_eq!(snapshot.items, [vec![(text.to_string(), b"Notes".to_vec())]]);
+            assert!(pb.dataForType(&promised).is_none());
+            pb.clearContents();
+        });
+    }
+
+    #[test]
     #[ignore = "requires the macOS pasteboard server"]
     fn merged_copy_writes_one_complete_plain_text_item_marked_as_our_own() {
         autoreleasepool(|_| {
@@ -199,7 +232,8 @@ mod pasteboard_snapshot_tests {
                     assert!(item.setData_forType(&NSData::with_bytes(value.as_bytes()), &NSString::from_str(kind)));
                 }
             }
-            let snapshot = snapshot_items([text, file], 1024).unwrap();
+            let items = NSArray::from_retained_slice(&[text, file]);
+            let snapshot = snapshot_items(Some(&items), 1024).unwrap();
             let restored = snapshot_to_items(&snapshot);
             assert_eq!(restored.len(), expected.len());
             for (item, formats) in restored.iter().zip(expected) {

@@ -337,6 +337,13 @@ async fn paste_plain_string(
     perform_paste_action(app_handle, state, destination, source, delete_after_use, move_to_top, generation).await
 }
 
+fn favorite_paste_options(
+    copy_only: bool, plain: bool, confirmed_missing: Option<&[String]>,
+) -> (PasteRequest, MissingFiles<'_>) {
+    let request = if copy_only { PasteRequest::Copy } else { PasteRequest::Favorite { plain } };
+    (request, MissingFiles::Confirm(confirmed_missing))
+}
+
 /// Pastes content that isn't a history entry (常用). Nothing to delete or move.
 pub(crate) async fn paste_stored_content(
     app_handle: &tauri::AppHandle,
@@ -345,11 +352,14 @@ pub(crate) async fn paste_stored_content(
     content: &str,
     content_type: &str,
     html: Option<&str>,
-    request: PasteRequest,
+    copy_only: bool,
+    plain: bool,
+    confirmed_missing: Option<&[String]>,
     generation: u64,
 ) -> AppResult<()> {
     let _paste_guard = PASTE_LOCK.lock().await;
-    prepare_clipboard_payload(state, destination, request, content, content_type, html, MissingFiles::Skip, || Ok(()))?;
+    let (request, files) = favorite_paste_options(copy_only, plain, confirmed_missing);
+    prepare_clipboard_payload(state, destination, request, content, content_type, html, files, || Ok(()))?;
     if matches!(request, PasteRequest::Copy) {
         return Ok(());
     }
@@ -1097,25 +1107,40 @@ async fn perform_paste_action(
     }
 }
 
+fn checked_paste_event(
+    destination: &PasteDestination,
+    permission: impl FnOnce() -> AppResult<PasteRoute>,
+    check_modifiers: impl FnOnce() -> AppResult<()>,
+    frontmost: impl FnOnce() -> bool,
+    clipboard_current: impl FnOnce() -> bool,
+) -> AppResult<EventDestination> {
+    let route = permission()?;
+    check_modifiers()?;
+    // 定向发送在同一次前台查询里核对进程和应用标识。
+    if route == PasteRoute::System && !frontmost() {
+        return Err(AppError::Validation("paste_target_unavailable".into()));
+    }
+    let event = destination.event_destination(route)?;
+    if !clipboard_current() {
+        return Err(AppError::Validation("clipboard_changed_during_paste".into()));
+    }
+    Ok(event)
+}
+
 /// Errors when the keystroke could not be sent: callers then skip the
 /// after-paste steps (a deletion would lose an entry that was never pasted).
 fn send_paste_keystroke(destination: &PasteDestination, clipboard_change: isize, mode: PasteMode) -> AppResult<()> {
     use crate::infrastructure::macos_api::clipboard;
     let key_code = permissions::command_v_key_code()
         .ok_or_else(|| AppError::Validation("paste_target_unavailable".into()))?;
-    if !paste_target_is_frontmost(destination.target.pid()) {
-        return Err(AppError::Validation("paste_target_unavailable".into()));
-    }
-    if clipboard::change_count() != clipboard_change || !clipboard::is_own_change(clipboard_change) {
-        return Err(AppError::Validation("clipboard_changed_during_paste".into()));
-    }
-    let route = destination.require_permission()?;
-    mode.modifier_poll_delay(permissions::keyboard_modifier_flags(), Duration::ZERO)?;
-    let event_destination = destination.event_destination(route)?;
-    // 逐应用查询授权期间用户仍可复制，不能把别的内容粘贴后删除原记录。
-    if PermissionPage::current() == PermissionPage::ProtectionOverride && clipboard::change_count() != clipboard_change {
-        return Err(AppError::Validation("clipboard_changed_during_paste".into()));
-    }
+    let event_destination = checked_paste_event(
+        destination,
+        || destination.require_permission(),
+        || mode.modifier_poll_delay(permissions::keyboard_modifier_flags(), Duration::ZERO)
+            .map(|_| ()),
+        || paste_target_is_frontmost(destination.target.pid()),
+        || clipboard::is_own_change(clipboard_change) && clipboard::change_count() == clipboard_change,
+    )?;
     if !permissions::send_command_v(key_code, event_destination) {
         crate::error!("Native Command+V dispatch failed");
         return Err(AppError::Internal("paste_keystroke_failed".to_string()));
@@ -1245,6 +1270,38 @@ mod paste_flow_tests {
     }
 
     #[test]
+    fn switching_during_authorization_or_copying_during_modifier_checks_stops_dispatch() {
+        let destination = PasteDestination {
+            target: PasteTarget::ForegroundApp(83),
+            application: None,
+        };
+        for switched in [true, false] {
+            let frontmost = Cell::new(83);
+            let count = Cell::new(10);
+            let modifiers_checked = Cell::new(false);
+            let event = super::checked_paste_event(
+                &destination,
+                || {
+                    if switched { frontmost.set(91); }
+                    authorized_route(PasteRoute::System)
+                },
+                || {
+                    modifiers_checked.set(true);
+                    if !switched { count.set(11); }
+                    Ok(())
+                },
+                || {
+                    assert!(modifiers_checked.get());
+                    paste_target_ready(destination.target.pid(), frontmost.get(), 77)
+                },
+                || count.get() == 10,
+            );
+            let reason = if switched { "paste_target_unavailable" } else { "clipboard_changed_during_paste" };
+            assert!(matches!(event, Err(AppError::Validation(code)) if code == reason));
+        }
+    }
+
+    #[test]
     fn revocation_before_dispatch_skips_all_after_paste_history_changes() {
         for initial in [PasteRoute::System, PasteRoute::Target] {
             let after = Cell::new(false);
@@ -1357,6 +1414,37 @@ mod paste_flow_tests {
         assert!(!should_restore_clipboard(Some(20), 21, true));
         assert!(!should_restore_clipboard(Some(20), 20, false));
         assert!(!should_restore_clipboard(None, 20, true));
+    }
+
+    #[test]
+    fn favorite_copy_and_paste_require_confirmation_for_the_current_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second, third] = ["first", "second", "third"].map(|name|
+            dir.path().join(name).to_string_lossy().into_owned()
+        );
+        let content = format!("{first}\n{second}\n{third}");
+        for copy_only in [true, false] {
+            let check = |confirmed: Option<&[String]>| {
+                let (request, policy) = super::favorite_paste_options(copy_only, false, confirmed);
+                assert_eq!(matches!(request, super::PasteRequest::Copy), copy_only);
+                super::inspect_payload_files(&content, "file", policy)
+                    .map(|files| files.unwrap().available)
+            };
+            std::fs::write(&first, "one").unwrap();
+            std::fs::write(&second, "two").unwrap();
+            let missing = [third.clone()];
+            let error = |paths: &[String]| {
+                format!("[validation] files_partially_missing {}", serde_json::to_string(paths).unwrap())
+            };
+            assert_eq!(check(None).unwrap_err().to_string(), error(&missing));
+            assert_eq!(check(Some(&missing)).unwrap(), [first.as_str(), second.as_str()]);
+            std::fs::remove_file(&second).unwrap();
+            let changed = [second.clone(), third.clone()];
+            assert_eq!(check(Some(&missing)).unwrap_err().to_string(), error(&changed));
+            assert_eq!(check(Some(&changed)).unwrap(), [first.as_str()]);
+            std::fs::remove_file(&first).unwrap();
+            assert_eq!(check(Some(&changed)).unwrap_err().to_string(), "[validation] file_missing");
+        }
     }
 
     #[test]

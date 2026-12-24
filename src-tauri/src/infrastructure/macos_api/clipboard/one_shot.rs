@@ -110,7 +110,7 @@ impl OneShotClipboard {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        clear_for_own_write, NSPasteboardTypeHTML, NSPasteboardTypeString, NSString,
+        clear_for_own_write, NSArray, NSPasteboardTypeHTML, NSPasteboardTypeString, NSString,
     };
     use super::*;
 
@@ -134,6 +134,28 @@ mod tests {
         unsafe { pb.stringForType(NSPasteboardTypeString) }
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    #[ignore = "requires the macOS pasteboard server"]
+    fn an_unreadable_copy_blocks_the_next_line_and_survives_queue_end() {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            copy(&pb, "原剪贴板");
+            let mut clipboard = OneShotClipboard::capture_from(&pb).unwrap();
+            paste(&pb, &mut clipboard, "姓名");
+
+            let types = NSArray::from_retained_slice(&[
+                NSString::from_str("org.dewclip.test.unavailable"),
+            ]);
+            let count = unsafe { pb.declareTypes_owner(&types, None) };
+            assert!(OneShotClipboard::capture_from(&pb).is_none());
+            assert!(clipboard.before_write_to(&pb).is_none());
+            clipboard.restore_to(&pb).unwrap();
+            assert_eq!(pb.changeCount(), count);
+            assert_eq!(pb.types().unwrap(), types);
+            pb.clearContents();
+        });
     }
 
     #[test]

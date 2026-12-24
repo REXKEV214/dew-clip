@@ -189,6 +189,28 @@ pub async fn open_content(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn content_to_share(
+    repo: &impl ClipboardRepository,
+    session: &SessionHistory,
+    id: i64,
+    created_at: Option<i64>,
+    content: String,
+) -> Result<String, AppError> {
+    let (full_content, observed_created_at) = if id > 0 {
+        let (body, _, _, time) = read_content_entry(repo.get_entry_content_with_html(id))?;
+        (body, time)
+    } else if id < 0 {
+        session_entry(session, id, |entry| (entry.content.clone(), entry.created_at))?
+    } else {
+        return Ok(content);
+    };
+    if created_at.is_some_and(|expected| expected != observed_created_at) {
+        return Err(entry_not_found());
+    }
+    Ok(full_content)
+}
+
 /// The card's right-click 分享: the system share menu, as Finder's 共享… shows it,
 /// anchored to the card (`anchor`, page pixels).
 #[cfg(target_os = "macos")]
@@ -197,21 +219,16 @@ pub async fn share_content(
     app_handle: tauri::AppHandle,
     state: State<'_, DbState>,
     id: i64,
+    created_at: Option<i64>,
     content: String,
     content_type: String,
     anchor: crate::infrastructure::macos_api::share::AnchorRect,
 ) -> Result<(), AppError> {
     use crate::infrastructure::macos_api::share::{show_share_picker, ShareItem};
 
-    let content = if id > 0 {
-        let (full_content, _, _, _) = read_content_entry(state.repo.get_entry_content_with_html(id))?;
-        full_content
-    } else if id < 0 {
-        let session = app_handle.state::<SessionHistory>();
-        session_entry(&session, id, |entry| entry.content.clone())?
-    } else {
-        content
-    };
+    let content = content_to_share(
+        &state.repo, &app_handle.state::<SessionHistory>(), id, created_at, content,
+    )?;
 
     let item = match content_type.as_str() {
         "file" | "video" => {
@@ -863,6 +880,29 @@ mod tests {
     use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, SqliteClipboardRepository};
     use crate::infrastructure::repository::migrations::run_migrations;
     use std::sync::{Arc, Mutex};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sharing_rejects_a_reused_history_or_session_id_before_opening_the_picker() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO clipboard_history
+                (id, content_type, content, source_app, timestamp, created_at, preview)
+             VALUES (1, 'text', 'replacement', 'Notes', 21, 20, 'preview')",
+        ).unwrap();
+        let repo = SqliteClipboardRepository::new(Arc::new(Mutex::new(conn)));
+        let mut entry = repo.get_entry_by_id(1).unwrap().unwrap();
+        entry.id = -1;
+        let session = SessionHistory(std::sync::RwLock::new([entry].into()));
+        let read = |id, created_at| super::content_to_share(&repo, &session, id, created_at, "direct".into());
+        for id in [1, -1] {
+            assert!(matches!(read(id, Some(10)), Err(AppError::Validation(code)) if code == "Entry not found"));
+            assert_eq!(read(id, Some(20)).unwrap(), "replacement");
+            assert_eq!(read(id, None).unwrap(), "replacement");
+        }
+        assert_eq!(read(0, None).unwrap(), "direct");
+    }
 
     #[test]
     fn opening_and_sharing_fail_for_missing_or_unreadable_full_content() {

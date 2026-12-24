@@ -71,6 +71,17 @@ fn rule_for(conn: &Connection, bundle_id: &str) -> AppResult<Option<PasteFormat>
         .map(|rule| rule.format))
 }
 
+pub(super) fn target_rule(reader: &Mutex<Connection>, bundle_id: Option<&str>) -> Option<PasteFormat> {
+    let id = bundle_id?;
+    match rule_for(&reader.lock().unwrap(), id) {
+        Ok(format) => format,
+        Err(error) => {
+            crate::error!("Reading paste format rules: {error}");
+            None
+        }
+    }
+}
+
 fn save_rule(conn: &Connection, app: RuleApp, format: Option<PasteFormat>) -> AppResult<()> {
     if !app.valid() {
         return Err(AppError::Validation("paste_target_unavailable".into()));
@@ -170,15 +181,7 @@ impl PasteRequest {
     ) -> PasteFormat {
         let explicit = self.explicit();
         let rule = if explicit.is_none() && kind == "rich_text" && html.is_some() {
-            target
-                .and_then(|app| app.bundle_id.as_deref())
-                .and_then(|id| match rule_for(&reader.lock().unwrap(), id) {
-                    Ok(format) => format,
-                    Err(error) => {
-                        crate::error!("Reading paste format rules: {error}");
-                        None
-                    }
-                })
+            target_rule(reader, target.and_then(|app| app.bundle_id.as_deref()))
         } else {
             None
         };
@@ -194,7 +197,7 @@ impl PasteRequest {
     }
 }
 
-fn resolve_paste_format(
+pub(super) fn resolve_paste_format(
     explicit: Option<PasteFormat>,
     rule: Option<PasteFormat>,
     kind: &str,
@@ -202,7 +205,7 @@ fn resolve_paste_format(
     html: Option<&str>,
     default: PasteFormat,
 ) -> PasteFormat {
-    let has_body = html.is_some_and(|body| !body.trim().is_empty());
+    let has_body = has_html_body(html);
     // 没有正文时，转换为纯文本或 Markdown 会丢掉图片。空白字符仍算正文。
     if text.is_empty() && has_body {
         return PasteFormat::Original;
@@ -212,6 +215,10 @@ fn resolve_paste_format(
         PasteFormat::Original if html.is_none() => PasteFormat::Plain,
         format => format,
     }
+}
+
+pub(super) fn has_html_body(html: Option<&str>) -> bool {
+    html.is_some_and(|body| !body.trim().is_empty())
 }
 
 #[cfg(test)]

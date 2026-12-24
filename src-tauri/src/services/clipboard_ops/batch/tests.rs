@@ -7,6 +7,7 @@ fn item(kind: &str, content: &str) -> BatchStep {
     BatchStep {
         content_type: kind.into(),
         content: content.into(),
+        html: None,
     }
 }
 
@@ -15,7 +16,7 @@ fn text(content: &str) -> BatchStep {
 }
 
 fn join(items: Vec<BatchStep>, connector: &str) -> Vec<BatchStep> {
-    build_batch_steps(items.into_iter().map(Ok), connector).unwrap()
+    build_batch_steps(items.into_iter().map(Ok), connector, None).unwrap()
 }
 
 #[test]
@@ -59,6 +60,115 @@ fn empty_selection_has_no_steps() {
     assert!(join(Vec::new(), "\n").is_empty());
 }
 
+const PICTURE_HTML: &str = r#"<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">"#;
+const PICTURE: EntryIdentity = EntryIdentity { id: 1, created_at: 10 };
+const WORD: EntryIdentity = EntryIdentity { id: 2, created_at: 20 };
+const RICH: EntryIdentity = EntryIdentity { id: 3, created_at: 30 };
+
+fn rich_entries() -> SqliteClipboardRepository {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    crate::infrastructure::repository::migrations::run_migrations(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_history
+            (id, created_at, timestamp, content_type, content, html_content, source_app, preview)
+         VALUES (1, 10, 10, 'rich_text', '', ?1, 'Safari', 'picture'),
+                (2, 20, 20, 'text', 'word', NULL, 'Notes', 'word'),
+                (3, 30, 30, 'rich_text', 'bold', '<strong>bold</strong>', 'Safari', 'bold')",
+        [PICTURE_HTML],
+    ).unwrap();
+    SqliteClipboardRepository::new(Arc::new(Mutex::new(conn)))
+}
+
+#[test]
+fn image_only_html_keeps_its_own_step_at_every_position() {
+    let repo = rich_entries();
+    let session = SessionHistory(RwLock::default());
+    let picture = || BatchStep {
+        html: Some(PICTURE_HTML.into()),
+        ..item("rich_text", "")
+    };
+    for rule in [None, Some(PasteFormat::Original), Some(PasteFormat::Plain), Some(PasteFormat::Markdown)] {
+        let steps = |sources: &[EntryIdentity]| {
+            resolve_batch_steps(&repo, &session, None, sources, "\n", None, rule).unwrap()
+        };
+        assert_eq!(steps(&[PICTURE]), [picture()]);
+        assert_eq!(steps(&[PICTURE, WORD]), [picture(), text("\nword")]);
+        assert_eq!(steps(&[WORD, PICTURE, WORD]), [text("word\n"), picture(), text("\nword")]);
+        assert_eq!(steps(&[WORD, PICTURE]), [text("word\n"), picture()]);
+    }
+}
+
+#[test]
+fn merged_copy_rejects_image_only_html_before_writing() {
+    let repo = rich_entries();
+    let session = SessionHistory(RwLock::default());
+    for sources in [&[PICTURE][..], &[WORD, PICTURE], &[PICTURE, WORD]] {
+        assert!(matches!(merged_text(&repo, &session, sources, "\n"),
+            Err(AppError::Validation(code)) if code == "batch_copy_text_only"));
+    }
+}
+
+#[test]
+fn single_rich_text_uses_the_app_format_and_joined_text_stays_plain() {
+    use PasteFormat::{Markdown, Original, Plain};
+    let repo = rich_entries();
+    let session = SessionHistory(RwLock::default());
+    let rich = || read_batch_item(&repo, &session, &RICH).unwrap();
+    let steps = |items: Vec<BatchStep>, rule| {
+        build_batch_steps(items.into_iter().map(Ok), "、", rule).unwrap()
+    };
+    for rule in [None, Some(Plain), Some(Markdown), Some(Original)] {
+        let expected = match rule {
+            Some(Markdown) => text("**bold**"),
+            Some(Original) => rich(),
+            _ => text("bold"),
+        };
+        assert_eq!(steps(vec![rich()], rule), [expected]);
+        assert_eq!(steps(vec![rich(), text("word")], rule), [text("bold、word")]);
+        assert_eq!(steps(vec![text("word"), rich()], rule), [text("word、bold")]);
+        assert_eq!(steps(vec![rich(), rich()], rule), [text("bold、bold")]);
+    }
+    let bounded = || vec![item("image", "photo"), rich(), item("file", "paper")];
+    assert_eq!(steps(bounded(), Some(Markdown)),
+        [item("image", "photo"), text("、**bold**、"), item("file", "paper")]);
+    assert_eq!(steps(bounded(), Some(Original)),
+        [item("image", "photo"), text("、"), rich(), text("、"), item("file", "paper")]);
+    assert_eq!(steps(bounded(), None),
+        [item("image", "photo"), text("、bold、"), item("file", "paper")]);
+    assert_eq!(merged_text(&repo, &session, &[RICH], "、").unwrap(), "bold");
+}
+
+#[test]
+fn delete_after_paste_waits_for_the_image_only_html_step() {
+    let repo = rich_entries();
+    let session = SessionHistory(RwLock::default());
+    let sources = [WORD, PICTURE];
+    let steps = resolve_batch_steps(&repo, &session, None, &sources, "\n", None, None).unwrap();
+    for target_still_active in [false, true] {
+        let current = Cell::new(true);
+        let result = tauri::async_runtime::block_on(run_batch_steps(
+            &steps,
+            async { Ok(()) },
+            || current.get(),
+            |step| {
+                if step.content_type == "rich_text" {
+                    current.set(target_still_active);
+                }
+                Ok(1)
+            },
+            async || Ok(()),
+            |_| Ok(()),
+        ));
+        assert_eq!(result.sent, if target_still_active { 2 } else { 1 });
+        for &source in result.completed_sources(&sources) {
+            repo.apply_paste_history(source, true, false, None).unwrap();
+        }
+        for source in sources {
+            assert_eq!(repo.get_entry_by_id(source.id).unwrap().is_none(), target_still_active);
+        }
+    }
+}
+
 #[test]
 fn merged_copy_uses_batch_order_and_full_text_and_rejects_a_deleted_source() {
     let dir = tempfile::tempdir().unwrap();
@@ -81,7 +191,7 @@ fn merged_copy_uses_batch_order_and_full_text_and_rejects_a_deleted_source() {
         let output = merged_text(&repo, &session, &sources, connector).unwrap();
         assert_eq!(output, format!("https://example.org{connector}{long}{connector}\t代码  "));
         assert_eq!(
-            resolve_batch_steps(&repo, &session, None, &sources, connector, None).unwrap(),
+            resolve_batch_steps(&repo, &session, None, &sources, connector, None, None).unwrap(),
             [text(&output)]
         );
     }
@@ -116,7 +226,7 @@ fn full_text_and_every_file_group_are_checked_in_order_before_the_batch() {
     let repo = SqliteClipboardRepository::new(Arc::new(Mutex::new(conn)));
     let session = SessionHistory(RwLock::default());
     let resolve = |sources: &[EntryIdentity], confirmed: Option<&[String]>| {
-        resolve_batch_steps(&repo, &session, Some(dir.path()), sources, "\n", confirmed)
+        resolve_batch_steps(&repo, &session, Some(dir.path()), sources, "\n", confirmed, None)
     };
     assert_eq!(
         resolve(&[last, first], None).unwrap(),
