@@ -8,9 +8,9 @@ import { entryKey, isTextEntry, type EntryKey } from "../../shared/lib/clipboard
 import { useImageThumbnail, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { showNativeMenu, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
-import { buildBatchSegments, DEFAULT_CONNECTOR, CONNECTORS, type ConnectorId } from "./joinBatch";
+import { DEFAULT_CONNECTOR, CONNECTORS, type ConnectorId } from "./joinBatch";
 import { selectionCountText } from "./batchSelection";
-import { CONTENT_UNAVAILABLE } from "../app/usePasteActions";
+import { batchStopMessage, type BatchPasteResult } from "../app/pasteNotices";
 
 interface BatchPanelProps {
   t: Translate;
@@ -29,7 +29,8 @@ interface BatchPanelProps {
   onRemove: (item: ClipboardEntry) => void;
   deleteAfterPaste: boolean;
   moveToTopAfterPaste: boolean;
-  onPasteFailed: (error: unknown) => void;
+  onPasteFailed: (error: unknown, retry?: (missing: string[]) => void) => void;
+  onPasteStopped: (message: string) => void;
   onStartSequential: (entries: EntryKey[]) => Promise<void>;
   onClose: () => void;
 }
@@ -131,6 +132,7 @@ const BatchPanel = ({
   deleteAfterPaste,
   moveToTopAfterPaste,
   onPasteFailed,
+  onPasteStopped,
   onStartSequential,
   onClose,
 }: BatchPanelProps) => {
@@ -164,32 +166,22 @@ const BatchPanel = ({
     );
   };
 
-  const paste = async () => {
+  const paste = async (confirmedMissing?: string[]) => {
     onPastingChange?.(true);
     setPasting(true);
     try {
-      // The list holds a shortened copy of long entries: without every full
-      // text nothing is pasted (nor deleted after paste).
-      const full = await Promise.all(
-        localOrder.map(async (item) => ({
-          id: item.id,
-          contentType: item.content_type,
-          text: isTextEntry(item.content_type)
-            ? await invoke<string>("get_clipboard_content", { ...entryKey(item) }).catch((error) => {
-                throw new Error(`${CONTENT_UNAVAILABLE}: ${String(error)}`);
-              })
-            : "",
-        }))
-      );
-      await invoke("paste_batch", {
-        segments: buildBatchSegments(full, connector),
+      const result = await invoke<BatchPasteResult>("paste_batch", {
         sources: localOrder.map(entryKey),
-        deleteAfterUse: deleteAfterPaste,
+        connector: CONNECTORS[connector],
+        confirmedMissing,
+        deleteAfterUse: deleteAfterPaste && !confirmedMissing,
         moveToTop: moveToTopAfterPaste,
       });
+      const stopped = batchStopMessage(result, t);
+      if (stopped) return onPasteStopped(stopped);
       onClose();
     } catch (error) {
-      onPasteFailed(error);
+      onPasteFailed(error, (missing) => void paste(missing));
     } finally {
       onPastingChange?.(false);
       setPasting(false);

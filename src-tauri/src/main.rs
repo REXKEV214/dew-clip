@@ -122,7 +122,7 @@ fn main() -> AppResult<()> {
             services::clipboard_ops::paste_text,
             services::clipboard_ops::paste_entry_as_markdown,
             services::clipboard_ops::paste_image_text,
-            services::clipboard_ops::paste_batch,
+            services::clipboard_ops::batch::paste_batch,
             services::translate::translation_supported,
             services::translate::translation_status,
             services::translate::translate_text,
@@ -242,6 +242,7 @@ fn main() -> AppResult<()> {
             app.run(|app_handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
                     use tauri::Manager;
+                    services::recording_pause::begin_exit(app_handle);
                     #[cfg(target_os = "macos")]
                     services::clipboard::stop_clipboard_monitor(app_handle);
                     app::commands::thumbnail_cmd::sweep_session_previews(app_handle, true);

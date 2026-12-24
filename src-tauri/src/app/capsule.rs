@@ -228,6 +228,7 @@ pub struct CapsulePayload {
     /// Thumbnail path of a copied image.
     pub image_path: Option<String>,
     pub file_count: usize,
+    pub missing_files: usize,
     pub sequential: Option<SequentialNotice>,
     // Filled in by `present`.
     pub style: String,
@@ -366,11 +367,25 @@ fn notify_copy(app: &AppHandle, entry: &ClipboardEntry, sequential: Option<Seque
     });
 }
 
-pub fn notify_sequential(app: &AppHandle, notice: SequentialNotice, next: Option<(String, String)>) {
-    if !enabled(app) { return; }
+pub fn notify_sequential(app: &AppHandle, notice: SequentialNotice, next: Option<(String, String)>, missing_files: usize) {
+    if !enabled(app) {
+        use crate::infrastructure::macos_api::window as panel;
+        if missing_files == 0 {
+            return;
+        }
+        let visible = if panel::is_clipboard_panel_available(app) {
+            panel::is_clipboard_panel_visible()
+        } else {
+            app.get_webview_window("main").is_some_and(|window| window.is_visible().unwrap_or(false))
+        };
+        if visible {
+            let _ = app.emit_to("main", "sequential-files-missing", missing_files);
+        }
+        return;
+    }
     let style_setting = app.state::<SettingsState>().capsule_style.lock().unwrap().clone();
     let (kind, preview) = next.unwrap_or_default();
-    let payload = CapsulePayload { kind, preview, sequential: Some(notice), ..Default::default() };
+    let payload = CapsulePayload { kind, preview, missing_files, sequential: Some(notice), ..Default::default() };
     let sequence = COPY_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1;
     present(app, payload, normalize_style(&style_setting), sequence);
 }

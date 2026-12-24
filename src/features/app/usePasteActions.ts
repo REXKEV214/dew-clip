@@ -1,7 +1,11 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { ClipboardEntry, Translate } from "../../shared/types";
+import { listen } from "@tauri-apps/api/event";
+import type { ClipboardEntry, ConfirmDialogState, Translate } from "../../shared/types";
 import { entryKey, isTextEntry } from "../../shared/lib/clipboardTypes";
+import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
+import { sequentialMissingMessage } from "../../capsule/noticeMessages";
+import { missingFilesConfirmation } from "./pasteNotices";
 
 /** Files and media are read by id on the backend; sending their content is waste. */
 const contentFor = (entry: ClipboardEntry) => (isTextEntry(entry.content_type) ? entry.content : "");
@@ -35,6 +39,7 @@ const STOPPED_PASTE_MESSAGES: Record<string, string> = {
   paste_target_unavailable: "paste_target_unavailable",
   paste_keystroke_failed: "paste_keystroke_failed",
   clipboard_snapshot_failed: "clipboard_snapshot_failed",
+  clipboard_restore_failed: "clipboard_restore_failed",
   clipboard_changed_during_paste: "clipboard_changed_during_paste",
 };
 
@@ -47,24 +52,54 @@ export const stoppedPasteMessage = (error: unknown): string | null => {
 interface PasteOptions {
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
+  openConfirm: (dialog: Omit<ConfirmDialogState, "show">) => void;
+  closeConfirm: () => void;
+  hiddenAt: RefObject<number | null>;
   deleteAfterPaste: boolean;
   moveToTopAfterPaste: boolean;
   /** The list goes back to normal after a paste. */
   afterPaste: () => void;
 }
 
-export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfterPaste, afterPaste }: PasteOptions) => {
+export const usePasteActions = ({
+  t, pushToast, openConfirm, closeConfirm, hiddenAt, deleteAfterPaste, moveToTopAfterPaste, afterPaste,
+}: PasteOptions) => {
+  const pendingNotice = useRef<string | null>(null);
+  const showPasteNotice = useCallback((message: string) => {
+    if (hiddenAt.current !== null) pendingNotice.current = message;
+    else pushToast(message, 4000);
+  }, [hiddenAt, pushToast]);
+  const showPendingPasteNotice = useCallback(() => {
+    if (pendingNotice.current) pushToast(pendingNotice.current, 4000);
+    pendingNotice.current = null;
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const subscription = listen<number>("sequential-files-missing", ({ payload }) =>
+      pushToast(sequentialMissingMessage(payload, t), 3000));
+    return () => { void subscription.then((off) => off()); };
+  }, [pushToast, t]);
+
   const failed = useCallback(
-    (error: unknown) => {
+    (error: unknown, retry?: (missing: string[]) => void) => {
+      if (retry) {
+        const dialog = missingFilesConfirmation(error, t, (paths) => {
+          closeConfirm();
+          retry(paths);
+        });
+        if (dialog) return openConfirm(dialog);
+      }
       const text = String(error);
       // The backend event opens the permission prompt.
       if (text.includes("accessibility_permission_required")) return;
       if (text.includes("ocr_no_text")) return pushToast(t("ocr_no_text"));
       const stopped = stoppedPasteMessage(text);
+      if (stopped === "clipboard_restore_failed") return showPasteNotice(t(stopped));
       if (stopped) return pushToast(t(stopped), 3000);
       pushToast(t("copy_failed") + text, 3000);
     },
-    [pushToast, t]
+    [closeConfirm, openConfirm, pushToast, showPasteNotice, t]
   );
 
   const afterUse = useCallback(
@@ -76,7 +111,7 @@ export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfter
   );
 
   const paste = useCallback(
-    async (entry: ClipboardEntry, format: PasteFormat = "original") => {
+    async (entry: ClipboardEntry, format: PasteFormat = "original", confirmedMissing?: string[]) => {
       const { deleteAfterUse, moveToTop } = afterUse(entry);
       try {
         if (format === "markdown") {
@@ -87,14 +122,15 @@ export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfter
             contentType: entry.content_type,
             paste: true,
             ...entryKey(entry),
-            deleteAfterUse,
+            confirmedMissing,
+            deleteAfterUse: deleteAfterUse && !confirmedMissing,
             pasteWithFormat: format === "original",
             moveToTop,
           });
         }
         afterPaste();
       } catch (error) {
-        failed(error);
+        failed(error, (missing) => void paste(entry, format, missing));
       }
     },
     [afterPaste, afterUse, failed]
@@ -132,5 +168,5 @@ export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfter
     [pushToast, t]
   );
 
-  return { paste, pasteImageText, copyOnly, afterUse, failed };
+  return { paste, pasteImageText, copyOnly, afterUse, failed, showPasteNotice, showPendingPasteNotice };
 };

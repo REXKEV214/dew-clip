@@ -1,4 +1,4 @@
-use crate::database::{is_sensitive_key, is_translation_secret};
+use crate::database::{is_sensitive_key, is_translation_secret, RECORDING_PAUSE_KEY};
 use crate::infrastructure::encryption;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::collections::HashMap;
@@ -27,8 +27,9 @@ impl SqliteSettingsRepository {
 
     pub fn app_settings(&self) -> Result<HashMap<String, String>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key GLOB 'app.*'")?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        // 暂停状态单独读取。即使它已无法解码，也要让用户能启动并手动恢复。
+        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key GLOB 'app.*' AND key != ?")?;
+        let rows = stmt.query_map([RECORDING_PAUSE_KEY], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect()
     }
 
@@ -80,8 +81,8 @@ impl SqliteSettingsRepository {
     }
 
     pub(crate) fn all_from(conn: &Connection) -> Result<HashMap<String, String>> {
-        let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
-        let rows = stmt.query_map([], |row| {
+        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key != ?")?;
+        let rows = stmt.query_map([RECORDING_PAUSE_KEY], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
 

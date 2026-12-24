@@ -189,7 +189,7 @@ fn initialize_app(
     let (update_state, startup_verification) = result?;
     app.manage(update_state);
 
-    app.manage(crate::services::recording_pause::RecordingPause::default());
+    crate::services::recording_pause::initialize(app.handle(), &settings_repo);
 
     start_window_and_services(
         app, &settings, startup_verification,

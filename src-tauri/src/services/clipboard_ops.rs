@@ -17,12 +17,13 @@ use crate::services::clipboard::{
 use base64::{engine::general_purpose, Engine as _};
 use chrono::Utc;
 use regex::Regex;
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 use urlencoding::decode;
+
+pub mod batch;
 
 /// The whole pasteboard, every item and type (lossless), so an image, rich
 /// text or files come back exactly after a batch paste.
@@ -227,6 +228,7 @@ async fn copy_to_clipboard_inner(
     delete_after_use: bool,
     paste_with_format: Option<bool>,
     move_to_top: Option<bool>,
+    confirmed_missing: Option<Vec<String>>,
 ) -> AppResult<()> {
     let generation = panel_generation();
     let mut html_content: Option<String> = None;
@@ -243,6 +245,11 @@ async fn copy_to_clipboard_inner(
 
     let _paste_guard = PASTE_LOCK.lock().await;
 
+    let files = if paste {
+        MissingFiles::Confirm(confirmed_missing.as_deref())
+    } else {
+        MissingFiles::Skip
+    };
     prepare_clipboard_payload(
         &content,
         &content_type,
@@ -253,11 +260,15 @@ async fn copy_to_clipboard_inner(
             html_content.as_deref(),
             paste_with_format,
         ),
+        files,
     )
     .await?;
 
     if paste {
-        perform_paste_action(&app_handle, state, source, delete_after_use, move_to_top, generation).await?;
+        let delete = should_delete_after_paste(delete_after_use, confirmed_missing.is_some());
+        perform_paste_action(
+            &app_handle, state, source, delete, move_to_top, generation,
+        ).await?;
     }
 
     Ok(())
@@ -284,6 +295,7 @@ pub async fn copy_to_clipboard(
     delete_after_use: bool,
     paste_with_format: Option<bool>,
     move_to_top: Option<bool>,
+    confirmed_missing: Option<Vec<String>>,
 ) -> AppResult<()> {
     copy_to_clipboard_inner(
         app_handle,
@@ -297,6 +309,7 @@ pub async fn copy_to_clipboard(
         delete_after_use,
         paste_with_format,
         move_to_top,
+        confirmed_missing,
     )
     .await
 }
@@ -311,8 +324,18 @@ fn entry_full(
     id: i64,
     created_at: Option<i64>,
 ) -> AppResult<(String, String, Option<String>, EntryIdentity)> {
+    let (content, kind, html, source) = read_entry(&state.repo, session, id, created_at)?;
+    Ok((with_current_entry_file(app_handle, &kind, content), kind, html, source))
+}
+
+fn read_entry(
+    repo: &impl ClipboardRepository,
+    session: &SessionHistory,
+    id: i64,
+    created_at: Option<i64>,
+) -> AppResult<(String, String, Option<String>, EntryIdentity)> {
     let entry = if id > 0 {
-        state.repo.get_entry_content_with_html(id)?
+        repo.get_entry_content_with_html(id)?
     } else {
         let items = session.0.read().unwrap();
         items
@@ -323,8 +346,7 @@ fn entry_full(
     let (content, kind, html, observed_created_at) = entry
         .filter(|entry| created_at.is_none_or(|expected| expected == entry.3))
         .ok_or_else(|| AppError::Validation("content_unavailable".into()))?;
-    Ok((with_current_entry_file(app_handle, &kind, content), kind, html,
-        EntryIdentity { id, created_at: observed_created_at }))
+    Ok((content, kind, html, EntryIdentity { id, created_at: observed_created_at }))
 }
 
 async fn paste_plain_string(
@@ -336,7 +358,7 @@ async fn paste_plain_string(
     move_to_top: Option<bool>,
     generation: u64,
 ) -> AppResult<()> {
-    prepare_clipboard_payload(text, "text", None, false).await?;
+    copy_text_with_retry(text).await?;
     perform_paste_action(app_handle, state, source, delete_after_use, move_to_top, generation).await
 }
 
@@ -351,7 +373,7 @@ pub async fn paste_stored_content(
     generation: u64,
 ) -> AppResult<()> {
     let _paste_guard = PASTE_LOCK.lock().await;
-    prepare_clipboard_payload(content, content_type, html, html.is_some()).await?;
+    prepare_clipboard_payload(content, content_type, html, html.is_some(), MissingFiles::Skip).await?;
     if copy_only {
         return Ok(());
     }
@@ -441,14 +463,6 @@ pub async fn paste_image_text(
     .await
 }
 
-/// One step of a batch paste.
-#[derive(serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum BatchSegment {
-    Text { text: String },
-    Entry { id: i64 },
-}
-
 /// Pause between steps of a batch paste. Slow (Electron) apps read the
 /// clipboard late, and the next step must not overwrite it before they do.
 pub(super) const BATCH_STEP_DELAY_MS: u64 = 350;
@@ -472,136 +486,10 @@ impl Drop for MonitorPause {
     }
 }
 
-/// One batch step, read and checked before the clipboard is touched.
-struct BatchStep {
-    content: String,
-    content_type: String,
-    html: Option<String>,
-}
-
-fn resolve_batch_steps(
-    app_handle: &tauri::AppHandle,
-    state: &DbState,
-    session: &SessionHistory,
-    segments: Vec<BatchSegment>,
-    sources: &[EntryIdentity],
-) -> AppResult<Vec<BatchStep>> {
-    let sources: HashMap<_, _> = sources.iter().map(|source| (source.id, source.created_at)).collect();
-    segments
-        .into_iter()
-        .map(|segment| match segment {
-            BatchSegment::Text { text } => Ok(BatchStep {
-                content: text,
-                content_type: "text".to_string(),
-                html: None,
-            }),
-            BatchSegment::Entry { id } => {
-                let created_at = sources.get(&id).copied()
-                    .ok_or_else(|| AppError::Validation("content_unavailable".into()))?;
-                let (content, content_type, html, _) =
-                    entry_full(app_handle, state, session, id, Some(created_at))?;
-                check_payload_files(&content, &content_type)?;
-                Ok(BatchStep { content, content_type, html })
-            }
-        })
-        .collect()
-}
-
-/// Whether the pasteboard still holds the app's latest write: false once the
-/// user (or another app) has copied something newer.
-fn clipboard_still_ours() -> bool {
-    use crate::infrastructure::macos_api::clipboard as native;
-    native::is_own_change(native::change_count())
-}
-
 /// The user's clipboard goes back only over the batch's own write, never over
 /// something copied meanwhile.
-fn should_restore_clipboard(wrote: bool, still_ours: bool) -> bool {
-    wrote && still_ours
-}
-
-/// 批量粘贴: runs the steps in order with one focus hand-off, then puts the
-/// clipboard back. The monitor is paused so no step is recorded as a new
-/// entry. `sources` get the usual after-paste actions, only when every
-/// step was pasted.
-#[tauri::command]
-pub async fn paste_batch(
-    app_handle: tauri::AppHandle,
-    state: State<'_, DbState>,
-    session: State<'_, SessionHistory>,
-    segments: Vec<BatchSegment>,
-    sources: Vec<EntryIdentity>,
-    delete_after_use: Option<bool>,
-    move_to_top: Option<bool>,
-) -> AppResult<()> {
-    if segments.is_empty() {
-        return Ok(());
-    }
-    let generation = panel_generation();
-    let _paste_guard = PASTE_LOCK.lock().await;
-    require_paste_permission(&app_handle)?;
-
-    // Every step and the clipboard to put back are checked first: a failure
-    // here leaves the clipboard as it was.
-    let steps = resolve_batch_steps(&app_handle, &state, &session, segments, &sources)?;
-    let previous_clipboard = capture_clipboard_snapshot()
-        .ok_or_else(|| AppError::Validation("clipboard_snapshot_failed".to_string()))?;
-    let pause = MonitorPause::start();
-
-    let mut wrote = false;
-    let result = async {
-        handle_window_focus_for_paste(&app_handle, generation).await?;
-        let total = steps.len();
-        for (index, step) in steps.iter().enumerate() {
-            // The user copied something mid-batch: stop rather than overwrite it.
-            if wrote && !clipboard_still_ours() {
-                return Err(AppError::Validation("clipboard_changed_during_paste".to_string()));
-            }
-            wrote = true;
-            prepare_clipboard_payload(
-                &step.content,
-                &step.content_type,
-                step.html.as_deref(),
-                step.html.is_some(),
-            )
-            .await?;
-            let change = crate::infrastructure::macos_api::clipboard::change_count();
-            PasteMode::Regular.wait_for_modifiers().await?;
-            let target = PasteTarget::previous_app();
-            ensure_paste_target_frontmost(target).await?;
-            send_paste_keystroke(target, change, PasteMode::Regular)?;
-            if index + 1 < total {
-                tokio::time::sleep(std::time::Duration::from_millis(BATCH_STEP_DELAY_MS)).await;
-            }
-        }
-
-        Ok(())
-    }
-    .await;
-
-    // Every exit path puts the clipboard back.
-    let mut restored = Ok(());
-    if wrote {
-        tokio::time::sleep(std::time::Duration::from_millis(BATCH_RESTORE_DELAY_MS)).await;
-        if should_restore_clipboard(wrote, clipboard_still_ours()) {
-            restored = crate::infrastructure::macos_api::clipboard::restore_pasteboard(&previous_clipboard)
-                .map_err(AppError::Internal);
-        }
-    }
-    drop(pause);
-    result?;
-    restored?;
-
-    for source in sources {
-        handle_post_paste_actions(
-            &app_handle,
-            &state,
-            Some(source),
-            delete_after_use.unwrap_or(false),
-            move_to_top,
-        ).await?;
-    }
-    Ok(())
+fn should_restore_clipboard(last_write: Option<isize>, current: isize, still_ours: bool) -> bool {
+    last_write == Some(current) && still_ours
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -645,12 +533,16 @@ impl PasteMode {
 }
 
 pub(super) async fn handle_window_focus_for_paste(app_handle: &tauri::AppHandle, generation: u64) -> AppResult<()> {
+    focus_for_paste(app_handle, generation, None).await
+}
+
+async fn focus_for_paste(app_handle: &tauri::AppHandle, generation: u64, target_pid: Option<u32>) -> AppResult<()> {
     let handle = app_handle.clone();
     let (finished, completion) = tokio::sync::oneshot::channel();
     let unavailable = || AppError::Validation("paste_target_unavailable".into());
     app_handle.run_on_main_thread(move || {
         if !finished.is_closed() {
-            let _ = finished.send(prepare_paste_focus_on_main(&handle, generation));
+            let _ = finished.send(prepare_paste_focus_on_main(&handle, generation, target_pid));
         }
     }).map_err(|_| unavailable())?;
     tokio::time::timeout(std::time::Duration::from_millis(300), completion)
@@ -661,7 +553,7 @@ fn newer_panel_is_visible(requested: u64, current: u64, visible: bool) -> bool {
     requested != current && visible
 }
 
-fn prepare_paste_focus_on_main(handle: &tauri::AppHandle, generation: u64) -> AppResult<()> {
+fn prepare_paste_focus_on_main(handle: &tauri::AppHandle, generation: u64, target_pid: Option<u32>) -> AppResult<()> {
     use crate::infrastructure::macos_api::window as panel;
     let Some(window) = handle.get_webview_window("main") else { return Ok(()) };
     let pinned = crate::WINDOW_PINNED.load(Ordering::Relaxed);
@@ -676,7 +568,15 @@ fn prepare_paste_focus_on_main(handle: &tauri::AppHandle, generation: u64) -> Ap
     } else if panel::is_clipboard_panel_available(handle) && !panel::resign_clipboard_panel_key_on_main(handle) {
         return Err(AppError::Validation("paste_target_unavailable".into()));
     }
-    if visible || pinned {
+    if let Some(pid) = target_pid {
+        // 读取全文期间用户可能已切到别的应用。只从本程序交还焦点，且只按进程编号交还。
+        use crate::infrastructure::macos_api::apps;
+        if panel::get_active_app_snapshot().pid == std::process::id()
+            && !apps::activate_app_by_pid_soft(pid as i32)
+        {
+            apps::activate_app_by_pid(pid as i32);
+        }
+    } else if visible || pinned {
         handoff_macos_focus_for_paste(crate::global_state::LAST_ACTIVE_APP_PID.load(Ordering::Relaxed));
     }
     Ok(())
@@ -731,39 +631,77 @@ fn payload_file_paths(content: &str, content_type: &str) -> Option<Vec<String>> 
     .then_some(file_paths)
 }
 
-/// The same missing-file checks `prepare_clipboard_payload` makes, without
-/// writing anything: a batch checks every step before its first write.
-pub(super) fn check_payload_files(content: &str, content_type: &str) -> AppResult<()> {
+pub(super) enum MissingFiles<'a> {
+    Confirm(Option<&'a [String]>),
+    Skip,
+}
+
+pub(super) struct PayloadFiles {
+    available: Vec<String>,
+    missing: Vec<String>,
+}
+
+pub(super) fn inspect_payload_files(
+    content: &str, content_type: &str, policy: MissingFiles<'_>,
+) -> AppResult<Option<PayloadFiles>> {
     let Some(paths) = payload_file_paths(content, content_type) else {
-        return Ok(());
+        return Ok(None);
     };
-    if content_type == "image" {
-        if !std::path::Path::new(&paths[0]).is_file() {
-            return Err(AppError::Validation("file_missing".to_string()));
-        }
-    } else if !paths.iter().any(|path| std::path::Path::new(path).exists()) {
+    let (available, missing): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
+        let path = std::path::Path::new(path);
+        if content_type == "image" { path.is_file() } else { path.exists() }
+    });
+    if available.is_empty() {
         return Err(AppError::Validation("file_missing".to_string()));
+    }
+    if let MissingFiles::Confirm(confirmed) = policy {
+        confirm_missing_files(&missing, confirmed)?;
+    }
+    Ok(Some(PayloadFiles { available, missing }))
+}
+
+fn confirm_missing_files(missing: &[String], confirmed: Option<&[String]>) -> AppResult<()> {
+    // 用户确认期间文件可能再次变化，只接受本次检查中相同的缺失列表。
+    if !missing.is_empty() && confirmed != Some(missing) {
+        let paths = serde_json::to_string(missing).expect("file paths are strings");
+        return Err(AppError::Validation(format!("files_partially_missing {paths}")));
     }
     Ok(())
 }
 
-pub async fn prepare_clipboard_payload(
+pub(super) fn should_delete_after_paste(requested: bool, partial: bool) -> bool {
+    requested && !partial
+}
+
+pub(super) fn check_payload_files(content: &str, content_type: &str) -> AppResult<Option<Vec<String>>> {
+    Ok(inspect_payload_files(content, content_type, MissingFiles::Confirm(None))?.map(|files| files.available))
+}
+
+pub(super) async fn prepare_clipboard_payload(
     content: &str,
     content_type: &str,
     html_content: Option<&str>,
     paste_with_format: bool,
-) -> AppResult<()> {
+    policy: MissingFiles<'_>,
+) -> AppResult<usize> {
     if matches!(content_type, "image" | "video" | "file") {
-        return write_media_payload(content, content_type);
+        let files = inspect_payload_files(content, content_type, policy)?;
+        let missing = files.as_ref().map_or(0, |files| files.missing.len());
+        write_media_payload(content, content_type, files.map(|files| files.available), || Ok(()))?;
+        return Ok(missing);
     }
     if let Some(html) = html_content.filter(|_| paste_with_format) {
-        return write_rich_text_payload(content, html);
+        write_rich_text_payload(content, html)?;
+    } else {
+        copy_text_with_retry(content).await?;
     }
-    copy_text_with_retry(content).await
+    Ok(0)
 }
 
-fn write_media_payload(content: &str, content_type: &str) -> AppResult<()> {
-    let file_paths = payload_file_paths(content, content_type);
+fn write_media_payload(
+    content: &str, content_type: &str, file_paths: Option<Vec<String>>,
+    before_write: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
     if let Some(file_paths) = file_paths {
         if content_type == "image" {
             // For image type with local path, read pixels for better compatibility with chat apps
@@ -771,19 +709,11 @@ fn write_media_payload(content: &str, content_type: &str) -> AppResult<()> {
             let bytes = std::fs::read(image_path).map_err(|_| {
                 AppError::Validation("file_missing".to_string())
             })?;
-            copy_image_bytes_to_clipboard(bytes, Some(image_path))?;
+            copy_image_bytes_to_clipboard(bytes, Some(image_path), before_write)?;
         } else {
-            // Paste the files that still exist. A missing one made
-            // Explorer/Finder abort or error while the app said it worked.
-            let file_paths: Vec<String> = file_paths
-                .into_iter()
-                .filter(|path| std::path::Path::new(path).exists())
-                .collect();
-            if file_paths.is_empty() {
-                return Err(AppError::Validation("file_missing".to_string()));
-            }
             #[cfg(target_os = "macos")]
             {
+                before_write()?;
                 crate::infrastructure::macos_api::clipboard::set_clipboard_files(
                     file_paths,
                 )
@@ -801,8 +731,9 @@ fn write_media_payload(content: &str, content_type: &str) -> AppResult<()> {
             .decode(b64_data)
             .map_err(|e| AppError::Internal(format!("无法读取图片内容。\n详情：{}", e)))?;
 
-        copy_image_bytes_to_clipboard(bytes, None)?;
+        copy_image_bytes_to_clipboard(bytes, None, before_write)?;
     } else {
+        before_write()?;
         #[cfg(target_os = "macos")]
         crate::infrastructure::macos_api::clipboard::set_clipboard_text_and_html(
             content, "",
@@ -897,7 +828,9 @@ fn encode_png_from_rgba(rgba: &image::RgbaImage) -> AppResult<Vec<u8>> {
     Ok(png_buf)
 }
 
-fn copy_image_bytes_to_clipboard(bytes: Vec<u8>, source_path: Option<&str>) -> AppResult<()> {
+fn copy_image_bytes_to_clipboard(
+    bytes: Vec<u8>, source_path: Option<&str>, before_write: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
     #[cfg(target_os = "macos")]
     {
         let extension = crate::database::image_extension_from_magic(&bytes).unwrap_or("png");
@@ -912,6 +845,7 @@ fn copy_image_bytes_to_clipboard(bytes: Vec<u8>, source_path: Option<&str>) -> A
             Some(encode_png_from_rgba(&image)?)
         };
         let file_path = source_path.filter(|path| std::path::Path::new(path).is_file());
+        before_write()?;
         crate::infrastructure::macos_api::clipboard::set_clipboard_image(
             &bytes,
             extension,
@@ -926,6 +860,7 @@ fn copy_image_bytes_to_clipboard(bytes: Vec<u8>, source_path: Option<&str>) -> A
         let _ = source_path;
         let rgba = image::load_from_memory(&bytes)?.into_rgba8();
         let (width, height) = rgba.dimensions();
+        before_write()?;
         arboard::Clipboard::new()?.set_image(arboard::ImageData {
             width: width as usize,
             height: height as usize,
@@ -955,6 +890,28 @@ async fn copy_text_with_retry(content: &str) -> AppResult<()> {
 const PASTE_TARGET_WAIT_MS: u64 = 300;
 const PASTE_TARGET_POLL_MS: u64 = 20;
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PasteApplication {
+    pub pid: u32,
+    pub bundle_id: Option<String>,
+    pub name: String,
+    pub path: Option<String>,
+}
+
+pub(super) fn resolve_paste_application() -> Option<PasteApplication> {
+    let pid = PasteTarget::for_sequential_paste().external_pid(std::process::id())?;
+    objc2::rc::autoreleasepool(|_| {
+        let app = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)?;
+        Some(PasteApplication {
+            pid,
+            bundle_id: app.bundleIdentifier().map(|id| id.to_string()),
+            name: app.localizedName().map(|name| name.to_string()).unwrap_or_default(),
+            path: app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string()),
+        })
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum PasteTarget {
     PreviousApp(u32),
@@ -962,6 +919,11 @@ pub(super) enum PasteTarget {
 }
 
 impl PasteTarget {
+    fn external_pid(self, own: u32) -> Option<u32> {
+        let (Self::PreviousApp(pid) | Self::ForegroundApp(pid)) = self;
+        (pid != 0 && pid != own).then_some(pid)
+    }
+
     pub(super) fn previous_app() -> Self {
         Self::PreviousApp(crate::global_state::LAST_ACTIVE_APP_PID.load(Ordering::Relaxed))
     }
@@ -1275,11 +1237,48 @@ mod paste_flow_tests {
     }
 
     #[test]
-    fn the_clipboard_is_restored_only_over_the_batch_write() {
-        assert!(should_restore_clipboard(true, true));
-        assert!(!should_restore_clipboard(true, false), "the user copied something newer");
-        assert!(!should_restore_clipboard(false, true), "nothing was written");
+    fn batch_requires_a_known_external_process() {
+        assert_eq!(PasteTarget::PreviousApp(0).external_pid(42), None);
+        assert_eq!(PasteTarget::ForegroundApp(0).external_pid(42), None);
+        assert_eq!(PasteTarget::PreviousApp(42).external_pid(42), None);
+        assert_eq!(PasteTarget::ForegroundApp(13).external_pid(42), Some(13));
     }
+
+    #[test]
+    fn the_clipboard_is_restored_only_over_the_batch_write() {
+        assert!(should_restore_clipboard(Some(20), 20, true));
+        assert!(!should_restore_clipboard(Some(20), 21, false));
+        assert!(!should_restore_clipboard(Some(20), 21, true));
+        assert!(!should_restore_clipboard(Some(20), 20, false));
+        assert!(!should_restore_clipboard(None, 20, true));
+    }
+
+    #[test]
+    fn partial_files_need_the_current_confirmation_and_keep_the_remaining_order() {
+        use super::{inspect_payload_files, should_delete_after_paste, MissingFiles};
+        let dir = tempfile::tempdir().unwrap();
+        let [first, lost, second] = ["first", "lost", "second"].map(|name|
+            dir.path().join(name).to_string_lossy().into_owned()
+        );
+        std::fs::write(&first, "first").unwrap();
+        std::fs::write(&second, "second").unwrap();
+        let content = format!("{first}\n{lost}\n{second}");
+        let confirmed = [lost.clone()];
+        for policy in [MissingFiles::Confirm(Some(&confirmed)), MissingFiles::Skip] {
+            let files = inspect_payload_files(&content, "file", policy).unwrap().unwrap();
+            assert_eq!(files.available, [first.as_str(), second.as_str()]);
+            assert_eq!(files.missing, confirmed);
+        }
+        std::fs::remove_file(&second).unwrap();
+        assert!(inspect_payload_files(&content, "file", MissingFiles::Confirm(Some(&confirmed))).is_err());
+        let queued = inspect_payload_files(&content, "file", MissingFiles::Skip).unwrap().unwrap();
+        assert_eq!(queued.available, [first]);
+        assert_eq!(queued.missing, [lost, second]);
+        assert!(!should_delete_after_paste(true, !queued.missing.is_empty()));
+        assert!(should_delete_after_paste(true, false));
+        assert!(!should_delete_after_paste(false, false));
+    }
+
 
     #[test]
     fn batch_steps_are_checked_for_missing_files_before_any_write() {
@@ -1292,7 +1291,8 @@ mod paste_flow_tests {
 
         assert!(check_payload_files(&image, "image").is_ok());
         assert_eq!(check_payload_files(&gone, "image").unwrap_err().to_string(), "[validation] file_missing");
-        assert!(check_payload_files(&format!("{gone}\n{image}"), "file").is_ok());
+        let error = check_payload_files(&format!("{gone}\n{image}"), "file").unwrap_err();
+        assert!(error.to_string().contains("files_partially_missing"));
         assert_eq!(check_payload_files(&gone, "file").unwrap_err().to_string(), "[validation] file_missing");
         assert!(check_payload_files("data:image/png;base64,AAAA", "image").is_ok());
         assert!(check_payload_files(&gone, "text").is_ok());

@@ -150,9 +150,12 @@ const App = () => {
     setTypeFilter(null);
   }, [clearSearch]);
 
-  const { paste, pasteImageText, copyOnly, failed } = usePasteActions({
+  const { paste, pasteImageText, copyOnly, failed, showPasteNotice, showPendingPasteNotice } = usePasteActions({
     t,
     pushToast,
+    openConfirm,
+    closeConfirm,
+    hiddenAt,
     deleteAfterPaste,
     moveToTopAfterPaste,
     afterPaste: clearSearch,
@@ -480,6 +483,7 @@ const App = () => {
       publishHistoryRef.current = true;
       setLongHidden(clearSearchAfterLongHide(hiddenAt.current, resetSearch));
       hiddenAt.current = null;
+      showPendingPasteNotice();
       reviseVisibility((revision) => revision + 1);
       setHistoryShow(show);
     }, () => {
@@ -505,7 +509,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch]);
+  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch, showPendingPasteNotice]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -626,10 +630,10 @@ const App = () => {
             .catch(() => pushToast(t("pause_failed"), 3000))}
         />
 
-        {recordingPause?.paused && (
+        {recordingPause && (recordingPause.paused || recordingPause.saveFailed) && (
           <RecordingPauseBanner
             t={t}
-            resumeAt={recordingPause.resumeAt}
+            status={recordingPause}
             onResume={() => void invoke("resume_recording").catch((error) => pushToast(t("save_failed") + formatError(error, t), 3000))}
           />
         )}
@@ -764,6 +768,7 @@ const App = () => {
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
               onPasteFailed={failed}
+              onPasteStopped={showPasteNotice}
               onStartSequential={startSequentialFromBatch}
               onClose={closeSidePanel}
             />

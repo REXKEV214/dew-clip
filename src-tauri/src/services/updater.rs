@@ -516,7 +516,10 @@ impl UpdateProgress {
 
     fn reset(&mut self, conn: &mut Connection, cache: &UpdateCache) -> AppResult<()> {
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM settings WHERE key != ?1", [AUTOSTART_OFF_PENDING_KEY])?;
+        tx.execute(
+            "DELETE FROM settings WHERE key NOT IN (?1, ?2)",
+            [AUTOSTART_OFF_PENDING_KEY, crate::database::RECORDING_PAUSE_KEY],
+        )?;
         crate::database::seed_defaults(&tx)?;
         tx.commit()?;
         let cleared = self.clear_downloads(cache);

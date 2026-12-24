@@ -11,7 +11,7 @@ use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::macos_api::{clipboard as native, permissions, window};
 use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, PasteHistoryChange};
-use crate::services::clipboard_ops::{self, PasteMode, PasteTarget, PASTE_LOCK};
+use crate::services::clipboard_ops::{self, MissingFiles, PasteMode, PasteTarget, PASTE_LOCK};
 use crate::services::recording_pause::wall_clock_ms;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -553,7 +553,7 @@ pub async fn paste_next_step(app: AppHandle) -> AppResult<()> {
             AppError::Validation(reason) if reason == "sequential_release_modifiers" => "modifiers",
             _ => "paste",
         };
-        capsule::notify_sequential(&app, SequentialNotice::Failed { reason }, None);
+        capsule::notify_sequential(&app, SequentialNotice::Failed { reason }, None, 0);
     }
     result
 }
@@ -568,7 +568,7 @@ async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> Ap
         .front()
         .map(|item| item.identity)
     else {
-        capsule::notify_sequential(app, SequentialNotice::Empty, None);
+        capsule::notify_sequential(app, SequentialNotice::Empty, None, 0);
         return Ok(());
     };
 
@@ -579,21 +579,21 @@ async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> Ap
         return Err(error);
     }
 
-    if let Some(after) = prepare_queued_paste(app, &state, source, target, generation).await? {
+    if let Some((after, missing)) = prepare_queued_paste(app, &state, source, target, generation).await? {
         return clipboard_ops::paste_to_target_and_then(target, after, PasteMode::Sequential, async {
-            finish_queue_step(app, &state, source, Some(Instant::now())).await
+            finish_queue_step(app, &state, source, Some(Instant::now()), missing).await
         }).await;
     }
-    finish_queue_step(app, &state, source, None).await
+    finish_queue_step(app, &state, source, None, 0).await
 }
 
 async fn prepare_queued_paste(
     app: &AppHandle, state: &PasteQueue, source: EntryIdentity, target: PasteTarget, generation: u64,
-) -> AppResult<Option<isize>> {
+) -> AppResult<Option<(isize, usize)>> {
     let Some(entry) = get_entry(app, source)? else { return Ok(None) };
     let content = &entry.content;
     let kind = &entry.content_type;
-    if clipboard_ops::check_payload_files(content, kind).is_err() {
+    if clipboard_ops::inspect_payload_files(content, kind, MissingFiles::Skip).is_err() {
         return Ok(None);
     }
     if matches!(target, PasteTarget::PreviousApp(_)) {
@@ -608,6 +608,7 @@ async fn prepare_queued_paste(
         kind,
         html,
         clipboard_ops::resolve_paste_with_format(content, kind, html, None),
+        MissingFiles::Skip,
     )
     .await;
     let after = native::change_count();
@@ -617,21 +618,20 @@ async fn prepare_queued_paste(
         }
     }
     match prepared {
-        Ok(()) => Ok(Some(after)),
-        Err(error) if clipboard_ops::check_payload_files(content, kind).is_ok() => Err(error),
-        Err(_) => Ok(None),
+        Ok(missing) => Ok(Some((after, missing))),
+        Err(AppError::Validation(code)) if code == "file_missing" => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
 async fn finish_queue_step(
-    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, pasted_at: Option<Instant>,
+    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, pasted_at: Option<Instant>, missing: usize,
 ) -> AppResult<()> {
     let pasted = pasted_at.is_some();
-    let delete = pasted
-        && app
-            .state::<SettingsState>()
-            .delete_after_paste
-            .load(Ordering::Relaxed);
+    let delete = pasted && clipboard_ops::should_delete_after_paste(
+        app.state::<SettingsState>().delete_after_paste.load(Ordering::Relaxed),
+        missing > 0,
+    );
     let history_before_notice = delete_queued_duplicate_before_notice(app, state, source, delete).await;
     let deleted = matches!(
         &history_before_notice,
@@ -651,7 +651,7 @@ async fn finish_queue_step(
         Some((progress, next))
     })
     .expect("the step consumes one queue item");
-    capsule::notify_sequential(app, progress, next);
+    capsule::notify_sequential(app, progress, next, missing);
 
     let restoring = clipboard.is_some();
     if let Err(error) = restore(clipboard).await {

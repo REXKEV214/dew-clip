@@ -23,6 +23,7 @@ test("Paste One by One submits the selected identities in their displayed order"
       t={t} items={selection} allVisibleSelected={false} canSelectAll={false} hasMore={false} deleting={false}
       onToggleSelectAll={() => {}} onDeleteSelected={() => {}} onReorder={() => {}} onRemove={() => {}}
       deleteAfterPaste={false} moveToTopAfterPaste={false} onPasteFailed={(error) => errors.push(error)}
+      onPasteStopped={(message) => errors.push(message)}
       onStartSequential={async (entries) => { submitted = entries; }} onClose={() => {}}
     />
   ));

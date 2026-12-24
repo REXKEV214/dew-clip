@@ -82,7 +82,7 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         .unwrap();
     }
     writer
-        .execute("INSERT INTO settings VALUES ('app.language','en')", [])
+        .execute("INSERT INTO settings VALUES ('app.language','en'),('app.recording_pause',?)", [r#""recording""#])
         .unwrap();
     let target = tmp.path().join("archive.zip");
     let manifest = archive::export(&source, &target).unwrap();
@@ -99,6 +99,7 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
     )
     .unwrap();
     let exported = database::read(&raw).unwrap();
+    assert_eq!(exported.query_row("SELECT count(*) FROM settings WHERE key='app.recording_pause'", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
     assert_eq!(exported.query_row("SELECT count(*) FROM settings WHERE key IN ('app.translate_openai_key','app.update_etag','app.wake_hotkey_migrated')", [], |r|r.get::<_,usize>(0)).unwrap(),0);
     let bytes = fs::read(&raw).unwrap();
     for excluded in ["private-key", "private preview", "old-machine"] {
@@ -111,8 +112,8 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
     let existing = crate::database::init_db(local.join(DB).to_str().unwrap()).unwrap();
     existing
         .execute(
-            "INSERT INTO settings VALUES ('app.update_etag','this-machine')",
-            [],
+            "INSERT INTO settings VALUES ('app.update_etag','this-machine'),('app.recording_pause',?)",
+            [r#""paused""#],
         )
         .unwrap();
     fs::write(local.join("original"), b"complete original").unwrap();
@@ -186,6 +187,10 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         "this-machine"
     );
     assert_eq!(
+        string("SELECT value FROM settings WHERE key='app.recording_pause'"),
+        r#""paused""#
+    );
+    assert_eq!(
         string("SELECT value FROM settings WHERE key='app.language'"),
         "en"
     );
@@ -203,6 +208,23 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn restore_preserves_an_unreadable_local_pause_for_manual_resume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = directory(tmp.path(), "active");
+    let stage = directory(tmp.path(), "stage");
+    crate::database::init_db(local.join(DB).to_str().unwrap()).unwrap().execute(
+        "INSERT INTO settings VALUES ('app.recording_pause', x'ff')", [],
+    ).unwrap();
+    crate::database::init_db(stage.join(DB).to_str().unwrap()).unwrap();
+    database::merge_local(&stage, &local).unwrap();
+    let restored = database::read(&stage.join(DB)).unwrap();
+    let value: Vec<u8> = restored.query_row(
+        "SELECT value FROM settings WHERE key='app.recording_pause'", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(value, [0xff]);
 }
 
 #[test]
