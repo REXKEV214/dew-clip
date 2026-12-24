@@ -812,28 +812,39 @@ fn full_content_reads_distinguish_missing_rows_and_unreadable_html() {
     assert!(repo.get_entry_content_with_html(1).is_err());
 }
 
+fn expire_history_now(conn: &Connection, root: &std::path::Path) -> usize {
+    conn.execute("UPDATE deleted_history SET expires_at=0", []).unwrap();
+    deletion::expire_deletions(conn, root, now_ms()).unwrap()
+}
+
 #[test]
-fn clear_history_keeps_files_when_a_deleted_row_cannot_be_read() {
-    let root = std::env::temp_dir().join(format!("dewclip-clear-{}", uuid::Uuid::new_v4()));
-    let attachments = root.join("attachments");
+fn clear_history_expires_unreadable_html_and_queues_the_other_image() {
+    let root = tempfile::tempdir().unwrap();
+    let attachments = root.path().join("attachments");
     std::fs::create_dir_all(&attachments).unwrap();
     let image = attachments.join("img_1.png");
-    std::fs::write(&image, b"attachment").unwrap();
+    std::fs::write(&image, include_bytes!("../../../../icons/tray-icon.png")).unwrap();
     let repo = search_repository(
         "INSERT INTO clipboard_history
-                 (id, content_type, content, source_app, timestamp, preview)
-             VALUES (1, 'text', 'dpapi:unreadable', 'Notes', 1, 'preview');",
+                 (id, content_type, content, html_content, source_app, timestamp, preview)
+             VALUES (1, 'rich_text', 'body', 'enc1:unreadable', 'Notes', 1, 'preview');",
     );
-    repo.conn.lock().unwrap().execute(
+    let conn = repo.conn.lock().unwrap();
+    conn.execute(
         "INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, preview, is_external)
              VALUES (2, 'image', ?1, 'Preview', 2, 'preview', 1)", [image.to_str().unwrap()],
     ).unwrap();
-    repo.clear(Some(&root)).unwrap();
-    let conn = repo.conn.lock().unwrap();
-    repo.sweep_attachment_deletions(&conn, &root, Vec::new(), std::iter::empty()).unwrap();
-    assert!(image.exists());
+    let deleted = deletion::delete_history(&conn, &mut Default::default(), None).unwrap().unwrap();
+    assert_eq!(deleted.pending.count, 2);
     assert_eq!(conn.query_row("SELECT count(*) FROM clipboard_history", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
-    std::fs::remove_dir_all(root).unwrap();
+    repo.sweep_attachment_deletions(&conn, root.path(), Vec::new(), std::iter::empty()).unwrap();
+    assert!(image.exists());
+    assert_eq!(expire_history_now(&conn, root.path()), 2);
+    assert_eq!(conn.query_row("SELECT count(*) FROM deleted_history", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    let queued: String = conn.query_row("SELECT path FROM pending_attachment_deletions", [], |row| row.get(0)).unwrap();
+    assert_eq!(PathBuf::from(queued), image);
+    repo.sweep_attachment_deletions(&conn, root.path(), Vec::new(), std::iter::empty()).unwrap();
+    assert!(!image.exists());
 }
 
 #[test]
@@ -858,7 +869,9 @@ fn named_finder_backups_survive_relocation_and_are_swept_independently() {
     let (same_pixels, hash) = crate::database::copy_named_image(&renamed, &dir, None).unwrap();
     assert_eq!(repo.find_image_capture_candidate(&conn, same_pixels.to_str().unwrap(), Some(hash)).unwrap(), None);
     assert_eq!(repo.find_image_capture_candidate(&conn, paths[1].to_str().unwrap(), Some(hash)).unwrap(), Some(2));
-    repo.delete_with_conn(&conn, 1, Some(root.path())).unwrap();
+    let item = ConfirmedEntry { id: 1, created_at: 0, is_pinned: false };
+    deletion::delete_history(&conn, &mut Default::default(), Some(&[item])).unwrap().unwrap();
+    assert_eq!(expire_history_now(&conn, root.path()), 1);
     repo.sweep_attachment_deletions(&conn, root.path(), Vec::new(), std::iter::empty()).unwrap();
     assert!(!paths[0].exists());
     assert!(paths[1].is_file());
@@ -887,7 +900,8 @@ fn inline_attachment_cleanup_waits_for_the_favorite_reference() {
              VALUES ('rich_text', 'body', ?1, 1, 1, 1)",
         [format!("<img src=\"file://{}\">", shared.display())],
     ).unwrap();
-    repo.delete_with_conn(&conn, 1, Some(&root)).unwrap();
+    deletion::delete_history(&conn, &mut Default::default(), None).unwrap().unwrap();
+    assert_eq!(expire_history_now(&conn, &root), 1);
     repo.sweep_attachment_deletions(&conn, &root, Vec::new(), std::iter::empty()).unwrap();
     assert!(shared.exists());
     assert!(!orphan.exists());
@@ -987,16 +1001,18 @@ fn delayed_delete_and_pin_skip_a_replacement() {
         "INSERT INTO clipboard_history (id, content_type, content, source_app, timestamp, created_at, preview)
              VALUES (1, 'text', 'new copy', 'Notes', 20, 20, 'new copy');",
     );
-    let original = EntryIdentity { id: 1, created_at: 10 };
-    assert!(!repo.set_pin_if_current(original, true).unwrap());
+    let delete = |entry| deletion::delete_history(&repo.conn.lock().unwrap(), &mut Default::default(), Some(&[entry]));
+    let original = ConfirmedEntry { id: 1, created_at: 10, is_pinned: false };
+    assert!(!repo.set_pin_if_current(original.identity(), true).unwrap());
     assert!(!repo.get_entry_by_id(1).unwrap().unwrap().is_pinned);
-    assert!(!repo.delete_if_current(original, None).unwrap());
+    assert!(delete(original).unwrap_err().to_string().contains(SELECTION_CHANGED));
     assert_eq!(repo.get_entry_content(1).unwrap().as_deref(), Some("new copy"));
-    let current = EntryIdentity { id: 1, created_at: 20 };
-    assert!(repo.set_pin_if_current(current, true).unwrap());
-    assert_eq!(repo.apply_paste_history(current, true, false, None).unwrap(), Some(PasteHistoryChange::Used));
+    let current = ConfirmedEntry { id: 1, created_at: 20, is_pinned: true };
+    assert!(repo.set_pin_if_current(current.identity(), true).unwrap());
+    assert_eq!(repo.apply_paste_history(current.identity(), true, false, None).unwrap(), Some(PasteHistoryChange::Used));
     assert!(repo.get_entry_by_id(1).unwrap().unwrap().is_pinned);
-    assert!(repo.delete_if_current(current, None).unwrap());
+    assert_eq!(delete(current).unwrap().unwrap().pending.count, 1);
+    assert!(repo.get_entry_by_id(1).unwrap().is_none());
 }
 
 #[test]
@@ -1007,7 +1023,7 @@ fn delayed_decryption_skips_a_replacement() {
     );
     let original = EntryIdentity::from_entry(&repo.get_entry_by_id(1).unwrap().unwrap());
     let conn = repo.conn.lock().unwrap();
-    repo.delete_with_conn(&conn, original.id, None).unwrap();
+    deletion::delete_history(&conn, &mut Default::default(), None).unwrap().unwrap();
     conn.execute(
         "INSERT INTO clipboard_history (content_type, content, source_app, timestamp, created_at, preview)
              VALUES ('text', 'plain:new copy', 'Notes', 20, 20, 'new copy')",
@@ -1043,7 +1059,7 @@ fn sequential_paste_keeps_a_replacement_row_with_the_same_id() {
     let pasted = repo.get_entry_by_id(1).unwrap().unwrap();
     {
         let conn = repo.conn.lock().unwrap();
-        repo.delete_with_conn(&conn, pasted.id, None).unwrap();
+        deletion::delete_history(&conn, &mut Default::default(), None).unwrap().unwrap();
         conn.execute(
             "INSERT INTO clipboard_history
                     (content_type, content, source_app, timestamp, created_at, preview)

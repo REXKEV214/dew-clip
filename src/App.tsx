@@ -15,6 +15,7 @@ import RecordingPauseBanner, { useRecordingPause } from "./features/app/Recordin
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
+import HistoryUndo, { useHistoryUndo, type PendingHistoryDeletion } from "./features/app/HistoryUndo";
 import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows } from "./features/app/panelShows";
 import { useHistorySelection } from "./features/app/useHistorySelection";
 import { useSidePanel } from "./features/app/useSidePanel";
@@ -201,7 +202,10 @@ const App = () => {
     setBatchItems((prev) => refreshSelection(prev, items));
   }, [items]);
 
+  const historyUndo = useHistoryUndo(t, pushToast);
+  const { recordDeletion } = historyUndo;
   const showCardMenu = useCardContextMenu({
+    undoMenuItems: historyUndo.menuItems,
     t, pushToast, paste, startBatch, addFavorite, addIgnoredApp: ignoredApps.add, sequentialActive, sequentialFailed,
   });
 
@@ -239,10 +243,10 @@ const App = () => {
   const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
 
   const deleteEntry = useCallback((item: ClipboardEntry) => {
-    const remove = () => void deleteOne(item).catch(error =>
-      pushToast(String(error).includes("selection_changed") ? t("batch_selection_changed") : t("delete_failed") + String(error), 3000));
+    const remove = () => void deleteOne(item).then(recordDeletion).catch(error =>
+      pushToast(String(error).includes("selection_changed") ? t("batch_selection_changed") : t("history_delete_failed"), 3000));
     requestRemoval(item.is_pinned ? "pinned" : "history", remove);
-  }, [requestRemoval, deleteOne, pushToast, t]);
+  }, [requestRemoval, deleteOne, recordDeletion, pushToast, t]);
 
   const closeSidePanel = useCallback(() => {
     setEditing(null);
@@ -279,10 +283,10 @@ const App = () => {
       batchDeletingRef.current = true;
       setBatchDeleting(true);
       try {
-        const count = await invoke<number>("delete_clipboard_entries", { items: frozen });
+        const deleted = await invoke<PendingHistoryDeletion | null>("delete_clipboard_entries", { items: frozen });
         removeItems(frozen);
         closeSidePanel();
-        pushToast(t("batch_deleted").replace("{count}", String(count)));
+        recordDeletion(deleted);
       } catch (error) {
         if (String(error).includes("selection_changed")) {
           // Something ticked was deleted, replaced or (un)pinned meanwhile:
@@ -293,7 +297,7 @@ const App = () => {
           if (states) setBatchItems((prev) => applyEntryStates(prev, states));
           pushToast(t("batch_selection_changed"), 3000);
         } else {
-          pushToast(t("delete_failed") + String(error), 3000);
+          pushToast(t("history_delete_failed"), 3000);
         }
         void refetch(true);
       } finally {
@@ -301,7 +305,7 @@ const App = () => {
         setBatchDeleting(false);
       }
     },
-    [closeSidePanel, pushToast, refetch, removeItems, t]
+    [closeSidePanel, pushToast, recordDeletion, refetch, removeItems, t]
   );
 
   const requestBatchDelete = useCallback(() => {
@@ -526,7 +530,8 @@ const App = () => {
       confirmLabel: t("clear_confirm_ok"),
       onConfirm: () => {
         closeConfirm();
-        invoke("clear_clipboard_history").catch((error) => pushToast(t("clear_failed") + String(error), 3000));
+        invoke<PendingHistoryDeletion | null>("clear_clipboard_history").then(recordDeletion)
+          .catch(() => pushToast(t("clear_failed"), 3000));
       },
     });
   };
@@ -691,6 +696,7 @@ const App = () => {
                 renderItem={renderItem}
               />
             </div>
+            {historyUndo.notice && <HistoryUndo t={t} deletion={historyUndo.notice} onUndo={historyUndo.undo} />}
           </>
         )}
       </div>

@@ -136,6 +136,8 @@ fn main() -> AppResult<()> {
             app::commands::delete_clipboard_entries,
             app::commands::get_clipboard_entry_states,
             app::commands::clear_clipboard_history,
+            app::commands::undo_history_deletion,
+            app::commands::get_pending_history_deletion,
             app::commands::get_clipboard_content,
             app::commands::set_sequential_hotkey,
             services::paste_queue::get_sequential_queue,

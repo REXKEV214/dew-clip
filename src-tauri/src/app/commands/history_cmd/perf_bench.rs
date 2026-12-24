@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::history_fixture::{image_path, seed_history, HISTORY_ROWS};
 use crate::database::init_db;
+use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,6 +32,36 @@ impl Drop for BenchDir {
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
+}
+
+#[test]
+#[ignore = "measures clearing and restoring 50,000 SQLite rows"]
+fn history_clear_and_undo() {
+    let dir = BenchDir::new();
+    let path = dir.0.join("clipboard.db");
+    let mut writer = init_db(path.to_str().unwrap()).unwrap();
+    seed_history(&mut writer, &dir.0, HISTORY_ROWS, 1_700_000_000_000).unwrap();
+    writer.execute("UPDATE clipboard_history SET is_pinned=0, pinned_order=0 WHERE is_pinned=1", []).unwrap();
+    let conn = Arc::new(Mutex::new(writer));
+    let repo = SqliteClipboardRepository::with_reader(conn.clone(), &path).unwrap();
+    let mut session = std::collections::VecDeque::new();
+    let writer = conn.lock().unwrap();
+    let start = Instant::now();
+    let deleted = delete_history(&writer, &mut session, None).unwrap().unwrap();
+    drop(writer);
+    eprintln!("clear {HISTORY_ROWS} writer lock {:.2} ms", ms(start.elapsed()));
+    assert_eq!(deleted.pending.count, HISTORY_ROWS);
+    assert_eq!(repo.get_count().unwrap(), 0);
+
+    let writer = conn.lock().unwrap();
+    let start = Instant::now();
+    let restored = undo_deletion(&repo, &writer, &mut session, Some(deleted.pending.undo_id)).unwrap();
+    drop(writer);
+    eprintln!("restore {HISTORY_ROWS} writer lock {:.2} ms", ms(start.elapsed()));
+    assert_eq!(restored.count, HISTORY_ROWS);
+    assert_eq!(restored.identities.len(), HISTORY_ROWS);
+    assert_eq!(repo.get_count().unwrap(), HISTORY_ROWS as i64);
+    assert!(restored.next.is_none());
 }
 
 #[test]

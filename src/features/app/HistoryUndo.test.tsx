@@ -1,0 +1,58 @@
+// @vitest-environment happy-dom
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { expect, test } from "vitest";
+import { translations, type TranslationKey } from "../../locales";
+import HistoryUndo, { canUndoDeletion, undoMenuItems, useHistoryUndo } from "./HistoryUndo";
+import { useOverlays } from "./useOverlays";
+
+const t = (key: string) => translations.zh[key as TranslationKey];
+
+test("the undo menu follows the deadline even after the notice disappears", () => {
+  const now = Date.now();
+  const deletion = { undoId: 83, count: 2, expiresAt: now + 60_000 };
+  expect(canUndoDeletion(deletion, now)).toBe(true);
+  expect(canUndoDeletion(deletion, now + 59_999)).toBe(true);
+  expect(canUndoDeletion(deletion, now + 60_000)).toBe(false);
+  expect(canUndoDeletion(deletion, now - 1)).toBe(false);
+  const choices: number[] = [];
+  const menu = undoMenuItems(t, { ...deletion, expiresAt: now + 10_000 }, id => choices.push(id));
+  expect(menu[0].text).toBe("撤销删除");
+  menu[0].action!();
+  expect(choices).toEqual([deletion.undoId]);
+  expect(undoMenuItems(t, { ...deletion, expiresAt: now }, id => choices.push(id))).toEqual([]);
+});
+
+test("clicks dismiss ordinary messages without dismissing the undo button for the latest deletion", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const selected: number[] = [];
+  const Controls = () => {
+    const { pushToast, toasts } = useOverlays(t);
+    const { recordDeletion, notice } = useHistoryUndo(t, pushToast);
+    return <>
+      {[1, 2].map(count => <button key={count} onClick={() => {
+        pushToast(t("delete"));
+        recordDeletion({ count, undoId: count * 10, expiresAt: Date.now() + 60_000 });
+      }}>{count}</button>)}
+      {toasts.map(toast => <span key={toast.id}>{toast.msg}</span>)}
+      {notice && <HistoryUndo t={t} deletion={notice} onUndo={id => selected.push(id)} />}
+    </>;
+  };
+  flushSync(() => root.render(<Controls />));
+  try {
+    flushSync(() => host.querySelectorAll("button")[0].click());
+    flushSync(() => host.querySelectorAll("button")[1].click());
+    flushSync(() => window.dispatchEvent(new PointerEvent("pointerdown")));
+    expect(host.querySelectorAll("span")).toHaveLength(1);
+    expect(host.querySelector('[role="status"] span')?.textContent).toBe("已删除 2 条");
+    const button = host.querySelector<HTMLButtonElement>('[role="status"] button')!;
+    expect(button.textContent).toBe("撤销");
+    button.click();
+    expect(selected).toEqual([20]);
+  } finally {
+    flushSync(() => root.unmount());
+    host.remove();
+  }
+});

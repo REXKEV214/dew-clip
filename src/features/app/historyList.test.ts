@@ -81,6 +81,19 @@ describe("pagination offset", () => {
     }
   });
 
+  test("undo admits subsequent copies of the restored entry and keeps an older deletion hidden", () => {
+    const removed = removedEntries();
+    const old = entryKey(entry(4, { created_at: 10 }));
+    const current = entry(4, { created_at: 20 });
+    removed.remember(old);
+    removed.remember(entryKey(current));
+    removed.forget([entryKey(current)]);
+    const copy = { ...current, sort_at: 30 };
+    expect(removed.has(entryKey(copy))).toBe(false);
+    expect(removed.has(old)).toBe(true);
+    expect(insertEntry([entry(5), current], copy, null, false)).toEqual([copy, entry(5)]);
+  });
+
   test("an older session promotion can reuse a more recently deleted positive id", () => {
     const removed = removedEntries();
     const old = entry(7, { created_at: 30 });

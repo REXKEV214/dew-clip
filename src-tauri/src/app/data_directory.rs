@@ -462,7 +462,7 @@ where
             rewrite_text(&value, &source.join(folder), &destination.join(folder))
         })
     };
-    for table in ["clipboard_history", "favorites"] {
+    for table in ["clipboard_history", "deleted_history", "favorites"] {
         let mut statement = transaction
             .prepare(&format!("PRAGMA table_info({table})"))
             .map_err(|e| error("检查数据字段", e))?;

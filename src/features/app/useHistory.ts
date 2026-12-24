@@ -6,6 +6,7 @@ import { entryKey, entryMatchesType, isEntry, type EntryKey, type TypeFilter } f
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
 import { insertEntry, promoteEntry, readNextHistoryPage, refreshCount, removedEntries, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 import { createHistoryPublication, EMPTY_HISTORY } from "./historyPublication";
+import type { PendingHistoryDeletion } from "./HistoryUndo";
 
 const PAGE_SIZE = 80;
 /** A page whose offset went stale while loading is asked for again, this often at most. */
@@ -139,7 +140,7 @@ export const useHistory = (
     optimisticDeletes.current += 1;
     removeItems([identity]);
     try {
-      await invoke("delete_clipboard_entry", { ...identity, isPinned: item.is_pinned });
+      return await invoke<PendingHistoryDeletion | null>("delete_clipboard_entry", { ...identity, isPinned: item.is_pinned });
     } catch (error) {
       if (wasLoaded && queryRef.current === settledQuery) {
         if (term) {
@@ -206,6 +207,10 @@ export const useHistory = (
           return;
         }
         publication.applyTargetedRows(removeIdentities(publication.current.rows, [payload]), retry);
+      }),
+      listen<EntryKey[]>("clipboard-restored", ({ payload }) => {
+        removed.forget(payload);
+        void fetchRef.current(true);
       }),
       listen("clipboard-changed", () => void fetchRef.current(true)),
       // A searched word may be in an image that has only now been read.

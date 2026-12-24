@@ -771,7 +771,7 @@ use crate::app::data_directory::session_storage_root;
 /// Delete session-only image files no session entry shows any more. Entries
 /// leave the session history in many ways (delete, clear, tag delete, the
 /// 500-item cap, paste-and-delete); sweeping by reference catches all of them.
-/// Run right after user deletes, and every 30 s by start_session_file_sweeper.
+/// 清理时仍可撤销的临时记录也算作文件引用。
 pub fn sweep_session_files(app: &tauri::AppHandle) {
     sweep_files(app, false);
 }
@@ -1003,6 +1003,48 @@ mod copy_notice_tests {
 #[cfg(test)]
 mod dedup_tests {
     use super::*;
+
+    #[test]
+    fn copying_after_undo_updates_the_restored_entry_with_its_metadata() {
+        use crate::infrastructure::repository::{
+            clipboard_repo::{deletion::{delete_history, undo_deletion}, SqliteClipboardRepository},
+            settings_repo::SqliteSettingsRepository,
+            tag_repo::SqliteTagRepository,
+        };
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clipboard.db");
+        let conn = Arc::new(Mutex::new(crate::database::init_db(path.to_str().unwrap()).unwrap()));
+        let state = DbState {
+            repo: SqliteClipboardRepository::with_reader(conn.clone(), &path).unwrap(),
+            settings_repo: SqliteSettingsRepository::new(conn.clone()),
+            tag_repo: SqliteTagRepository::new(conn.clone()),
+            conn,
+        };
+        let conn = state.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,created_at,
+                 sort_at,preview,use_count,note)
+             VALUES('rich_text','copy','<b>copy</b>','Notes',10,10,10,'copy',2,'remember');",
+        ).unwrap();
+        let mut copy = state.repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap();
+        copy.id = 0;
+        copy.created_at = 20;
+        copy.timestamp = 20;
+        copy.sort_at = 20;
+        copy.note.clear();
+        let mut session = Default::default();
+        delete_history(&conn, &mut session, None).unwrap().unwrap();
+        let restored = undo_deletion(&state.repo, &conn, &mut session, None).unwrap();
+        let hash = calc_text_hash(&copy.content) as i64;
+        deduplicate_persistent(&state, &conn, &mut copy, Some(hash), false);
+        assert_eq!(EntryIdentity::from_entry(&copy), restored.identities[0]);
+        let saved = state.repo.save_with_conn(&conn, &copy, Some(dir.path()), Some(hash)).unwrap();
+        let entry = state.repo.get_entry_by_id_with_conn(&conn, saved).unwrap().unwrap();
+        assert_eq!((entry.id, entry.created_at, entry.use_count), (1, 10, 3));
+        assert_eq!(entry.note, "remember");
+        assert_eq!(entry.html_content, copy.html_content);
+    }
 
     #[test]
     fn finder_backup_keeps_its_filename_after_original_is_removed() {

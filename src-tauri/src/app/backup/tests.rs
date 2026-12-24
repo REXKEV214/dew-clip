@@ -206,6 +206,77 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
 }
 
 #[test]
+fn export_skips_unrecognized_pending_paths_and_excludes_valid_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = directory(tmp.path(), "source");
+    let writer = crate::database::init_db(source.join(DB).to_str().unwrap()).unwrap();
+    let attachments = directory(&source, "attachments");
+    let queued = attachments.join("queued.png");
+    let kept = attachments.join("kept.png");
+    for image in [&queued, &kept] {
+        fs::write(image, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    }
+    for path in [source.join("other/kept.png"), attachments.join("../kept.png"), queued] {
+        writer.execute(
+            "INSERT INTO pending_attachment_deletions(path,delete_after) VALUES (?,0)",
+            [path.to_str().unwrap()],
+        ).unwrap();
+    }
+    let target = tmp.path().join("archive.zip");
+    archive::export(&source, &target).unwrap();
+    let archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
+    let names: Vec<_> = archive.file_names().collect();
+    assert!(names.contains(&"attachments/kept.png"));
+    assert!(!names.contains(&"attachments/queued.png"));
+}
+
+#[test]
+fn export_excludes_undoable_and_queued_images_and_keeps_public_owners() {
+    use crate::infrastructure::repository::clipboard_repo::deletion::{delete_history, expire_deletions};
+    let tmp = tempfile::tempdir().unwrap();
+    let source = directory(tmp.path(), "source");
+    let writer = crate::database::init_db(source.join(DB).to_str().unwrap()).unwrap();
+    let folder = directory(&source, "attachments");
+    let deleted = folder.join("img_deleted.png");
+    let shared = folder.join("img_shared.png");
+    let orphan = folder.join("img_orphan.png");
+    for path in [&deleted, &shared, &orphan] {
+        fs::write(path, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    }
+    fs::hard_link(&deleted, folder.join("another_name.png")).unwrap();
+    writer.execute(
+        "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,created_at,preview,is_external,is_pinned)
+         VALUES ('image',?1,'Finder',10,10,'removed picture',1,0),
+                ('image',?2,'Finder',20,20,'shared picture',1,0),
+                ('image',?2,'Finder',30,30,'pinned picture',1,1)",
+        [deleted.to_str().unwrap(), shared.to_str().unwrap()],
+    ).unwrap();
+    let deletion = delete_history(&writer, &mut Default::default(), None).unwrap().unwrap();
+    assert_eq!(deletion.pending.count, 2);
+    for name in ["during.zip", "after.zip"] {
+        assert!(deleted.exists());
+        let target = tmp.path().join(name);
+        let manifest = archive::export(&source, &target).unwrap();
+        assert_eq!(manifest.history["image"], 1);
+        let mut archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
+        let names: Vec<_> = archive.file_names().collect();
+        assert!(!names.contains(&"attachments/img_deleted.png"));
+        assert!(!names.contains(&"attachments/another_name.png"));
+        assert!(names.contains(&"attachments/img_shared.png"));
+        assert!(names.contains(&"attachments/img_orphan.png"));
+        let exported = tmp.path().join(format!("{name}.db"));
+        std::io::copy(&mut archive.by_name(DB).unwrap(), &mut fs::File::create(&exported).unwrap()).unwrap();
+        let db = database::read(&exported).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM deleted_history", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
+        assert_eq!(db.query_row("SELECT count(*) FROM pending_attachment_deletions", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
+        if name == "during.zip" {
+            assert_eq!(expire_deletions(&writer, &source, deletion.pending.expires_at).unwrap(), 2);
+            assert_eq!(writer.query_row("SELECT count(*) FROM pending_attachment_deletions", [], |r| r.get::<_, usize>(0)).unwrap(), 2);
+        }
+    }
+}
+
+#[test]
 fn backup_snapshot_keeps_only_public_image_backups_and_committed_rows() {
     let tmp = tempfile::tempdir().unwrap();
     let source = directory(tmp.path(), "source");

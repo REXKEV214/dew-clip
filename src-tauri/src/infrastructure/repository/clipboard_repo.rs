@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use urlencoding::decode;
 
 mod search;
+pub(crate) mod deletion;
 
 struct StoredCapture {
     content: String,
@@ -275,8 +276,6 @@ pub trait ClipboardRepository {
         tag_only: bool,
         note_only: bool,
     ) -> Result<Vec<ClipboardEntry>, String>;
-    fn delete(&self, id: i64, data_dir: Option<&std::path::Path>) -> Result<(), String>;
-    fn clear(&self, data_dir: Option<&std::path::Path>) -> Result<(), String>;
     fn get_count(&self) -> Result<i64, String>;
     fn increment_use_count(&self, id: i64) -> Result<(), String>;
     fn touch_entry(&self, id: i64, timestamp: i64) -> Result<(), String>;
@@ -954,26 +953,6 @@ impl SqliteClipboardRepository {
         Ok(id)
     }
 
-    pub fn delete_with_conn(
-        &self,
-        conn: &Connection,
-        id: i64,
-        data_dir: Option<&std::path::Path>,
-    ) -> Result<(), String> {
-        self.delete_entries(conn, &[id], data_dir, now_ms())
-    }
-
-    pub(crate) fn delete_if_current(
-        &self,
-        entry: EntryIdentity,
-        data_dir: Option<&std::path::Path>,
-    ) -> Result<bool, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        Ok(Self::mutate_if_current(&conn, entry, |tx| {
-            self.delete_entries_in(tx, &[entry.id], data_dir, now_ms())
-        })? == Some(1))
-    }
-
     #[cfg(test)]
     pub(crate) fn set_pin_if_current(&self, entry: EntryIdentity, pinned: bool) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -1025,35 +1004,6 @@ impl SqliteClipboardRepository {
         })
     }
 
-    /// Deletes rows only while each is still the entry the user confirmed:
-    /// same ID (SQLite can reuse the highest one), same capture time, same pin
-    /// state. All or nothing, in one transaction; returns the rows deleted.
-    pub fn delete_confirmed(
-        &self,
-        entries: &[ConfirmedEntry],
-        data_dir: Option<&std::path::Path>,
-    ) -> Result<usize, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        for entry in entries {
-            let current = tx
-                .query_row(
-                    "SELECT created_at, is_pinned FROM clipboard_history WHERE id = ?",
-                    [entry.id],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            if current != Some((entry.created_at, entry.is_pinned)) {
-                return Err(SELECTION_CHANGED.to_string());
-            }
-        }
-        let ids: Vec<i64> = entries.iter().map(|entry| entry.id).collect();
-        let deleted = self.delete_entries_in(&tx, &ids, data_dir, now_ms())?;
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(deleted)
-    }
-
     /// What a selection refers to now: ID, capture time and pin state of the
     /// rows that still exist.
     pub fn entry_states(&self, ids: &[i64]) -> Result<Vec<ConfirmedEntry>, String> {
@@ -1073,18 +1023,6 @@ impl SqliteClipboardRepository {
             states.extend(state);
         }
         Ok(states)
-    }
-
-    fn delete_entries(
-        &self,
-        conn: &Connection,
-        ids: &[i64],
-        data_dir: Option<&std::path::Path>,
-        deadline: i64,
-    ) -> Result<(), String> {
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        self.delete_entries_in(&tx, ids, data_dir, deadline)?;
-        tx.commit().map_err(|e| e.to_string())
     }
 
     /// The deletion itself, inside the caller's transaction. Files are only
@@ -1299,6 +1237,8 @@ impl SqliteClipboardRepository {
                 patterns.references(html, &mut session_references);
             }
         }
+        deletion::session_attachment_references(conn, &patterns, &mut session_references)
+            .map_err(|error| error.to_string())?;
         if session_references.len() == session_files.len() {
             return Ok(());
         }
@@ -1349,6 +1289,8 @@ impl SqliteClipboardRepository {
         let mut stmt = conn.prepare(
             "SELECT content, html_content, preview, 1, 0,
                     CASE WHEN content_type IN ('text', 'code', 'url', 'rich_text') THEN content_hash END FROM clipboard_history
+             UNION ALL SELECT content, html_content, preview, 1, 0,
+                    CASE WHEN content_type IN ('text', 'code', 'url', 'rich_text') THEN content_hash END FROM deleted_history
              UNION ALL SELECT content, html_content, preview, is_encrypted,
                     content_type IN ('image', 'video', 'file'), NULL FROM favorites",
         )?;
@@ -1637,7 +1579,7 @@ impl SqliteClipboardRepository {
             "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat
              WHERE aggregate = TRUE AND name NOT IN (
                 SELECT name FROM sqlite_schema
-                 WHERE tbl_name IN ('clipboard_history', 'pending_attachment_deletions')
+                 WHERE tbl_name IN ('clipboard_history', 'deleted_history', 'pending_attachment_deletions')
              )",
             [],
             |row| row.get(0),
@@ -2056,34 +1998,6 @@ impl ClipboardRepository for SqliteClipboardRepository {
         note_only: bool,
     ) -> Result<Vec<ClipboardEntry>, String> {
         self.search_filtered(query, limit, tag_only, note_only, None)
-    }
-
-    fn delete(&self, id: i64, data_dir: Option<&std::path::Path>) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        self.delete_with_conn(&conn, id, data_dir)
-    }
-
-    fn clear(&self, data_dir: Option<&std::path::Path>) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        // Get IDs of unpinned items without tags.
-        let ids = {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id FROM clipboard_history
-             WHERE is_pinned = 0
-               AND NOT EXISTS (SELECT 1 FROM entry_tags WHERE entry_id = clipboard_history.id)",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, i64>(0))
-                .map_err(|e| e.to_string())?;
-            rows.collect::<rusqlite::Result<Vec<i64>>>().map_err(|e| e.to_string())?
-        };
-
-        // Keep per-entry cleanup, but commit it as one transaction.
-        // The previous implementation performed one durable SQLite commit per
-        // entry and then VACUUMed synchronously, freezing the app on large lists.
-        self.delete_entries(&conn, &ids, data_dir, now_ms())
     }
 
     fn get_count(&self) -> Result<i64, String> {

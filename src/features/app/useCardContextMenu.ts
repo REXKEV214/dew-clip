@@ -9,6 +9,7 @@ import type { ClipboardEntry, Translate } from "../../shared/types";
 import type { PasteFormat } from "./usePasteActions";
 
 interface CardContextMenuOptions {
+  undoMenuItems: () => NativeMenuItem[];
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
   paste: (item: ClipboardEntry, format: PasteFormat) => void;
@@ -20,6 +21,7 @@ interface CardContextMenuOptions {
 }
 
 export const useCardContextMenu = ({
+  undoMenuItems,
   t, pushToast, paste, startBatch, addFavorite, addIgnoredApp, sequentialActive, sequentialFailed,
 }: CardContextMenuOptions) => {
   // 分享: the system share menu, anchored to the card (right-click menu's last item).
@@ -122,8 +124,8 @@ export const useCardContextMenu = ({
         enabled: Boolean(path),
         action: path ? () => addIgnoredApp(item.source_app, path, t("ignored_apps_added")) : undefined,
       };
-      void showNativeMenu([open, ...menu, ignoreApp, share]);
+      void showNativeMenu([...undoMenuItems(), open, ...menu, ignoreApp, share]);
     },
-    [addFavorite, addIgnoredApp, paste, pushToast, sequentialActive, sequentialFailed, shareEntry, startBatch, t]
+    [addFavorite, addIgnoredApp, paste, pushToast, sequentialActive, sequentialFailed, shareEntry, startBatch, t, undoMenuItems]
   );
 };

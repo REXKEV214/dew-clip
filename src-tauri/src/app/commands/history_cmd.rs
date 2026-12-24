@@ -4,10 +4,12 @@ use crate::database::DbState;
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::repository::clipboard_repo::{
-    ClipboardRepository, ClipboardSortMode, ConfirmedEntry, SqliteClipboardRepository,
+    deletion::{delete_history, pending_deletion, undo_deletion, PendingHistoryDeletion, RestoredHistory, UNDO_EXPIRED},
+    ClipboardRepository, ClipboardSortMode, ConfirmedEntry,
     SELECTION_CHANGED,
 };
-use std::collections::{HashSet, VecDeque};
+#[cfg(test)]
+use std::collections::HashSet;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(test)]
@@ -314,120 +316,66 @@ pub async fn search_clipboard_history(
     }).await
 }
 
-// async for the same reason: deleting an image looks for other references
-// to its file across the whole history.
+fn history_error(error: AppError) -> AppError {
+    if matches!(&error, AppError::Validation(code) if code == SELECTION_CHANGED || code == UNDO_EXPIRED) {
+        return error;
+    }
+    crate::error!(">>> [HISTORY] {error}");
+    AppError::Database("history_write_failed".into())
+}
+
+async fn delete_selection(
+    app: AppHandle,
+    selection: Option<Vec<ConfirmedEntry>>,
+    single: Option<EntryIdentity>,
+) -> AppResult<Option<PendingHistoryDeletion>> {
+    let handle = app.clone();
+    let deleted = super::blocking(move || {
+        let db = handle.state::<DbState>();
+        let session = handle.state::<SessionHistory>();
+        let mut entries = session.0.write().unwrap();
+        let conn = db.conn.lock().unwrap();
+        delete_history(&conn, &mut entries, selection.as_deref())
+    }).await.map_err(history_error)?;
+    let Some(deleted) = deleted else { return Ok(None) };
+    crate::services::storage_manager::wake_sweeper();
+    paste_queue::remove_deleted_items(&app, |queued| deleted.identities.contains(&queued)).await;
+    if let Some(identity) = single {
+        let _ = app.emit("clipboard-removed", identity);
+    } else {
+        let _ = app.emit("clipboard-changed", ());
+    }
+    Ok(Some(deleted.pending))
+}
+
 #[tauri::command]
-pub async fn delete_clipboard_entry(
+pub(crate) async fn delete_clipboard_entry(
     app_handle: AppHandle,
     id: i64,
     created_at: i64,
     is_pinned: Option<bool>,
-) -> AppResult<()> {
+) -> AppResult<Option<PendingHistoryDeletion>> {
     let _guard = PASTE_LOCK.lock().await;
-    let identity = EntryIdentity { id, created_at };
-    let handle = app_handle.clone();
-    tauri::async_runtime::spawn_blocking(move || -> AppResult<_> {
-        let state = handle.state::<DbState>();
-        let session = handle.state::<SessionHistory>();
-        let app_data = handle.state::<AppDataDir>();
-        let data_dir = app_data.0.lock().unwrap().clone();
-        if let Some(is_pinned) = is_pinned {
-            let item = ConfirmedEntry { id, created_at, is_pinned };
-            delete_selection(&state.repo, &mut session.0.write().unwrap(), &[item], &data_dir)?;
-        } else {
-            if id > 0 && !state.repo.delete_if_current(identity, Some(&data_dir))? {
-                return Err(AppError::Validation(SELECTION_CHANGED.into()));
-            }
-            let mut items = session.0.write().unwrap();
-            let before = items.len();
-            items.retain(|item| !identity.matches(item));
-            if id <= 0 && items.len() == before {
-                return Err(AppError::Validation(SELECTION_CHANGED.into()));
-            }
+    let is_pinned = match is_pinned {
+        Some(value) => value,
+        None => {
+            let state = app_handle.state::<DbState>();
+            let session = app_handle.state::<SessionHistory>();
+            get_clipboard_entry_states(state, session, vec![id]).map_err(history_error)?
+                .first().ok_or_else(|| AppError::Validation(SELECTION_CHANGED.into()))?.is_pinned
         }
-        Ok(())
-    }).await.map_err(|error| AppError::Internal(error.to_string()))??;
-    paste_queue::remove_deleted_items(&app_handle, |queued| queued == identity).await;
-    let handle = app_handle.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::services::clipboard::sweep_session_files(&handle))
-        .await.map_err(|error| AppError::Internal(error.to_string()))?;
-    let _ = app_handle.emit("clipboard-removed", identity);
-    Ok(())
-}
-
-/// Deletes a confirmed selection as one change. Database rows go in one
-/// transaction; session entries are removed only after it committed, so a
-/// failure leaves everything (rows, session entries, files) in place.
-pub(crate) fn delete_selection(
-    repo: &SqliteClipboardRepository,
-    session: &mut VecDeque<ClipboardEntry>,
-    items: &[ConfirmedEntry],
-    data_dir: &std::path::Path,
-) -> AppResult<usize> {
-    let mut seen = HashSet::new();
-    let items: Vec<ConfirmedEntry> = items
-        .iter()
-        .filter(|item| item.id != 0 && seen.insert(item.id))
-        .copied()
-        .collect();
-    let changed = || AppError::Validation(SELECTION_CHANGED.to_string());
-    for item in items.iter().filter(|item| item.id < 0) {
-        let current = session.iter().find(|entry| entry.id == item.id).ok_or_else(changed)?;
-        if current.created_at != item.created_at || current.is_pinned != item.is_pinned {
-            return Err(changed());
-        }
-    }
-    let stored: Vec<ConfirmedEntry> = items.iter().filter(|item| item.id > 0).copied().collect();
-    let mut deleted = if stored.is_empty() {
-        0
-    } else {
-        repo.delete_confirmed(&stored, Some(data_dir)).map_err(|error| {
-            if error == SELECTION_CHANGED {
-                changed()
-            } else {
-                AppError::Database(error)
-            }
-        })?
     };
-    let session_entries = |items: &VecDeque<ClipboardEntry>| items.iter().filter(|entry| entry.id < 0).count();
-    let before = session_entries(session);
-    // Positive IDs too: a legacy in-memory copy of a stored entry goes with it.
-    let identities: HashSet<_> = items.iter().map(ConfirmedEntry::identity).collect();
-    session.retain(|entry| !identities.contains(&EntryIdentity::from_entry(entry)));
-    deleted += before - session_entries(session);
-    Ok(deleted)
+    let item = ConfirmedEntry { id, created_at, is_pinned };
+    delete_selection(app_handle, Some(vec![item]), Some(item.identity())).await
 }
 
-/// 批量删除. `items` is the selection frozen when the user confirmed; any entry
-/// that changed since (deleted, its ID reused, pinned or unpinned) fails the
-/// whole call with `selection_changed`. Returns how many entries were deleted.
 #[tauri::command]
-pub async fn delete_clipboard_entries(
+pub(crate) async fn delete_clipboard_entries(
     app_handle: AppHandle,
     items: Vec<ConfirmedEntry>,
-) -> AppResult<usize> {
-    if items.is_empty() {
-        return Ok(0);
-    }
+) -> AppResult<Option<PendingHistoryDeletion>> {
     let _guard = PASTE_LOCK.lock().await;
-    let identities: HashSet<_> = items.iter().map(ConfirmedEntry::identity).collect();
-    let handle = app_handle.clone();
-    let deleted = tauri::async_runtime::spawn_blocking(move || -> AppResult<_> {
-        let state = handle.state::<DbState>();
-        let session = handle.state::<SessionHistory>();
-        let app_data = handle.state::<AppDataDir>();
-        let data_dir = app_data.0.lock().unwrap().clone();
-        {
-            let mut session_items = session.0.write().unwrap();
-            delete_selection(&state.repo, &mut session_items, &items, &data_dir)
-        }
-    }).await.map_err(|error| AppError::Internal(error.to_string()))??;
-    paste_queue::remove_deleted_items(&app_handle, |queued| identities.contains(&queued)).await;
-    let handle = app_handle.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::services::clipboard::sweep_session_files(&handle))
-        .await.map_err(|error| AppError::Internal(error.to_string()))?;
-    let _ = app_handle.emit("clipboard-changed", ());
-    Ok(deleted)
+    delete_selection(app_handle, Some(items), None).await
 }
 
 /// The current ID, capture time and pin state of entries that still exist,
@@ -455,28 +403,31 @@ pub fn get_clipboard_entry_states(
     Ok(states)
 }
 
-// async: clearing a large history takes seconds.
 #[tauri::command]
-pub async fn clear_clipboard_history(
-    app_handle: AppHandle,
-) -> AppResult<()> {
+pub(crate) async fn clear_clipboard_history(app_handle: AppHandle) -> AppResult<Option<PendingHistoryDeletion>> {
     let _guard = PASTE_LOCK.lock().await;
-    let handle = app_handle.clone();
-    tauri::async_runtime::spawn_blocking(move || -> AppResult<_> {
-        let state = handle.state::<DbState>();
+    delete_selection(app_handle, None, None).await
+}
+
+#[tauri::command(async)]
+pub(crate) fn get_pending_history_deletion(state: State<'_, DbState>) -> AppResult<Option<PendingHistoryDeletion>> {
+    pending_deletion(&state.conn.lock().unwrap()).map_err(history_error)
+}
+
+#[tauri::command]
+pub(crate) async fn undo_history_deletion(app: AppHandle, undo_id: Option<i64>) -> AppResult<RestoredHistory> {
+    let _guard = PASTE_LOCK.lock().await;
+    let handle = app.clone();
+    let restored = super::blocking(move || {
+        let db = handle.state::<DbState>();
         let session = handle.state::<SessionHistory>();
-        let app_data = handle.state::<AppDataDir>();
-        let data_dir = app_data.0.lock().unwrap().clone();
-        state.repo.clear(Some(&data_dir))?;
-        {
-            let mut session_items = session.inner().0.write().unwrap();
-            session_items.retain(|item| item.is_pinned || !item.tags.is_empty());
-        }
-        crate::services::clipboard::sweep_session_files(&handle);
-        Ok(())
-    }).await.map_err(|error| AppError::Internal(error.to_string()))??;
-    let _ = app_handle.emit("clipboard-changed", ());
-    paste_queue::prune_deleted_items(&app_handle).await
+        let mut entries = session.0.write().unwrap();
+        let conn = db.conn.lock().unwrap();
+        undo_deletion(&db.repo, &conn, &mut entries, undo_id)
+    }).await.map_err(history_error)?;
+    let _ = app.emit("clipboard-restored", &restored.identities);
+    crate::services::storage_manager::after_history_deletion(&app);
+    Ok(restored)
 }
 
 #[tauri::command]
