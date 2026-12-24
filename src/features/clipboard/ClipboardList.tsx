@@ -29,6 +29,7 @@ interface ClipboardListProps {
   loaded: boolean;
   searching: boolean;
   onShowAll: () => void;
+  onClearFilters?: () => void;
   hasMore: boolean;
   loading: boolean;
   show: AbortSignal | null;
@@ -58,7 +59,7 @@ const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
 const itemKey = (_index: number, item: ClipboardEntry) => `${item.id}:${item.created_at ?? 0}`;
 
 const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
-  ({ t, items, loaded, searching, onShowAll, hasMore, loading, show, queryReady, historySelection, selection, onLoadMore, renderItem }, ref) => {
+  ({ t, items, loaded, searching, onShowAll, onClearFilters, hasMore, loading, show, queryReady, historySelection, selection, onLoadMore, renderItem }, ref) => {
     const selected = useSyncExternalStore(historySelection.subscribe, historySelection.get);
     const selectedIndex = useMemo(() => indexOfEntry(items, selected), [items, selected]);
     const selectedId = selection.batchMode || selectedIndex === null ? undefined : items[selectedIndex]?.id;
@@ -125,10 +126,12 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
     if (loaded && items.length === 0 && queryReady) {
       return (
         <div className="empty-state" role="status">
-          {searching ? <SearchX size={32} strokeWidth={1.45} /> : <Clipboard size={32} strokeWidth={1.45} />}
-          <p className="empty-title">{searching ? t("empty_search") : t("empty_title")}</p>
-          {searching
-            ? <button className="empty-reset" type="button" onClick={onShowAll}>{t("show_all_history")}</button>
+          {searching || onClearFilters ? <SearchX size={32} strokeWidth={1.45} /> : <Clipboard size={32} strokeWidth={1.45} />}
+          <p className="empty-title">{t(onClearFilters ? "empty_filter" : searching ? "empty_search" : "empty_title")}</p>
+          {searching || onClearFilters
+            ? <button className="empty-reset" type="button" onClick={onClearFilters ?? onShowAll}>
+                {t(onClearFilters ? "clear_filters" : "show_all_history")}
+              </button>
             : <p className="empty-hint">{t("empty_hint")}</p>}
         </div>
       );

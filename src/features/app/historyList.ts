@@ -87,6 +87,11 @@ export const reuseRows = (previous: ClipboardEntry[], next: ClipboardEntry[]): C
     const fields = Object.keys(row) as (keyof ClipboardEntry)[];
     if (fields.length !== Object.keys(old).length) return row;
     return fields.every((field) => {
+      if (field === "matched_copy") {
+        return old.matched_copy?.source_app === row.matched_copy?.source_app &&
+          old.matched_copy?.source_app_path === row.matched_copy?.source_app_path &&
+          old.matched_copy?.copied_at === row.matched_copy?.copied_at;
+      }
       const before = old[field];
       const after = row[field];
       return before === after || (Array.isArray(before) && Array.isArray(after) &&

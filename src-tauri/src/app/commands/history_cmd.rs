@@ -5,6 +5,7 @@ use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::repository::clipboard_repo::{
     deletion::{delete_history, pending_deletion, undo_deletion, PendingHistoryDeletion, RestoredHistory, UNDO_EXPIRED},
+    filter::{HistoryFilter, HistorySource},
     ClipboardRepository, ClipboardSortMode, ConfirmedEntry,
     SELECTION_CHANGED,
 };
@@ -69,13 +70,14 @@ pub async fn get_clipboard_history(
     offset: i32,
     content_type: Option<String>,
     sort_mode: Option<String>,
+    filter: Option<HistoryFilter>,
 ) -> AppResult<Vec<ClipboardEntry>> {
     super::blocking(move || {
         let state = app.state::<DbState>();
         let session = app.state::<SessionHistory>();
         let app_data = app.state::<AppDataDir>();
         let sort_mode = ClipboardSortMode::from_setting(sort_mode.as_deref());
-        history_page(&app, &state, &session, &app_data, limit, offset, content_type, sort_mode)
+        history_page(&app, &state, &session, &app_data, limit, offset, content_type, sort_mode, filter.as_ref())
     }).await
 }
 
@@ -89,6 +91,7 @@ pub fn history_page(
     offset: i32,
     content_type: Option<String>,
     sort_mode: ClipboardSortMode,
+    filter: Option<&HistoryFilter>,
 ) -> AppResult<Vec<ClipboardEntry>> {
     let data_dir = app_data.0.lock().unwrap().clone();
     if limit <= 0 {
@@ -96,6 +99,10 @@ pub fn history_page(
     }
     let mut history = crate::infrastructure::encryption::read_with_key(|| {
         let items = session.0.read().unwrap();
+        if let Some(filter) = filter.filter(|f| f.active()) {
+            return state.repo.search_page(None, limit, offset, false, false, content_type.as_deref(),
+                items.iter().collect(), Some(filter));
+        }
         #[cfg(debug_assertions)]
         let measured = if offset <= 0 {
             crate::app::history_diagnostics::with_measured_db_lock(
@@ -292,6 +299,7 @@ pub async fn search_clipboard_history(
     tag_only: Option<bool>,
     note_only: Option<bool>,
     content_type: Option<String>,
+    filter: Option<HistoryFilter>,
 ) -> AppResult<Vec<ClipboardEntry>> {
     super::blocking(move || {
         let state = app.state::<DbState>();
@@ -306,13 +314,26 @@ pub async fn search_clipboard_history(
         let data_dir = app_data.0.lock().unwrap().clone();
         let mut history = crate::infrastructure::encryption::read_with_key(|| {
             let items = session.0.read().unwrap();
-            state.repo.search_page(&search_term, limit, offset.unwrap_or(0), tag_only, note_only,
-                content_type.as_deref(), items.iter().collect())
+            state.repo.search_page(Some(&search_term), limit, offset.unwrap_or(0), tag_only, note_only,
+                content_type.as_deref(), items.iter().collect(), filter.as_ref().filter(|f| f.active()))
         })?;
         for item in &mut history {
             prepare_list_item(item, &data_dir);
         }
         Ok(history)
+    }).await
+}
+
+#[tauri::command]
+pub async fn list_history_sources(app: AppHandle) -> AppResult<Vec<HistorySource>> {
+    super::blocking(move || {
+        let state = app.state::<DbState>();
+        let session = app.state::<SessionHistory>();
+        let sources = crate::infrastructure::encryption::read_with_key(|| {
+            let items = session.0.read().unwrap();
+            state.repo.history_sources(items.iter())
+        })?;
+        Ok(sources)
     }).await
 }
 

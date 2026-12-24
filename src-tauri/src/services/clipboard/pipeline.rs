@@ -264,6 +264,8 @@ impl PipelineStage for DiscoveryStage {
             note: String::new(),
             ocr_text: None,
             ocr_match: false,
+            session_copied_at: (!ctx.persistent).then_some(ctx.timestamp),
+            matched_copy: None,
             use_count: 0,
             is_external,
             pinned_order: 0,

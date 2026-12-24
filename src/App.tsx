@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import AppHeader from "./features/app/AppHeader";
 import { HistorySearchBox } from "./features/app/SearchBox";
+import HistoryFilters from "./features/app/HistoryFilters";
+import { useHistoryFilters } from "./features/app/useHistoryFilters";
 import { useCardContextMenu } from "./features/app/useCardContextMenu";
 import { useFavoriteDialog } from "./features/app/useFavoriteDialog";
 import { useHistorySearchDraft } from "./features/app/useHistorySearchDraft";
@@ -88,6 +90,8 @@ const App = () => {
   showSettingsRef.current = showSettings;
   const { liveSearch, searchRef, hasSearchText, isSearchPending, flushSearch } = useHistorySearchDraft();
   const { search, clear: resetSearch } = liveSearch;
+  const filters = useHistoryFilters();
+  const { isFiltering, clearFilters } = filters;
   const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
   const { isWindowPinned, windowPinnedRef, pinMode, togglePinned, selectPinMode } = useWindowPin(settings, pushToast);
   const [settingFixedPosition, setSettingFixedPosition] = useState(false);
@@ -113,12 +117,13 @@ const App = () => {
     [],
   );
 
-  const { items, hasMore, loading, loaded, loadFailed, settled, readyForViewport, loadMore, refetch, removeItems, deleteOne } = useHistory(
+  const { query, items, hasMore, loading, loaded, loadFailed, settled, readyForViewport, loadMore, refetch, removeItems, deleteOne } = useHistory(
     search,
     typeFilter,
     canPublishHistory,
     visibilityRevision,
     longHidden,
+    filters.filter,
   );
   const { panel, requestedKind, open: openPanel, close: closePanel, closePreview } = useSidePanel();
   const batchMode = panel.kind === "batch";
@@ -136,7 +141,7 @@ const App = () => {
   batchItemsRef.current = batchItems;
 
   const { selection, getSelectedIndex, setSelectedIndex, clearSelection } = useHistorySelection(
-    items, search, typeFilter, Boolean(search) && !searchPending && !batchMode
+    items, query, typeFilter, (Boolean(search) || isFiltering) && !searchPending && !batchMode
   );
 
   const deleteAfterPaste = flag("app.delete_after_paste");
@@ -148,8 +153,9 @@ const App = () => {
   }, [clearSelection, resetSearch]);
   const showAll = useCallback(() => {
     clearSearch();
+    clearFilters();
     setTypeFilter(null);
-  }, [clearSearch]);
+  }, [clearSearch, clearFilters]);
 
   const { paste, pasteImageText, copyOnly, failed } = usePasteActions({
     t,
@@ -408,12 +414,13 @@ const App = () => {
       hidePreview();
       return true;
     }
-    if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !hasSearchText())) {
+    if (panel.kind === "favorites" && (favoriteEditing || !inSearch || (!hasSearchText() && !isFiltering))) {
       if (!favoritesRef.current?.dismiss()) closeSidePanel();
       return true;
     }
-    if (!showSettings && panel.kind !== "edit" && panel.kind !== "translate" && hasSearchText()) {
+    if (!showSettings && panel.kind !== "edit" && panel.kind !== "translate" && (hasSearchText() || isFiltering)) {
       clearSearch();
+      clearFilters();
       return true;
     }
     if (panel.kind) {
@@ -431,7 +438,7 @@ const App = () => {
     return false;
   }, [
     cancelPreview, hidePreview, clearSearch, clearSelection, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
-    getSelectedIndex, requestedKind, settingFixedPosition, showSettings,
+    getSelectedIndex, requestedKind, settingFixedPosition, showSettings, isFiltering, clearFilters,
   ]);
 
   // 编辑, 翻译 and 常用's editor take typing: the list's keys stay off while they are open.
@@ -482,7 +489,10 @@ const App = () => {
         if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
       }
       publishHistoryRef.current = true;
-      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, resetSearch));
+      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, () => {
+        resetSearch();
+        clearFilters();
+      }));
       hiddenAt.current = null;
       reviseVisibility((revision) => revision + 1);
       setHistoryShow(show);
@@ -509,7 +519,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch]);
+  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch, clearFilters]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -660,13 +670,15 @@ const App = () => {
         ) : (
           <>
             <div className="list-toolbar">
-              <HistorySearchBox
-                ref={searchRef}
-                t={t}
-                liveSearch={liveSearch}
-                settled={settled}
-                onClear={clearSearch}
-              />
+              <HistoryFilters filters={filters} t={t} locale={settings.language}>
+                <HistorySearchBox
+                  ref={searchRef}
+                  t={t}
+                  liveSearch={liveSearch}
+                  settled={settled}
+                  onClear={clearSearch}
+                />
+              </HistoryFilters>
               <TypeTabs t={t} value={typeFilter} onChange={setTypeFilter} />
             </div>
             {loadFailed && <div role="alert" className="history-load-error">
@@ -686,6 +698,7 @@ const App = () => {
                 loaded={loaded}
                 searching={search.length > 0 || typeFilter !== null}
                 onShowAll={showAll}
+                onClearFilters={isFiltering ? clearFilters : undefined}
                 hasMore={hasMore}
                 loading={loading}
                 show={historyShow}

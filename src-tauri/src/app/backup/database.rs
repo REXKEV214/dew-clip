@@ -95,6 +95,8 @@ pub(super) fn portable_database(snapshot: &Path, destination: &Path) -> Result<i
             json_each(m.tags) j WHERE m.favorite_id=s.id AND m.favorite_created_at=s.created_at AND sensitive_tag(j.value))"),
         ("saved_tags", "1"),
         ("entry_tags", "entry_id IN (SELECT id FROM main.clipboard_history)"),
+        ("history_copies", "EXISTS(SELECT 1 FROM main.clipboard_history h
+             WHERE h.id=s.entry_id AND h.created_at=s.entry_created_at)"),
         ("favorite_meta", "EXISTS(SELECT 1 FROM main.favorites f WHERE f.id=s.favorite_id AND f.created_at=s.favorite_created_at)"),
     ] {
         let mut statement = tx.prepare(&format!("PRAGMA main.table_info({table})"))?;

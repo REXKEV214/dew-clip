@@ -261,13 +261,20 @@ pub(crate) fn expire_deletions(conn: &Connection, root: &Path, now: i64) -> AppR
     let mut expired = 0;
     let attachments = root.join("attachments");
     {
+        let limit = EXPIRY_BATCH_SIZE - temporary;
+        tx.execute(
+            "DELETE FROM history_copies WHERE (entry_id,entry_created_at) IN (
+                 SELECT entry_id,created_at FROM deleted_history WHERE batch_id=?1 ORDER BY id LIMIT ?2
+             )",
+            params![batch, limit],
+        )?;
         let mut delete = tx.prepare(
             "DELETE FROM deleted_history WHERE id IN (
-                 SELECT id FROM deleted_history WHERE batch_id=?1 LIMIT ?2
+                 SELECT id FROM deleted_history WHERE batch_id=?1 ORDER BY id LIMIT ?2
              ) RETURNING CASE WHEN is_external=1 OR content_type IN ('image','video','file','audio')
                               THEN content END, html_content",
         )?;
-        let mut rows = delete.query(params![batch, EXPIRY_BATCH_SIZE - temporary])?;
+        let mut rows = delete.query(params![batch, limit])?;
         while let Some(row) = rows.next()? {
             expired += 1;
             let content: Option<String> = row.get(0)?;
@@ -491,6 +498,7 @@ pub(crate) fn undo_deletion(
             [],
         )?;
         restore_tags_and_metadata(repo, &tx)?;
+        super::copies::restore(&tx)?;
         let mut stmt = tx.prepare(
             "SELECT h.id,h.created_at FROM temp.history_restore_targets t
              JOIN clipboard_history h ON h.id=t.target_id",

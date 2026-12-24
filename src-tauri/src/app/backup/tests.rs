@@ -85,6 +85,12 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         .execute("INSERT INTO settings VALUES ('app.language','en')", [])
         .unwrap();
     let target = tmp.path().join("archive.zip");
+    writer.execute_batch(
+        "UPDATE clipboard_history SET created_at=timestamp, sort_at=timestamp;
+         INSERT INTO history_copies(entry_id,entry_created_at,slot,source_key,source_app,copied_at,is_first)
+         VALUES (1,11,0,'Preview','Preview',12,0),
+                (2,12,0,'PrivateEditor','PrivateEditor',13,0);",
+    ).unwrap();
     let manifest = archive::export(&source, &target).unwrap();
     assert_eq!(manifest.skipped_encrypted, 2);
     let mut archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
@@ -101,7 +107,7 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
     let exported = database::read(&raw).unwrap();
     assert_eq!(exported.query_row("SELECT count(*) FROM settings WHERE key IN ('app.translate_openai_key','app.update_etag','app.wake_hotkey_migrated')", [], |r|r.get::<_,usize>(0)).unwrap(),0);
     let bytes = fs::read(&raw).unwrap();
-    for excluded in ["private-key", "private preview", "old-machine"] {
+    for excluded in ["private-key", "private preview", "old-machine", "PrivateEditor"] {
         assert!(!bytes
             .windows(excluded.len())
             .any(|chunk| chunk == excluded.as_bytes()));
@@ -127,6 +133,9 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         b"complete original"
     );
     let restored = database::read(&local.join(DB)).unwrap();
+    assert_eq!(restored.query_row("SELECT count(*) FROM history_copies", [], |row| row.get::<_,usize>(0)).unwrap(), 2);
+    assert_eq!(restored.query_row("SELECT copied_at FROM history_copies WHERE source_key='Preview'", [],
+        |row| row.get::<_, i64>(0)).unwrap(), 12);
     assert_eq!(
         database::counts(&restored, "clipboard_history").unwrap(),
         manifest.history
@@ -251,6 +260,8 @@ fn export_excludes_undoable_and_queued_images_and_keeps_public_owners() {
                 ('image',?2,'Finder',30,30,'pinned picture',1,1)",
         [deleted.to_str().unwrap(), shared.to_str().unwrap()],
     ).unwrap();
+    writer.execute("UPDATE clipboard_history SET source_app='DiscardedEditor' WHERE is_pinned=0", []).unwrap();
+    crate::infrastructure::repository::migrations::migrate_storage(&writer).unwrap();
     let deletion = delete_history(&writer, &mut Default::default(), None).unwrap().unwrap();
     assert_eq!(deletion.pending.count, 2);
     for name in ["during.zip", "after.zip"] {
@@ -267,6 +278,9 @@ fn export_excludes_undoable_and_queued_images_and_keeps_public_owners() {
         let exported = tmp.path().join(format!("{name}.db"));
         std::io::copy(&mut archive.by_name(DB).unwrap(), &mut fs::File::create(&exported).unwrap()).unwrap();
         let db = database::read(&exported).unwrap();
+        assert_eq!(db.query_row("SELECT group_concat(source_key) FROM history_copies", [],
+            |r| r.get::<_,String>(0)).unwrap(), "Finder");
+        assert!(!fs::read(&exported).unwrap().windows(b"DiscardedEditor".len()).any(|s| s == b"DiscardedEditor"));
         assert_eq!(db.query_row("SELECT count(*) FROM deleted_history", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
         assert_eq!(db.query_row("SELECT count(*) FROM pending_attachment_deletions", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
         if name == "during.zip" {
@@ -376,6 +390,8 @@ fn an_older_database_is_migrated_in_staging_and_a_post_exchange_failure_can_be_r
     let safety = apply_requested(&live).unwrap().unwrap();
     let upgraded = database::read(&live.join(DB)).unwrap();
     assert_eq!(database::schema(&upgraded).unwrap(), 21);
+    assert_eq!(upgraded.query_row("SELECT copied_at FROM history_copies WHERE source_key='Notes' AND is_first=1",
+        [], |r| r.get::<_,i64>(0)).unwrap(), 1);
     assert_eq!(
         upgraded
             .query_row("SELECT content FROM clipboard_history", [], |r| r
@@ -383,7 +399,18 @@ fn an_older_database_is_migrated_in_staging_and_a_post_exchange_failure_can_be_r
             .unwrap(),
         "legacy"
     );
-    drop(upgraded);
+    {
+        use crate::infrastructure::repository::clipboard_repo::{
+            filter::{DateField, HistoryFilter}, SqliteClipboardRepository,
+        };
+        let repo = SqliteClipboardRepository::new(std::sync::Arc::new(std::sync::Mutex::new(upgraded)));
+        let filter = HistoryFilter {
+            source_key: Some("Notes".into()), date_field: DateField::First, from: Some(1), to: Some(2),
+        };
+        let rows = repo.search_page(None, 80, 0, false, false, None, vec![], Some(&filter)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].content, "legacy");
+    }
     assert_eq!(apply_requested(&live).unwrap().unwrap(), safety);
     request_rollback(&safety).unwrap();
     assert!(complete_rollback(&live).unwrap());

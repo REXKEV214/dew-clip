@@ -15,6 +15,8 @@ use urlencoding::decode;
 
 mod search;
 pub(crate) mod deletion;
+pub(crate) mod copies;
+pub(crate) mod filter;
 
 struct StoredCapture {
     content: String,
@@ -200,13 +202,15 @@ const DECODED_PREVIEW: &str =
     "CASE WHEN preview GLOB 'enc1:*' OR preview GLOB 'plain:*' OR preview GLOB 'dpapi:*'
           THEN dewclip_decode(preview) ELSE preview END";
 
-fn history_columns(id_column: &str) -> String {
+fn history_columns(id_column: &str, encoded: bool) -> String {
+    let content = if encoded { DECODED_CONTENT } else { "content" };
+    let preview = if encoded { DECODED_PREVIEW } else { "preview" };
     format!(
         "{id_column} AS id, content_type,
          CASE WHEN octet_length(content) > 2000 AND content_type IN ('text','code','url','rich_text')
-                   AND instr(content, char(0)) = 0
-              THEN substr({DECODED_CONTENT}, 1, 2001) ELSE {DECODED_CONTENT} END,
-         source_app, sort_at, {DECODED_PREVIEW}, is_pinned, tags, use_count,
+                   AND NOT dewclip_has_nul(content)
+              THEN substr({content}, 1, 2001) ELSE {content} END,
+         source_app, sort_at, {preview}, is_pinned, tags, use_count,
          is_external, pinned_order, source_app_path, note, created_at, last_used_at,
          image_width, image_height"
     )
@@ -215,6 +219,10 @@ fn history_columns(id_column: &str) -> String {
 fn register_history_functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    // SQLite 的 substr 遇到空字符会提前结束。直接在 UTF-8 字节中查找零值，避免逐字符扫描长正文。
+    conn.create_scalar_function("dewclip_has_nul", 1, flags, |ctx| {
+        Ok(ctx.get_raw(0).as_bytes()?.contains(&0))
+    })?;
     conn.create_scalar_function("dewclip_ocr_hits", 2, flags, |ctx| {
         let words: Arc<Vec<String>> = ctx.get_or_create_aux(1, |value| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
             Ok(serde_json::from_str(value.as_str()?)?)
@@ -570,22 +578,22 @@ impl SqliteClipboardRepository {
             image_width: row.get(15)?,
             image_height: row.get(16)?,
             ocr_match: row.get(17)?,
+            session_copied_at: None,
+            matched_copy: None,
             file_preview_exists: true,
         })
     }
 
-    fn has_protected_history_sql() -> String {
+    fn has_encoded_history_sql() -> String {
         let encoded = super::migrations::encoded_history_filter();
-        format!("SELECT EXISTS(SELECT 1 FROM clipboard_history WHERE {encoded}
-            AND (content GLOB 'enc1:*' OR preview GLOB 'enc1:*'
-                 OR content GLOB 'dpapi:*' OR preview GLOB 'dpapi:*'))")
+        format!("SELECT EXISTS(SELECT 1 FROM clipboard_history WHERE {encoded})")
     }
 
-    fn history_page_sql(kind: Option<&str>, mode: ClipboardSortMode, check_keys: bool) -> String {
+    fn history_page_sql(kind: Option<&str>, mode: ClipboardSortMode, encoded: bool) -> String {
         let order = mode.order_clause();
-        let columns = history_columns("id");
+        let columns = history_columns("id", encoded);
         let filter = type_filter_sql(kind);
-        let readable = if check_keys { HISTORY_READABLE } else { "1" };
+        let readable = if encoded { HISTORY_READABLE } else { "1" };
         format!(
             "SELECT {columns}, 0 FROM clipboard_history
              WHERE {filter} AND (:since IS NULL OR sort_at > :since) AND {readable}
@@ -601,10 +609,10 @@ impl SqliteClipboardRepository {
         kind: Option<&str>,
         mode: ClipboardSortMode,
     ) -> rusqlite::Result<Vec<ClipboardEntry>> {
-        // 与分页共用快照。无密文时只沿排序索引跳过前面的记录。
-        let check_keys = offset == 0 || conn.prepare_cached(&Self::has_protected_history_sql())?
+        // 与分页共用快照。没有编码过的内容时只沿排序索引跳过前面的记录。
+        let encoded = conn.prepare_cached(&Self::has_encoded_history_sql())?
             .query_row([], |row| row.get::<_, bool>(0))?;
-        let sql = Self::history_page_sql(kind, mode, check_keys);
+        let sql = Self::history_page_sql(kind, mode, encoded);
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(
             rusqlite::named_params! { ":kind": kind, ":since": since, ":limit": limit, ":offset": offset },
@@ -771,6 +779,7 @@ impl SqliteClipboardRepository {
         }
         let id = Self::write_capture_row(&transaction, entry, &stored)?;
         self.sync_entry_tags_with_conn(&transaction, id, &stored.tags)?;
+        copies::save(&transaction, id, entry).map_err(|e| e.to_string())?;
         transaction.commit().map_err(|e| e.to_string())?;
         Ok(id)
     }
@@ -1039,6 +1048,10 @@ impl SqliteClipboardRepository {
         let mut files = Vec::new();
         let mut all_readable = true;
         let attachments = data_dir.map(|dir| dir.join("attachments"));
+        let mut delete_copies = tx.prepare_cached(
+            "DELETE FROM history_copies WHERE entry_id=?1 AND entry_created_at=(
+                SELECT created_at FROM clipboard_history WHERE id=?1)",
+        ).map_err(|e| e.to_string())?;
         for id in ids {
             if let Some(dir) = &attachments {
                 let raw = tx
@@ -1072,6 +1085,7 @@ impl SqliteClipboardRepository {
                     }
                 }
             }
+            delete_copies.execute([id]).map_err(|e| e.to_string())?;
             deleted += tx
                 .execute("DELETE FROM clipboard_history WHERE id = ?", [id])
                 .map_err(|e| e.to_string())?;
@@ -1383,10 +1397,9 @@ impl SqliteClipboardRepository {
 
     pub fn delete_metadata_with_conn(&self, conn: &Connection, id: i64) -> Result<(), String> {
         self.validate_entry_with_conn(conn, id)?;
-        conn.execute("DELETE FROM clipboard_history WHERE id = ?", params![id])
-            .map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM entry_tags WHERE entry_id = ?", params![id]).map_err(|e| e.to_string())?;
-        Ok(())
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        self.delete_entries_in(&tx, &[id], None, 0)?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     /// Return every textual candidate so a different rich-text format cannot
@@ -1628,7 +1641,7 @@ impl SqliteClipboardRepository {
             "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat
              WHERE aggregate = TRUE AND name NOT IN (
                 SELECT name FROM sqlite_schema
-                 WHERE tbl_name IN ('clipboard_history', 'deleted_history', 'pending_attachment_deletions')
+                 WHERE tbl_name IN ('clipboard_history', 'deleted_history', 'history_copies', 'pending_attachment_deletions')
              )",
             [],
             |row| row.get(0),
@@ -1798,6 +1811,8 @@ impl SqliteClipboardRepository {
                 image_width: row.get(17).map_err(|e| e.to_string())?,
                 image_height: row.get(18).map_err(|e| e.to_string())?,
                 ocr_match: false,
+                session_copied_at: None,
+                matched_copy: None,
                 file_preview_exists: true,
             }))
         } else {

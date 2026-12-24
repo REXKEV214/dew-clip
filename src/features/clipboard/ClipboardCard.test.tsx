@@ -7,6 +7,42 @@ import type { ClipboardEntry } from "../../shared/types";
 import ClipboardCard from "./ClipboardCard";
 import { setClockVisible } from "./useNow";
 
+test("a filtered card shows the selected copy and passes the stored source and timestamp to its menu", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const now = Date.now();
+  const entry: ClipboardEntry = {
+    id: 7, content_type: "text", content: "Notes", preview: "Notes", source_app: "Safari",
+    source_app_path: "/Applications/Safari.app", timestamp: now, created_at: now - 86_400_000, is_pinned: false,
+    matched_copy: { source_app: "微信", source_app_path: null, copied_at: now - 7_500_000 },
+  };
+  const menu: ClipboardEntry[] = [];
+  const select = (item: ClipboardEntry) => menu.push(item);
+  const show = (item: ClipboardEntry) => act(() => root.render(
+    <ClipboardCard item={item} t={(key) => translations.zh[key as TranslationKey]} selected batchMode={false}
+      batchChecked={false} searchTerm="Notes" onPaste={select} onToggleBatch={select} onContextMenu={select}
+      onEdit={select} onTogglePin={select} onDelete={select} onPasteAsText={select} />
+  ));
+  try {
+    show(entry);
+    expect(host.querySelector(".card-app-name")?.textContent).toBe("微信");
+    expect(host.querySelector("time")?.textContent).toBe("2 h");
+    host.querySelector(".card")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    expect(menu[0]).toBe(entry);
+    expect(menu[0].source_app_path).toBe("/Applications/Safari.app");
+    expect(menu[0].timestamp).toBe(now);
+    show({ ...entry, matched_copy: { source_app: "微信", copied_at: null } });
+    expect(host.querySelector("time")?.textContent).toBe("1 d");
+    show({ ...entry, matched_copy: { source_app: "", copied_at: entry.created_at! } });
+    expect(host.querySelector(".card-app-name")?.textContent).toBe("未知来源");
+    expect(host.querySelector("time")?.textContent).toBe("1 d");
+  } finally {
+    act(() => root.unmount());
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+  }
+});
+
 test("selection renders only the changed cards and a clock tick updates only their labels", async () => {
   const host = document.createElement("div");
   document.body.append(host);

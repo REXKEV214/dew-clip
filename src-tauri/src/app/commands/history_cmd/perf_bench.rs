@@ -2,6 +2,7 @@ use super::*;
 use crate::app::history_fixture::{image_path, seed_history, HISTORY_ROWS};
 use crate::database::init_db;
 use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
+use crate::infrastructure::repository::clipboard_repo::filter::DateField;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,6 +35,98 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+fn seed_copies(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "INSERT INTO history_copies(entry_id,entry_created_at,slot,source_key,source_app,copied_at,is_first)
+         SELECT id,created_at,(created_at + delta)/900000,source_app_path,source_app,created_at+delta,delta=0
+         FROM clipboard_history CROSS JOIN (
+             SELECT 0 AS delta UNION ALL SELECT 86400000 UNION ALL SELECT 172800000 UNION ALL SELECT 259200000
+         )",
+    ).unwrap();
+    assert_eq!(conn.query_row("SELECT count(*) FROM history_copies", [], |r| r.get::<_, usize>(0)).unwrap(), 200_000);
+}
+
+#[test]
+#[ignore = "measures filtered pages with 50,000 entries and 200,000 copies"]
+fn history_filter_pages() {
+    let dir = BenchDir::new();
+    let path = dir.0.join("clipboard.db");
+    let mut writer = init_db(path.to_str().unwrap()).unwrap();
+    seed_history(&mut writer, &dir.0, HISTORY_ROWS, 1_700_000_000_000).unwrap();
+    seed_copies(&writer);
+    let repo = SqliteClipboardRepository::with_reader(Arc::new(Mutex::new(writer)), &path).unwrap();
+    let start = Instant::now();
+    let sources = repo.history_sources(std::iter::empty()).unwrap();
+    assert_eq!(sources[0].count, HISTORY_ROWS);
+    eprintln!("sources in {:.2} ms", ms(start.elapsed()));
+    for (app, date, field) in [
+        (true, false, DateField::Copied),
+        (false, true, DateField::Copied),
+        (true, true, DateField::Copied),
+        (false, true, DateField::First),
+        (true, true, DateField::First),
+    ] {
+        let filter = HistoryFilter {
+            source_key: app.then(|| sources[0].source_key.clone()),
+            date_field: field,
+            from: date.then_some(1_699_900_000_000),
+            to: date.then_some(1_700_300_000_000),
+        };
+        for offset in [0, 80, 5000, 40_000] {
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let start = Instant::now();
+                let mut page = repo.search_page(None, PAGE_SIZE+1, offset, false, false, None, vec![], Some(&filter)).unwrap();
+                for item in &mut page { prepare_list_item(item, &dir.0); }
+                let _encoded = serde_json::to_vec(&page).unwrap();
+                samples.push(ms(start.elapsed()));
+                assert_eq!(page.len(), PAGE_SIZE as usize + 1);
+                assert_eq!(page.iter().map(|r| r.id).collect::<HashSet<_>>().len(), page.len());
+            }
+            samples.sort_by(f64::total_cmp);
+            eprintln!("filter app={app} date={date} field={field:?} offset={offset} median={:.2} max={:.2} ms", samples[3], samples[6]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "measures individual capture commits with 50,000 stored entries"]
+fn history_capture_cost() {
+    let dir = BenchDir::new();
+    let path = dir.0.join("clipboard.db");
+    let mut writer = init_db(path.to_str().unwrap()).unwrap();
+    seed_history(&mut writer, &dir.0, HISTORY_ROWS, 1_700_000_000_000).unwrap();
+    seed_copies(&writer);
+    for _ in 0..3 {
+        let start = Instant::now();
+        crate::infrastructure::repository::migrations::migrate_storage(&writer).unwrap();
+        eprintln!("existing 200000 copies migration {:.2} ms", ms(start.elapsed()));
+    }
+    let conn = Arc::new(Mutex::new(writer));
+    let repo = SqliteClipboardRepository::new(conn.clone());
+    let mut item = repo.get_history(1, 0, Some("text")).unwrap().remove(0);
+    let writer = conn.lock().unwrap();
+    for new in [true, false] {
+        let mut samples = Vec::new();
+        for index in 0..101 {
+            item.timestamp = 1_700_000_000_000 + index;
+            item.sort_at = item.timestamp;
+            if new {
+                item.id = 0;
+                item.created_at = item.timestamp;
+                item.content = format!("DewClip capture {index}");
+                item.preview = item.content.clone();
+            }
+            let hash = crate::database::calc_text_hash(&item.content) as i64;
+            let start = Instant::now();
+            item.id = repo.save_with_conn(&writer, &item, Some(&dir.0), Some(hash)).unwrap();
+            if index > 0 { samples.push(ms(start.elapsed())); }
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("capture new={new} median={:.4} p95={:.4} ms", samples[49], samples[94]);
+    }
+}
+
 #[test]
 #[ignore = "measures clearing and restoring 50,000 SQLite rows"]
 fn history_clear_and_undo() {
@@ -41,6 +134,7 @@ fn history_clear_and_undo() {
     let path = dir.0.join("clipboard.db");
     let mut writer = init_db(path.to_str().unwrap()).unwrap();
     seed_history(&mut writer, &dir.0, HISTORY_ROWS, 1_700_000_000_000).unwrap();
+    seed_copies(&writer);
     writer.execute("UPDATE clipboard_history SET is_pinned=0, pinned_order=0 WHERE is_pinned=1", []).unwrap();
     let conn = Arc::new(Mutex::new(writer));
     let repo = SqliteClipboardRepository::with_reader(conn.clone(), &path).unwrap();
@@ -71,6 +165,7 @@ fn history_search_latency() {
     let path = dir.0.join("clipboard.db");
     let mut conn = init_db(path.to_str().unwrap()).unwrap();
     seed_history(&mut conn, &dir.0, HISTORY_ROWS, 1_700_000_000_000).unwrap();
+    seed_copies(&conn);
     conn.execute_batch("DROP INDEX idx_history_media_content").unwrap();
     drop(conn);
     let start = Instant::now();
@@ -119,6 +214,7 @@ fn history_page_scaling() {
     let mut conn = init_db(path).unwrap();
     let start = Instant::now();
     seed_history(&mut conn, root, HISTORY_ROWS, 1_700_000_000_000).unwrap();
+    seed_copies(&conn);
     conn.execute_batch("DROP INDEX idx_history_type_display_order").unwrap();
     drop(conn);
     eprintln!(

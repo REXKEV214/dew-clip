@@ -251,7 +251,9 @@ const ClipboardCard = ({
     [item.content, item.content_type]
   );
   const file = useMemo(() => paths && findMatchedFilePath(paths, searchTerm), [paths, searchTerm]);
-  const appParts = useMemo(() => searchTerm.trim() ? splitMatches(item.source_app, searchTerm) : null, [item.source_app, searchTerm]);
+  const copy = item.matched_copy;
+  const appName = copy ? copy.source_app || t("history_source_unknown") : item.source_app;
+  const appParts = useMemo(() => searchTerm.trim() ? splitMatches(appName, searchTerm) : null, [appName, searchTerm]);
   const searchHit = Boolean(match || file?.parts || (appParts && hasMatch(appParts))) || (searchTerm.trim() !== "" && item.ocr_match === true);
   const body = file && paths
     ? item.content_type === "video"
@@ -278,8 +280,8 @@ const ClipboardCard = ({
       <div className="card-main">
         <div className="card-meta">
           <span className="card-app">
-            <SourceIcon path={item.source_app_path} />
-            <span className="card-app-name">{appParts ? <HighlightedParts parts={appParts} /> : item.source_app}</span>
+            <SourceIcon path={copy ? copy.source_app_path ?? undefined : item.source_app_path} />
+            <span className="card-app-name">{appParts ? <HighlightedParts parts={appParts} /> : appName}</span>
             {item.is_pinned && <span className="card-pin-badge" title={t("pin_top")} aria-label={t("pin_top")}>
               <ArrowUpToLine size={12} />
             </span>}
@@ -328,7 +330,7 @@ const ClipboardCard = ({
               </button>
             </span>
           )}
-          <CardAge timestamp={item.created_at || item.timestamp} />
+          <CardAge timestamp={copy?.copied_at ?? (item.created_at || item.timestamp)} />
           {shortcutNumber !== undefined && (
             <kbd className="card-shortcut" aria-hidden="true">⌘{shortcutNumber}</kbd>
           )}

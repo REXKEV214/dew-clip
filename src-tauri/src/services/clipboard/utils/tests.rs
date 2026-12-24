@@ -34,6 +34,8 @@ fn sample_entry(content_type: &str, content: &str, preview: &str) -> ClipboardEn
         note: String::new(),
         ocr_text: None,
         ocr_match: false,
+        session_copied_at: None,
+        matched_copy: None,
         use_count: 0,
         is_external: false,
         pinned_order: 0,

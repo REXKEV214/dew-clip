@@ -394,7 +394,7 @@ fn search_matches_every_word_across_fields_and_pins_before_limiting() {
     session.sort_at = 251;
     let mut pages = Vec::new();
     for offset in (0..400).step_by(80) {
-        pages.extend(repo.search_page("docker привет", 80, offset, false, false, None, vec![&session])
+        pages.extend(repo.search_page(Some("docker привет"), 80, offset, false, false, None, vec![&session], None)
             .unwrap().into_iter().map(|row| row.id));
     }
     let mut expected = vec![1];
@@ -763,8 +763,8 @@ fn next_history_offset_tracks_the_loaded_rows_after_insert_and_delete() {
 fn default_history_queries_use_the_display_order_index() {
     let repo = search_repository("");
     let conn = repo.history_connection().unwrap();
-    let protected = SqliteClipboardRepository::has_protected_history_sql();
-    let mut query = conn.prepare(&format!("EXPLAIN QUERY PLAN {protected}")).unwrap();
+    let encoded = SqliteClipboardRepository::has_encoded_history_sql();
+    let mut query = conn.prepare(&format!("EXPLAIN QUERY PLAN {encoded}")).unwrap();
     let steps = query.query_map([], |row| row.get::<_, String>(3)).unwrap()
         .collect::<rusqlite::Result<Vec<_>>>().unwrap();
     assert!(steps.iter().any(|step| step.contains("idx_history_encoded")), "{steps:?}");

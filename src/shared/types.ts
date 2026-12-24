@@ -6,6 +6,12 @@ export interface ClipboardEntry {
   html_content?: string;
   source_app: string;
   source_app_path?: string;
+  /** Display only. Actions and previews still refer to the stored entry. */
+  matched_copy?: {
+    source_app: string;
+    source_app_path?: string | null;
+    copied_at: number | null;
+  };
   /** Ordering timestamp; mirrors sort_at. */
   timestamp: number;
   /** Immutable first-capture time. */

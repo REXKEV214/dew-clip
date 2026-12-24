@@ -11,6 +11,8 @@ import TypeTabs from "./TypeTabs";
 import PreviewPanel from "../preview/PreviewPanel";
 import AppHeader from "./AppHeader";
 import { HistorySearchBox, type SearchBoxHandle } from "./SearchBox";
+import HistoryFilters from "./HistoryFilters";
+import { useHistoryFilters } from "./useHistoryFilters";
 import { useKeyboard } from "./useKeyboard";
 import { useSidePanel } from "./useSidePanel";
 import { useHistorySelection } from "./useHistorySelection";
@@ -51,6 +53,7 @@ const Harness = ({
   const t = (key: string) => translations[language][key as TranslationKey];
   const { confirmDialog, closeConfirm, openConfirm } = useOverlays(t);
   const search = useLiveSearchController(150);
+  const filters = useHistoryFilters();
   const renders = useRef(0);
   renders.current += 1;
   const field = useRef<SearchBoxHandle>(null);
@@ -118,13 +121,15 @@ const Harness = ({
         onBack={noAction} onToggleFavorites={noAction} onToggleSequential={noAction} onTogglePinned={noAction}
         onSelectPinMode={noAction} onCloseWindow={windowClose.requestCloseWindow} onClearHistory={noAction}
         onOpenSettings={noAction} /></Profiler>
-      <Profiler id="search" onRender={(id) => commits.push(id)}><HistorySearchBox
-        ref={field}
-        t={(key) => translations[language][key as TranslationKey]}
-        liveSearch={search}
-        onClear={clear}
-        settled={settled}
-      /></Profiler>
+      <HistoryFilters filters={filters} t={t} locale={language}>
+        <Profiler id="search" onRender={(id) => commits.push(id)}><HistorySearchBox
+          ref={field}
+          t={t}
+          liveSearch={search}
+          onClear={clear}
+          settled={settled}
+        /></Profiler>
+      </HistoryFilters>
       {profile && <>
         <Profiler id="tabs" onRender={(id) => commits.push(id)}><TypeTabs t={t} value={null} onChange={noAction} /></Profiler>
         <Profiler id="preview" onRender={(id) => commits.push(id)}>
@@ -191,6 +196,21 @@ test.each([true, false])("browser shortcuts reach the recorder with developer sh
     expect(key(name, { metaKey: true, shiftKey: name === "C" }, recorder).defaultPrevented).toBe(true);
   }
   expect(received).toEqual(["C", "r", "f", "0"]);
+});
+
+test("Tab reaches the history filters and Escape there preserves the main search", () => {
+  mount();
+  edit("Notes");
+  act(() => input().focus());
+  key("Tab", {}, input());
+  const trigger = host.querySelector<HTMLButtonElement>(".history-filter-trigger")!;
+  expect(document.activeElement).toBe(trigger);
+  act(() => trigger.click());
+  const field = document.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  expect(field).not.toBeNull();
+  key("Escape", {}, field);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(input().value).toBe("Notes");
 });
 
 test.each(["favorites", "queue"] as const)("Tab and Space stay available on %s panel controls", (kind) => {

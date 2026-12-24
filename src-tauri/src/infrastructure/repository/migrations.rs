@@ -506,6 +506,10 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
     for (name, definition) in [
         ("preview", "TEXT NOT NULL DEFAULT ''"),
         ("html_content", "TEXT"),
+        ("source_app", "TEXT NOT NULL DEFAULT ''"),
+        ("source_app_path", "TEXT"),
+        ("use_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("is_external", "INTEGER NOT NULL DEFAULT 0"),
         ("image_width", "INTEGER"),
         ("image_height", "INTEGER"),
     ] {
@@ -583,7 +587,7 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
         }
         tx.commit()?;
     }
-    Ok(())
+    super::clipboard_repo::copies::ensure_schema(conn)
 }
 
 fn has_column(conn: &Connection, table_name: &str, column_name: &str) -> Result<bool> {

@@ -221,9 +221,13 @@ fn size_cleanup_waits_for_every_batch_of_expired_deletions() {
          INSERT INTO clipboard_history(content_type,content,source_app,timestamp,preview,created_at,sort_at)
          SELECT 'text',printf('%2000d',id),'Notes',id,'stored',id,id FROM ids;",
     ).unwrap();
+    crate::infrastructure::repository::migrations::migrate_storage(&conn).unwrap();
     let pending = delete_history(&conn, &mut Default::default(), None).unwrap().unwrap().pending;
     conn.execute("INSERT INTO clipboard_history(content_type,content,source_app,timestamp,preview,created_at,sort_at)
         VALUES ('text',printf('%2000000d',1),'Notes',1000,'current',1000,1000)", []).unwrap();
+    crate::infrastructure::repository::migrations::migrate_storage(&conn).unwrap();
+    let copy_count = || conn.query_row("SELECT count(*) FROM history_copies", [], |row| row.get::<_,usize>(0)).unwrap();
+    assert_eq!(copy_count(), 502);
     assert_eq!(protected(), fixed);
     let run = || {
         let mut deleted = HashSet::new();
@@ -234,9 +238,11 @@ fn size_cleanup_waits_for_every_batch_of_expired_deletions() {
     conn.execute("UPDATE deleted_history SET expires_at=0", []).unwrap();
     assert_eq!(run(), 0);
     assert_eq!(expire_deletions(&conn, &dir.0, pending.expires_at).unwrap(), 500);
+    assert_eq!(copy_count(), 2);
     assert_eq!(run(), 0);
     assert_eq!(expire_deletions(&conn, &dir.0, pending.expires_at).unwrap(), 1);
     assert_eq!(run(), 1);
+    assert_eq!(copy_count(), 0);
 }
 
 #[test]
