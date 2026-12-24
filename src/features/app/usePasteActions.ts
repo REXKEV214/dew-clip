@@ -18,6 +18,7 @@ export { CONTENT_UNAVAILABLE };
 
 const copyContentMessage = (error: unknown): string | null => {
   const text = String(error);
+  if (text.includes("batch_copy_text_only")) return "batch_copy_text_only";
   if (text.includes("clipboard_write_failed")) return "clipboard_write_failed";
   if (text.includes("file_missing")) return "file_missing";
   if (text.includes(CONTENT_UNAVAILABLE)) return "content_load_failed";
