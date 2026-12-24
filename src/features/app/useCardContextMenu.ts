@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { withNativeDialog } from "../../shared/lib/focus";
 import { fileName } from "../clipboard/searchHighlight";
-import { entryKey, isTextEntry } from "../../shared/lib/clipboardTypes";
+import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import type { PasteFormat } from "./usePasteActions";
@@ -12,6 +12,11 @@ interface CardContextMenuOptions {
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
   paste: (item: ClipboardEntry, format: PasteFormat) => void;
+  pasteImageText: (item: ClipboardEntry) => void;
+  edit: (item: ClipboardEntry) => void;
+  translate?: (item: ClipboardEntry) => void;
+  togglePin: (item: ClipboardEntry) => void;
+  remove: (item: ClipboardEntry, handoff?: ModalHandoff) => void;
   startBatch: (item: ClipboardEntry) => void;
   addFavorite: (item: ClipboardEntry, headingKey: string, handoff?: ModalHandoff) => boolean;
   addIgnoredApp: (name: string, path: string, toast: string) => void;
@@ -19,8 +24,23 @@ interface CardContextMenuOptions {
   sequentialFailed: (error: unknown) => void;
 }
 
+export const cardActions = (item: ClipboardEntry, { t, edit, translate, togglePin, remove }:
+  Pick<CardContextMenuOptions, "t" | "edit" | "translate" | "togglePin" | "remove">): NativeMenuItem[] => {
+  const actions: NativeMenuItem[] = [];
+  if (isEditableEntry(item.content_type)) actions.push({ text: t("edit"), action: () => edit(item) });
+  if (translate && (item.content_type === "text" || item.content_type === "rich_text")) {
+    actions.push({ text: t("translate"), action: () => translate(item) });
+  }
+  actions.push({ text: t(item.is_pinned ? "unpin_top" : "pin_top"), action: () => togglePin(item) });
+  actions.push(item.is_pinned
+    ? { text: t("delete"), modalAction: handoff => { remove(item, handoff); return true; } }
+    : { text: t("delete"), action: () => remove(item) });
+  return actions;
+};
+
 export const useCardContextMenu = ({
-  t, pushToast, paste, startBatch, addFavorite, addIgnoredApp, sequentialActive, sequentialFailed,
+  t, pushToast, paste, pasteImageText, edit, translate, togglePin, remove,
+  startBatch, addFavorite, addIgnoredApp, sequentialActive, sequentialFailed,
 }: CardContextMenuOptions) => {
   // 分享: the system share menu, anchored to the card (right-click menu's last item).
   const shareEntry = useCallback(
@@ -41,7 +61,7 @@ export const useCardContextMenu = ({
   );
 
   return useCallback(
-    (item: ClipboardEntry) => {
+    (item: ClipboardEntry, at?: { x: number; y: number }) => {
       // 打开: the entry in its default app (set per type in Settings), first for every type.
       const open: NativeMenuItem = {
         text: t("open"),
@@ -53,37 +73,37 @@ export const useCardContextMenu = ({
             }
           ),
       };
-      const batch: NativeMenuItem = { text: t("batch_paste"), action: () => startBatch(item) };
-      const favorite = (key: string): NativeMenuItem => ({
-        text: t(key), modalAction: (handoff) => addFavorite(item, key, handoff),
-      });
-      let menu: NativeMenuItem[];
+      const pasteItems: NativeMenuItem[] = [];
       if (isTextEntry(item.content_type)) {
-        menu = [
-          {
-            text: t("paste_format"),
-            children: [
-              { text: t("paste_format_original"), action: () => void paste(item, "original") },
-              { text: t("paste_format_plain"), action: () => void paste(item, "plain") },
-              { text: t("paste_format_markdown"), action: () => void paste(item, "markdown") },
-            ],
-          },
-          favorite("add_favorite_text"),
-          batch,
-        ];
+        pasteItems.push({
+          text: t("paste_format"),
+          children: [
+            { text: t("paste_format_original"), action: () => void paste(item, "original") },
+            { text: t("paste_format_plain"), action: () => void paste(item, "plain") },
+            { text: t("paste_format_markdown"), action: () => void paste(item, "markdown") },
+          ],
+        });
       } else if (item.content_type === "image") {
-        // 粘贴为文字 lives on the card's own 文 button now.
-        menu = [favorite("add_favorite_image"), batch];
-      } else if (item.content_type === "video") {
-        menu = [favorite("add_favorite_video"), batch];
-      } else {
-        menu = [favorite("add_favorite_file"), batch];
+        pasteItems.push({ text: t("paste_as_text"), action: () => pasteImageText(item) });
       }
+      pasteItems.push({ text: t("batch_paste"), action: () => startBatch(item) });
+      if (sequentialActive) {
+        pasteItems.push({
+          text: t("sequential_add_to_queue"),
+          action: () => void invoke("enqueue_sequential_entry", { entry: entryKey(item) }).catch(sequentialFailed),
+        });
+      }
+
+      const favoriteKey = isTextEntry(item.content_type) ? "add_favorite_text" : `add_favorite_${item.content_type}`;
+      const favorite: NativeMenuItem = {
+        text: t(favoriteKey), modalAction: handoff => addFavorite(item, favoriteKey, handoff),
+      };
+      const files: NativeMenuItem[] = [];
       const paths = ["file", "video", "image"].includes(item.content_type)
         ? item.content.split("\n").filter(Boolean) : [];
       const fileMedia = paths.length > 0 && paths.every(path => path.startsWith("/"));
       if (fileMedia) {
-        menu.push({
+        files.push({
           text: t("reveal_files"),
           action: () => void invoke("reveal_local_files", { paths }).catch(error =>
             pushToast(t(String(error).includes("file_missing") ? "file_missing" : "reveal_failed"), 3000)),
@@ -95,7 +115,7 @@ export const useCardContextMenu = ({
         });
       }
       if (item.content_type === "image") {
-        menu.push({
+        files.push({
           text: t("save_image_as"),
           modalAction: handoff => {
             void withNativeDialog(async () => {
@@ -109,12 +129,6 @@ export const useCardContextMenu = ({
           },
         });
       }
-      if (sequentialActive) {
-        menu.push({
-          text: t("sequential_add_to_queue"),
-          action: () => void invoke("enqueue_sequential_entry", { entry: entryKey(item) }).catch(sequentialFailed),
-        });
-      }
       const share: NativeMenuItem = { text: t("share"), action: () => shareEntry(item) };
       const path = item.source_app_path?.trim();
       const ignoreApp: NativeMenuItem = {
@@ -122,8 +136,13 @@ export const useCardContextMenu = ({
         enabled: Boolean(path),
         action: path ? () => addIgnoredApp(item.source_app, path, t("ignored_apps_added")) : undefined,
       };
-      void showNativeMenu([open, ...menu, ignoreApp, share]);
+      void showNativeMenu([
+        open, ...pasteItems,
+        { separator: true }, favorite, ...cardActions(item, { t, edit, translate, togglePin, remove }),
+        { separator: true }, ...files, ignoreApp, share,
+      ], at);
     },
-    [addFavorite, addIgnoredApp, paste, pushToast, sequentialActive, sequentialFailed, shareEntry, startBatch, t]
+    [addFavorite, addIgnoredApp, edit, paste, pasteImageText, pushToast, remove, sequentialActive,
+      sequentialFailed, shareEntry, startBatch, t, togglePin, translate]
   );
 };

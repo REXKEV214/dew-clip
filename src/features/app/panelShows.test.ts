@@ -5,6 +5,35 @@ import { hasOpenDialog } from "./useKeyboard";
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
+test("only native shows and the pinned shortcut request search focus, hiding cancels a queued request", async () => {
+  const resets: boolean[] = [];
+  let focused = 0;
+  const shows = createPanelShows((_, reset) => resets.push(reset), () => {}, () => { focused++; });
+  try {
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(focused).toBe(0);
+    shows.shown();
+    await nextFrame();
+    shows.searchRequested();
+    expect(focused).toBe(2);
+    expect(resets).toEqual([false, true]);
+    shows.visibilityChanged(false);
+    shows.searchRequested();
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(focused).toBe(3);
+    shows.visibilityChanged(false);
+    shows.searchRequested();
+    shows.hidden();
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(focused).toBe(3);
+  } finally {
+    shows.dispose();
+  }
+});
+
 test("reopening preserves a recent search and clears it after a long absence", () => {
   const form = document.createElement("form");
   const search = form.appendChild(document.createElement("input"));

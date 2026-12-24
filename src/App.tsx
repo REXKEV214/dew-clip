@@ -15,7 +15,7 @@ import RecordingPauseBanner, { useRecordingPause } from "./features/app/Recordin
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
-import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows } from "./features/app/panelShows";
+import { clearSearchAfterLongHide, createPanelShows, useSearchAfterPanelClose, useSearchOnShow } from "./features/app/panelShows";
 import { useHistorySelection } from "./features/app/useHistorySelection";
 import { useSidePanel } from "./features/app/useSidePanel";
 import { usePasteActions } from "./features/app/usePasteActions";
@@ -43,7 +43,7 @@ import {
   type EntryKey,
   type EntryState,
 } from "./features/batch/batchSelection";
-import { panelAfterPreview, useSpacePreview, type PreviewEntry } from "./features/preview/useSpacePreview";
+import { useEntryPreview } from "./features/preview/useEntryPreview";
 import { useIgnoredApps } from "./features/settings/useIgnoredApps";
 import PermissionOnboarding from "./shared/components/PermissionOnboarding";
 import { ConfirmDialog, ToastContainer } from "./shared/components/Overlays";
@@ -56,7 +56,8 @@ import { formatError } from "./shared/lib/errorMessage";
 import { trayTranslations } from "./locales";
 import { useItemRemoval } from "./features/app/useItemRemoval";
 import { mirrorAppearance } from "./shared/lib/appearance";
-import type { ClipboardEntry, SidePanelKind } from "./shared/types";
+import type { ClipboardEntry } from "./shared/types";
+import type { ModalHandoff } from "./shared/lib/nativeMenu";
 
 const FavoritesPanel = lazy(() => import("./features/favorites/FavoritesPanel"));
 const EditPanel = lazy(() => import("./features/edit/EditPanel"));
@@ -86,7 +87,7 @@ const App = () => {
   const showSettingsRef = useRef(showSettings);
   showSettingsRef.current = showSettings;
   const { liveSearch, searchRef, hasSearchText, isSearchPending, flushSearch } = useHistorySearchDraft();
-  const { search, clear: resetSearch } = liveSearch;
+  const { search, clear: clearSearch } = liveSearch;
   const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
   const { isWindowPinned, windowPinnedRef, pinMode, togglePinned, selectPinMode } = useWindowPin(settings, pushToast);
   const [settingFixedPosition, setSettingFixedPosition] = useState(false);
@@ -97,7 +98,6 @@ const App = () => {
   const [editing, setEditing] = useState<ClipboardEntry | null>(null);
   const [batchItems, setBatchItems] = useState<ClipboardEntry[]>([]);
   const [batchDeleting, setBatchDeleting] = useState(false);
-  const [previewEntry, setPreviewEntry] = useState<PreviewEntry | null>(null);
   const [translationConfig, setTranslationConfig] = useState<TranslationConfig | null>(null);
   const canTranslate = translationConfig?.available ?? false;
 
@@ -119,14 +119,14 @@ const App = () => {
     visibilityRevision,
     longHidden,
   );
-  const { panel, requestedKind, open: openPanel, close: closePanel, closePreview } = useSidePanel();
+  const panels = useSidePanel();
+  const { panel, requestedKind, open: openPanel, close: closePanel } = panels;
   const batchMode = panel.kind === "batch";
-  const searchPending = isSearchPending(settled);
+  const searchPending = isSearchPending(readyForViewport);
   const openQueuePanel = useCallback(() => {
     setShowSettings(false);
     setEditing(null);
     setBatchItems([]);
-    setPreviewEntry(null);
     void openPanel("queue");
   }, [openPanel]);
   const itemsRef = useRef(items);
@@ -134,17 +134,12 @@ const App = () => {
   const batchItemsRef = useRef(batchItems);
   batchItemsRef.current = batchItems;
 
-  const { selection, getSelectedIndex, setSelectedIndex, clearSelection } = useHistorySelection(
-    items, search, typeFilter, Boolean(search) && !searchPending && !batchMode
-  );
+  const model = useHistorySelection(items, search, typeFilter, readyForViewport, batchMode);
+  const { selection, getSelectedIndex, resetSelection, markKeyboardRemoval } = model;
 
   const deleteAfterPaste = flag("app.delete_after_paste");
   const moveToTopAfterPaste = flag("app.move_to_top_after_paste", true);
 
-  const clearSearch = useCallback(() => {
-    resetSearch();
-    clearSelection();
-  }, [clearSelection, resetSearch]);
   const showAll = useCallback(() => {
     clearSearch();
     setTypeFilter(null);
@@ -177,20 +172,18 @@ const App = () => {
   const startBatch = useCallback(
     (item: ClipboardEntry) => {
       setEditing(null);
-      clearSelection();
       setBatchItems([item]);
       void openPanel("batch");
     },
-    [clearSelection, openPanel]
+    [openPanel]
   );
 
   // Cmd+A on the list.
   const startBatchSelectAll = useCallback(() => {
     setEditing(null);
-    clearSelection();
     setBatchItems(selectAllVisible([], itemsRef.current));
     void openPanel("batch");
-  }, [clearSelection, openPanel]);
+  }, [openPanel]);
 
   const toggleSelectAll = useCallback(() => {
     setBatchItems((prev) => toggleSelectAllVisible(prev, itemsRef.current));
@@ -200,10 +193,6 @@ const App = () => {
   useEffect(() => {
     setBatchItems((prev) => refreshSelection(prev, items));
   }, [items]);
-
-  const showCardMenu = useCardContextMenu({
-    t, pushToast, paste, startBatch, addFavorite, addIgnoredApp: ignoredApps.add, sequentialActive, sequentialFailed,
-  });
 
   const pasteImageTextEntry = useCallback(
     (item: ClipboardEntry) => void pasteImageText(item),
@@ -238,16 +227,22 @@ const App = () => {
 
   const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
 
-  const deleteEntry = useCallback((item: ClipboardEntry) => {
-    const remove = () => void deleteOne(item).catch(error =>
-      pushToast(String(error).includes("selection_changed") ? t("batch_selection_changed") : t("delete_failed") + String(error), 3000));
-    requestRemoval(item.is_pinned ? "pinned" : "history", remove);
-  }, [requestRemoval, deleteOne, pushToast, t]);
+  const deleteEntry = useCallback((item: ClipboardEntry, handoff?: ModalHandoff, keyboard = false) => {
+    requestRemoval(item.is_pinned ? "pinned" : "history", () => {
+      if (keyboard) markKeyboardRemoval(item);
+      void deleteOne(item).catch(error =>
+        pushToast(String(error).includes("selection_changed") ? t("batch_selection_changed") : t("delete_failed") + String(error), 3000));
+    }, handoff);
+  }, [requestRemoval, deleteOne, markKeyboardRemoval, pushToast, t]);
+
+  const showCardMenu = useCardContextMenu({
+    t, pushToast, paste, startBatch, addFavorite, addIgnoredApp: ignoredApps.add, sequentialActive, sequentialFailed,
+    edit: editEntry, translate: canTranslate ? translateEntry : undefined, togglePin, remove: deleteEntry, pasteImageText,
+  });
 
   const closeSidePanel = useCallback(() => {
     setEditing(null);
     setBatchItems([]);
-    setPreviewEntry(null);
     void closePanel();
   }, [closePanel]);
 
@@ -321,26 +316,6 @@ const App = () => {
     });
   }, [closeConfirm, deleteBatch, openConfirm, t]);
 
-  // A preview temporarily borrows the panel area from favorites or the queue.
-  const panelUnderPreview = useRef<SidePanelKind | null | undefined>(undefined);
-
-  const showPreview = useCallback(
-    (entry: PreviewEntry) => {
-      panelUnderPreview.current = panel.kind;
-      setPreviewEntry(entry);
-      void openPanel("preview");
-    },
-    [openPanel, panel.kind]
-  );
-
-  const hidePreview = useCallback(() => {
-    const previous = panelUnderPreview.current;
-    if (previous === undefined) return;
-    panelUnderPreview.current = undefined;
-    setPreviewEntry(null);
-    closePreview(panelAfterPreview(previous, sequentialActiveRef.current));
-  }, [closePreview]);
-
   const toggleFavorites = useCallback(() => {
     if (panel.kind === "favorites") {
       closeSidePanel();
@@ -370,15 +345,13 @@ const App = () => {
   const translateRef = useRef<UnsavedChangesHandle>(null);
   const typingInPanel =
     panel.kind === "edit" || panel.kind === "translate" || (panel.kind === "favorites" && favoriteEditing);
-  const cancelPreview = useSpacePreview({
-    enabled: !showSettings && !settingFixedPosition && !typingInPanel && !batchMode,
-    items,
-    get selectedIndex() { return getSelectedIndex(); },
-    favoriteAtFocus: () => favoritesRef.current?.previewAtFocus(),
-    get open() { return requestedKind.current === "preview"; },
-    onOpen: showPreview,
-    onClose: hidePreview,
+  const searchBlocked = showSettings || settingFixedPosition || typingInPanel;
+  const preview = useEntryPreview({
+    items, model, panels, favoritesRef, sequentialActive, enabled: !searchBlocked && !batchMode && !searchPending,
   });
+  const { entry: previewEntry, reset: resetPreview, close: hidePreview } = preview;
+  useSearchAfterPanelClose(searchRef, panel.kind, searchBlocked);
+  const focusOnShow = useSearchOnShow(searchRef, ready, searchBlocked, resetSelection, hidePreview);
   const windowClose = useWindowClose({
     t,
     blocked: () => settingFixedPosition || confirmDialog.show || batchDeletingRef.current ||
@@ -389,8 +362,7 @@ const App = () => {
       translateRef.current?.hasUnsavedChanges()
     ),
     hideWindow: async () => {
-      panelUnderPreview.current = undefined;
-      cancelPreview.current();
+      resetPreview();
       await invoke("escape_window_cmd");
     },
     openConfirm,
@@ -400,18 +372,15 @@ const App = () => {
   const dismiss = useCallback((inSearch: boolean) => {
     if (settingFixedPosition) return true;
     if (requestedKind.current === "preview") {
-      cancelPreview.current();
       hidePreview();
       return true;
     }
-    if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !hasSearchText())) {
-      if (!favoritesRef.current?.dismiss()) closeSidePanel();
-      return true;
-    }
-    if (!showSettings && panel.kind !== "edit" && panel.kind !== "translate" && hasSearchText()) {
+    if (panel.kind === "favorites" && (favoriteEditing || !inSearch) && favoritesRef.current?.dismiss()) return true;
+    if (!showSettings && hasSearchText()) {
       clearSearch();
       return true;
     }
+    if (panel.kind === "favorites" && inSearch && favoritesRef.current?.dismiss()) return true;
     if (panel.kind) {
       closeSidePanel();
       return true;
@@ -420,36 +389,40 @@ const App = () => {
       leaveSettings();
       return true;
     }
-    if (getSelectedIndex() !== null) {
-      clearSelection();
-      return true;
-    }
     return false;
   }, [
-    cancelPreview, hidePreview, clearSearch, clearSelection, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
-    getSelectedIndex, requestedKind, settingFixedPosition, showSettings,
+    hidePreview, clearSearch, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
+    requestedKind, settingFixedPosition, showSettings,
   ]);
 
   // 编辑, 翻译 and 常用's editor take typing: the list's keys stay off while they are open.
   const listKeys = !showSettings && !batchMode && !typingInPanel;
-  const showShortcutBadges = useShortcutBadges(listKeys && !settingFixedPosition && !confirmDialog.show && !favoriteDialog);
+  const showShortcutBadges = useShortcutBadges(listKeys && !preview.fromFavorites && !settingFixedPosition && !confirmDialog.show && !favoriteDialog);
 
   useKeyboard({
     items,
     enabled: listKeys,
     openSettings,
     get selectedIndex() { return getSelectedIndex(); },
-    setSelectedIndex,
+    get explicitSelection() { return selection.get()?.explicit; },
+    setSelectedIndex: preview.select,
+    preview,
     typeFilter,
     setTypeFilter,
     paste: (entry) => void paste(entry),
     pastePlain: (entry) => void paste(entry, "plain"),
     copy: (entry) => void copyOnly(entry),
-    remove: deleteEntry,
-    focusSearch: () => {
-      if (!favoritesRef.current?.focusSearchIfWithin()) searchRef.current?.focus();
+    remove: entry => deleteEntry(entry, undefined, true),
+    edit: editEntry,
+    menu: () => listRef.current?.showSelectedMenu(showCardMenu),
+    openFavorites: () => {
+      if (panel.kind !== "favorites") toggleFavorites();
     },
-    searchPending: () => isSearchPending(settled),
+    focusSearch: (selection) => {
+      if (preview.fromFavorites) hidePreview();
+      if (!favoritesRef.current?.focusSearchIfWithin(selection)) searchRef.current?.focus(selection);
+    },
+    searchPending: () => !canPublishHistory() || isSearchPending(readyForViewport),
     flushSearch,
     isSearchComposing: (inSearch) => inSearch ? liveSearch.isComposing() : favoritesRef.current?.isSearchComposing() === true,
     dismiss,
@@ -470,34 +443,30 @@ const App = () => {
     const shows = createPanelShows((show, reset) => {
       if (reset) {
         const dialogOpen = hasOpenDialog();
-        // A button left focused (the close button, Back) shows a focus ring when the panel reopens.
-        blurPanelButtonOnShow(dialogOpen);
         setTypeFilter(null);
-        clearSelection();
         listRef.current?.resetForShow(show);
         if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
       }
       publishHistoryRef.current = true;
-      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, resetSearch));
+      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, clearSearch));
       hiddenAt.current = null;
       reviseVisibility((revision) => revision + 1);
       setHistoryShow(show);
     }, () => {
       publishHistoryRef.current = false;
       hiddenAt.current ??= Date.now();
-    });
+    }, focusOnShow);
     const onVisibilityChange = () => shows.visibilityChanged(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", onVisibilityChange);
     onVisibilityChange();
     const subscriptions = [
       listen("clipboard-shown", shows.shown),
+      listen("clipboard-search-requested", shows.searchRequested),
       listen("clipboard-hidden", shows.hidden),
       listen("side-panel-collapsed", () => {
-        panelUnderPreview.current = undefined;
-        cancelPreview.current();
+        resetPreview();
         setEditing(null);
         setBatchItems([]);
-        setPreviewEntry(null);
       }),
     ];
     return () => {
@@ -505,7 +474,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch]);
+  }, [clearSearch, focusOnShow, openQueuePanel, resetPreview]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -566,7 +535,7 @@ const App = () => {
       <ClipboardCard
         item={item}
         t={t}
-        selected={item.id === selection.selectedId}
+        selected={!preview.fromFavorites && item === selection.selectedItem}
         batchMode={selection.batchMode}
         batchChecked={selection.batchIds.has(item.id)}
         shortcutNumber={showShortcutBadges && index < 9 ? index + 1 : undefined}
@@ -587,6 +556,7 @@ const App = () => {
       editEntry,
       paste,
       pasteImageTextEntry,
+      preview.fromFavorites,
       search,
       showCardMenu,
       showShortcutBadges,
@@ -697,13 +667,17 @@ const App = () => {
 
       {panel.kind && (
         <aside className="side-panel">
-          {(panel.kind === "favorites" || (panel.kind === "preview" && panelUnderPreview.current === "favorites")) && (
+          {(panel.kind === "favorites" || (panel.kind === "preview" && preview.previous.current === "favorites")) && (
             <FavoritesPanel hidden={panel.kind !== "favorites"} requestRemoval={requestRemoval}
               ref={favoritesRef}
               t={t}
               pushToast={pushToast}
               onPasteFailed={failed}
               onEditingChange={setFavoriteEditing}
+              onPreviewChange={preview.fromFavorites ? preview.setFavorite : undefined}
+              onPreviewMissing={preview.missing}
+              onClosePreview={hidePreview}
+              onNavigate={model.preferSelection}
             />
           )}
           {panel.kind === "edit" && editing && (
@@ -734,7 +708,7 @@ const App = () => {
             />
           )}
           {panel.kind === "preview" && previewEntry && (
-            <PreviewPanel key={`${previewEntry.id}:${previewEntry.created_at ?? 0}`} t={t} entry={previewEntry} />
+            <PreviewPanel key={`${previewEntry.favorite ? "favorite" : "history"}:${previewEntry.id}:${previewEntry.created_at ?? 0}`} t={t} entry={previewEntry} />
           )}
           {panel.kind === "queue" && sequentialActive && (
             <QueuePanel

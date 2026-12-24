@@ -1,8 +1,7 @@
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Virtuoso, type Components, type ListProps, type VirtuosoHandle } from "react-virtuoso";
 import { Clipboard, SearchX } from "lucide-react";
-import type { HistorySelection } from "../app/useHistorySelection";
-import { indexOfEntry } from "../batch/batchSelection";
+import { selectionIndex, selectionKey, type HistorySelection } from "../app/useHistorySelection";
 import type { ReactNode } from "react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import { historyViewport, nudgeHistoryPaint, resetHistoryScroll, watchHistoryViewport } from "./historyViewport";
@@ -13,12 +12,15 @@ import { historyViewport, nudgeHistoryPaint, resetHistoryScroll, watchHistoryVie
  */
 const LIST_RENDER_AHEAD = { top: 300, bottom: 600 };
 
+type ShowCardMenu = (item: ClipboardEntry, at: { x: number; y: number }) => void;
+
 export interface ClipboardListHandle {
   resetForShow: (show: AbortSignal) => boolean;
+  showSelectedMenu: (show: ShowCardMenu) => void;
 }
 
 export interface CardSelection {
-  selectedId?: number;
+  selectedItem?: ClipboardEntry;
   batchMode: boolean;
   batchIds: ReadonlySet<number>;
 }
@@ -55,13 +57,16 @@ const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
 };
 
 // By entry, not index: a new copy shifts every index.
-const itemKey = (_index: number, item: ClipboardEntry) => `${item.id}:${item.created_at ?? 0}`;
+const itemKey = (_index: number, item: ClipboardEntry) => {
+  const { source, id, createdAt } = selectionKey(item);
+  return `${source}:${id}:${createdAt}`;
+};
 
 const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
   ({ t, items, loaded, searching, onShowAll, hasMore, loading, show, queryReady, historySelection, selection, onLoadMore, renderItem }, ref) => {
     const selected = useSyncExternalStore(historySelection.subscribe, historySelection.get);
-    const selectedIndex = useMemo(() => indexOfEntry(items, selected), [items, selected]);
-    const selectedId = selection.batchMode || selectedIndex === null ? undefined : items[selectedIndex]?.id;
+    const selectedIndex = useMemo(() => selectionIndex(items, selected), [items, selected]);
+    const selectedItem = selection.batchMode || selectedIndex === null ? undefined : items[selectedIndex];
     const virtuosoRef = useRef<VirtuosoHandle>(null);
     const scrollerRef = useRef<HTMLElement | null>(null);
     const scrolledFor = useRef<AbortSignal | null>(null);
@@ -77,7 +82,23 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
       if (reset) scrolledFor.current = signal;
       return reset;
     }, []);
-    useImperativeHandle(ref, () => ({ resetForShow }), [resetForShow]);
+    const showSelectedMenu = useCallback((showMenu: ShowCardMenu) => {
+      const target = historySelection.get();
+      const index = selectionIndex(items, target);
+      if (index === null) return;
+      const item = items[index];
+      virtuosoRef.current?.scrollIntoView({
+        index, behavior: "auto",
+        done: () => {
+          if (historySelection.get() !== target) return;
+          const card = document.getElementById(`clipboard-item-${item.id}`);
+          if (!card?.classList.contains("is-selected")) return;
+          const bounds = card.getBoundingClientRect();
+          showMenu(item, { x: bounds.right, y: bounds.top });
+        },
+      });
+    }, [historySelection, items]);
+    useImperativeHandle(ref, () => ({ resetForShow, showSelectedMenu }), [resetForShow, showSelectedMenu]);
 
     const hasItems = items.length > 0;
     useLayoutEffect(() => {
@@ -120,7 +141,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
     const rangeChanged = useCallback(({ endIndex }: { endIndex: number }) => {
       if (endIndex >= items.length - 40) endReached();
     }, [endReached, items.length]);
-    const context = useMemo(() => ({ t, loading, selection: { ...selection, selectedId } }), [loading, selectedId, selection, t]);
+    const context = useMemo(() => ({ t, loading, selection: { ...selection, selectedItem } }), [loading, selectedItem, selection, t]);
 
     if (loaded && items.length === 0 && queryReady) {
       return (

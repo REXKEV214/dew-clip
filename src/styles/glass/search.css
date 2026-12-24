@@ -42,7 +42,7 @@
   transition: box-shadow 120ms ease;
 }
 
-.searchbox:focus-within {
+.searchbox.is-active:focus-within {
   box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft);
 }
 

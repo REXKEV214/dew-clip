@@ -21,6 +21,8 @@ const list: KeyContext = {
   listKeys: true,
   itemCount: 5,
   selectedIndex: 1,
+  explicitSelection: true,
+  emptySearch: false,
   batchCount: 0,
   canSelectAll: true,
   searchPending: false,
@@ -28,8 +30,64 @@ const list: KeyContext = {
 };
 const batch: KeyContext = { ...list, panel: "batch", listKeys: false, selectedIndex: null, batchCount: 3 };
 const search: KeyContext = { ...list, inField: true, inSearch: true };
+const emptySearch: KeyContext = { ...search, emptySearch: true };
 
 const type = (input: KeyInput, ctx: KeyContext) => resolveKey(input, ctx).type;
+
+describe("main search and the selected card", () => {
+  test("an empty search accepts preview and select-all, while typed text keeps its editing keys", () => {
+    expect(type(key(" "), emptySearch)).toBe("spacePreview");
+    expect(type(cmd("a"), emptySearch)).toBe("startBatchSelectAll");
+    expect(type(cmd("a"), { ...emptySearch, panel: "batch" })).toBe("toggleSelectAll");
+    for (const input of [key(" "), cmd("a"), cmd("Backspace"), cmd("z")]) {
+      expect(type(input, search)).toBe("ignore");
+      expect(type(input, { ...list, inField: true })).toBe("ignore");
+    }
+    expect(type(key(" ", { shiftKey: true }), emptySearch)).toBe("ignore");
+  });
+
+  test("only explicit picks can be removed and holding Command+Backspace never repeats", () => {
+    for (const ctx of [emptySearch, list]) {
+      expect(type(cmd("Backspace"), ctx)).toBe("remove");
+      expect(type(cmd("Backspace"), { ...ctx, explicitSelection: false })).toBe("consume");
+      expect(type(cmd("Backspace"), { ...ctx, searchPending: true })).toBe("consume");
+      expect(type({ ...cmd("Backspace"), repeat: true }, ctx)).toBe("consume");
+    }
+    expect(type({ ...cmd("Backspace"), repeat: true }, batch)).toBe("consume");
+    expect(type(key("Delete"), { ...list, explicitSelection: false })).toBe("consume");
+    expect(type(key("Backspace"), emptySearch)).toBe("ignore");
+  });
+
+  test("preview, edit and menu shortcuts use a settled selection, undo works outside text editing", () => {
+    for (const ctx of [list, search, emptySearch]) {
+      expect(type(cmd("y"), ctx)).toBe("togglePreview");
+      expect(type(cmd("Y"), { ...ctx, panel: "preview" })).toBe("togglePreview");
+      expect(type(cmd("e"), ctx)).toBe("edit");
+      expect(type(cmd("k"), ctx)).toBe("menu");
+      for (const input of [cmd("e"), cmd("k"), cmd("y")]) {
+        expect(type(input, { ...ctx, searchPending: true })).toBe("consume");
+        expect(type(input, { ...ctx, selectedIndex: null })).toBe("consume");
+        expect(type({ ...input, repeat: true }, ctx)).toBe("consume");
+      }
+      expect(type(key("F", { metaKey: true, shiftKey: true }), ctx)).toBe("openFavorites");
+    }
+    expect(type(cmd("z"), emptySearch)).toBe("undoDelete");
+    expect(type(cmd("Z"), list)).toBe("undoDelete");
+    expect(type(key("z", { metaKey: true, shiftKey: true }), list)).toBe("ignore");
+  });
+
+  test("printable keys move focus before browser input and composition owns all keys", () => {
+    for (const input of [key("中"), key("A", { shiftKey: true }), key("-"), key("4")]) {
+      expect(type(input, list)).toBe("typeInSearch");
+      expect(type(input, search)).toBe("ignore");
+    }
+    for (const input of [key("Enter"), key(" "), key("ArrowUp"), key("ArrowDown"), key("Escape"),
+      cmd("a"), cmd("e"), cmd("k"), cmd("y"), cmd("z"), cmd("Backspace"), key("F", { metaKey: true, shiftKey: true })]) {
+      expect(type({ ...input, isComposing: true }, emptySearch)).toBe("ignore");
+      expect(type(input, { ...emptySearch, dialogOpen: true })).toBe("ignore");
+    }
+  });
+});
 
 describe("Command+W", () => {
   test("closes in one step from the list, active search, each side panel and settings", () => {
@@ -144,6 +202,7 @@ describe("the list", () => {
     expect(resolveKey(key("ArrowDown"), { ...list, selectedIndex: 4 })).toEqual({ type: "select", index: 4 });
     expect(type(key("ArrowDown"), { ...list, itemCount: 0 })).toBe("consume");
     expect(type(key("Enter"), list)).toBe("paste");
+    expect(type(key("Enter", { repeat: true }), list)).toBe("consume");
     expect(type(key("Delete"), list)).toBe("remove");
     expect(type(cmd("Backspace"), list)).toBe("remove");
   });
@@ -195,7 +254,7 @@ describe("find", () => {
     expect(type(key("f", { ctrlKey: true }), batch)).toBe("focusSearch");
     expect(type(cmd("f"), { ...list, panel: "favorites", inField: true, listKeys: false })).toBe("focusSearch");
     expect(type(cmd("f"), { ...list, panel: "translate", listKeys: false })).toBe("ignore");
-    for (const mods of [{ shiftKey: true }, { altKey: true }, { isComposing: true }]) {
+    for (const mods of [{ altKey: true }, { isComposing: true }]) {
       expect(type(key("f", { metaKey: true, ...mods }), list)).toBe("ignore");
     }
     expect(type(cmd("g"), list)).toBe("ignore");

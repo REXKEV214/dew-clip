@@ -1,3 +1,56 @@
+import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import type { SidePanelKind } from "../../shared/types";
+import type { SearchBoxHandle } from "./SearchBox";
+import { hasOpenDialog, isField } from "./useKeyboard";
+
+export function useSearchAfterPanelClose(
+  search: RefObject<SearchBoxHandle | null>, panel: SidePanelKind | null, blocked: boolean,
+) {
+  const previous = useRef(panel);
+  useLayoutEffect(() => {
+    const closed = previous.current !== null && panel === null;
+    previous.current = panel;
+    if (!closed || blocked || !document.hasFocus() || document.visibilityState !== "visible" ||
+        isField(document.activeElement) || hasOpenDialog()) return;
+    search.current?.focus("end");
+  }, [panel, blocked, search]);
+}
+
+export function useSearchOnShow(
+  search: RefObject<SearchBoxHandle | null>, ready: boolean, blocked: boolean, resetSelection: () => void,
+  closePreview: () => void,
+) {
+  const pending = useRef<AbortSignal | null>(null);
+  const request = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    const focus = () => {
+      const show = pending.current;
+      if (!show) return;
+      if (show.aborted || blocked || document.visibilityState !== "visible") {
+        pending.current = null;
+        return;
+      }
+      // 原生窗口成为键盘窗口后，网页可能晚一帧才收到焦点。
+      if (!ready || !document.hasFocus()) return;
+      pending.current = null;
+      const dialogOpen = hasOpenDialog();
+      blurPanelButtonOnShow(dialogOpen);
+      if (dialogOpen) return;
+      closePreview();
+      search.current?.focus("all");
+    };
+    request.current = focus;
+    focus();
+    window.addEventListener("focus", focus);
+    return () => window.removeEventListener("focus", focus);
+  }, [blocked, ready, search, closePreview]);
+  return useCallback((show: AbortSignal) => {
+    resetSelection();
+    pending.current = show;
+    request.current();
+  }, [resetSelection]);
+}
+
 export function blurPanelButtonOnShow(dialogOpen: boolean) {
   const focused = document.activeElement;
   if (!dialogOpen && focused instanceof HTMLButtonElement) focused.blur();
@@ -13,10 +66,12 @@ export function clearSearchAfterLongHide(hiddenAt: number | null, clear: () => v
 export function createPanelShows(
   resume: (show: AbortSignal, reset: boolean) => void,
   pause: () => void,
+  focusSearch?: (show: AbortSignal) => void,
 ) {
   let panelHidden = false;
   let pageVisible = false;
   let resetPending = false;
+  let searchPending = false;
   let resetDone = false;
   let show: AbortController | null = null;
   let frame: number | null = null;
@@ -40,6 +95,8 @@ export function createPanelShows(
       resetPending = false;
       if (reset) resetDone = true;
       resume(signal, reset);
+      if (reset || searchPending) focusSearch?.(signal);
+      searchPending = false;
     });
   };
 
@@ -62,10 +119,19 @@ export function createPanelShows(
       pause();
       whenVisible();
     },
+    searchRequested() {
+      if (disposed || panelHidden || resetPending) return;
+      if (pageVisible && show) focusSearch?.(show.signal);
+      else {
+        searchPending = true;
+        whenVisible();
+      }
+    },
     hidden() {
       if (disposed) return;
       panelHidden = true;
       resetPending = false;
+      searchPending = false;
       resetDone = false;
       cancel();
     },

@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
-import { act, lazy, Profiler, Suspense, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { act, lazy, Profiler, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
 import { installBrowserAcceleratorBlocker } from "../../shared/lib/blockBrowserAccelerators";
-import type { ClipboardEntry, Locale } from "../../shared/types";
+import type { ClipboardEntry, Locale, SidePanelKind } from "../../shared/types";
 import ClipboardCard from "../clipboard/ClipboardCard";
 import TypeTabs from "./TypeTabs";
 import PreviewPanel from "../preview/PreviewPanel";
@@ -13,7 +13,12 @@ import AppHeader from "./AppHeader";
 import { HistorySearchBox, type SearchBoxHandle } from "./SearchBox";
 import { useKeyboard } from "./useKeyboard";
 import { useSidePanel } from "./useSidePanel";
-import { useHistorySelection } from "./useHistorySelection";
+import { selectionIndex, selectionKey, useHistorySelection } from "./useHistorySelection";
+import { cardActions } from "./useCardContextMenu";
+import { createPanelShows, useSearchAfterPanelClose, useSearchOnShow } from "./panelShows";
+import { useEntryPreview } from "../preview/useEntryPreview";
+import type { FavoritesPanelHandle } from "../favorites/FavoritesPanel";
+import type { TypeFilter } from "../../shared/lib/clipboardTypes";
 import { useLiveSearchController } from "../../shared/hooks/useLiveSearch";
 import { useShortcutBadges } from "./useShortcutBadges";
 import { useWindowClose } from "./useWindowClose";
@@ -33,20 +38,30 @@ let root: Root;
 let uninstall: () => void;
 let used: string[];
 let commits: string[];
+let shows: ReturnType<typeof createPanelShows>;
 
-function SelectionOutput({ model, text, badges, renders }: {
+function SelectionOutput({ model, text, badges, renders, rows, t }: {
   model: ReturnType<typeof useHistorySelection>; text: string; badges: boolean; renders: number;
+  rows: ClipboardEntry[]; t: (key: string) => string;
 }) {
-  useSyncExternalStore(model.selection.subscribe, model.selection.get);
-  return <output data-badges={badges} data-selected={model.getSelectedIndex() ?? undefined} data-renders={renders}>{text}</output>;
+  const selection = useSyncExternalStore(model.selection.subscribe, model.selection.get);
+  const selected = model.getSelectedIndex();
+  return <>
+    <output data-badges={badges} data-selected={selected ?? undefined} data-explicit={selection?.explicit} data-renders={renders}>{text}</output>
+    {rows.map((item, index) => <ClipboardCard key={`${item.id}:${item.created_at}`} item={item} t={t}
+      selected={selected === index} batchMode={false} batchChecked={false} onPaste={noAction}
+      onToggleBatch={noAction} onContextMenu={noAction} onEdit={noAction} onTogglePin={noAction} onDelete={noAction}
+      onPasteAsText={noAction} searchTerm={text} />)}
+  </>;
 }
 
 const Harness = ({
   blocked = false, batch = false, settled = true, language = "en", rows = items,
-  unsaved = false, closingBlocked = false, dialogOpen = false, panel = null, profile = false,
+  unsaved = false, closingBlocked = false, dialogOpen = false, panel = null, profile = false, undoDelete,
 }: {
   profile?: boolean; blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: ClipboardEntry[];
-  unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean; panel?: "favorites" | "queue" | null;
+  unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean; panel?: SidePanelKind | null;
+  undoDelete?: () => void;
 }) => {
   const t = (key: string) => translations[language][key as TranslationKey];
   const { confirmDialog, closeConfirm, openConfirm } = useOverlays(t);
@@ -56,58 +71,63 @@ const Harness = ({
   const field = useRef<SearchBoxHandle>(null);
   const pending = search.getDraft().trim() !== search.search || !settled;
   const badges = useShortcutBadges(!batch && !blocked);
-  const model = useHistorySelection(
-    rows, search.search, null, Boolean(search.search) && !pending && !batch
-  );
-  const { getSelectedIndex, setSelectedIndex, clearSelection } = model;
-  const clear = () => {
-    search.clear();
-    clearSelection();
-  };
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const cancelPreview = useSpacePreview({
-    open: previewOpen,
-    enabled: true,
-    items: rows,
-    get selectedIndex() { return getSelectedIndex(); },
-    onOpen: () => { setPreviewOpen(true); used.push("preview opened"); },
-    onClose: () => { setPreviewOpen(false); used.push("panel restored"); },
+  const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
+  const model = useHistorySelection(rows, search.search, typeFilter, settled, batch);
+  const panels = useSidePanel();
+  const favoritesRef = useRef<FavoritesPanelHandle>(null);
+  const preview = useEntryPreview({
+    items: rows, model, panels, favoritesRef, enabled: !blocked && !batch && !pending, sequentialActive: false,
   });
+  useSearchAfterPanelClose(field, panels.panel.kind ?? panel, blocked);
+  const focusOnShow = useSearchOnShow(field, true, blocked, model.resetSelection, preview.close);
+  useEffect(() => {
+    shows = createPanelShows(noAction, noAction, focusOnShow);
+    shows.visibilityChanged(true);
+    return () => shows.dispose();
+  }, [focusOnShow]);
   const windowClose = useWindowClose({
     t, openConfirm, closeConfirm,
     blocked: () => closingBlocked,
     hasUnsavedChanges: () => unsaved,
     hideWindow: async () => {
-      cancelPreview.current();
+      preview.reset();
       used.push("window hidden");
     },
   });
   useKeyboard({
     items: rows,
     enabled: !batch && !blocked,
-    get selectedIndex() { return getSelectedIndex(); },
-    setSelectedIndex,
-    typeFilter: null,
-    setTypeFilter: noAction,
+    get selectedIndex() { return model.getSelectedIndex(); },
+    get explicitSelection() { return model.selection.get()?.explicit; },
+    setSelectedIndex: preview.select,
+    preview, typeFilter, setTypeFilter,
     paste: (entry) => used.push(`paste ${entry.id}`),
     pastePlain: (entry) => used.push(`plain ${entry.id}`),
     copy: (entry) => used.push(`copy ${entry.id}`),
-    remove: noAction,
-    focusSearch: () => field.current?.focus(),
+    remove: entry => {
+      model.markKeyboardRemoval(entry);
+      used.push(`remove ${entry.id}`);
+    },
+    edit: entry => used.push(`edit ${entry.id}`),
+    menu: entry => used.push(`menu ${entry.id}`),
+    openFavorites: () => used.push("favorites opened"),
+    undoDelete,
+    focusSearch: selection => field.current?.focus(selection),
     openSettings: () => used.push("settings opened"),
     searchPending: () => search.getDraft().trim() !== search.search || !settled,
     flushSearch: () => search.flush(search.getDraft()),
     isSearchComposing: search.isComposing,
     ...windowClose,
     dismiss: () => {
-      clear();
+      if (panels.requestedKind.current === "preview") preview.close();
+      else search.clear();
       return true;
     },
-    panel: batch ? "batch" : panel,
+    panel: batch ? "batch" : panels.panel.kind ?? panel,
     blocked,
     batchCount: 0,
     canSelectAll: settled,
-    startBatchSelectAll: noAction,
+    startBatchSelectAll: () => used.push("batch"),
     toggleSelectAll: noAction,
     requestBatchDelete: noAction,
   });
@@ -122,7 +142,7 @@ const Harness = ({
         ref={field}
         t={(key) => translations[language][key as TranslationKey]}
         liveSearch={search}
-        onClear={clear}
+        onClear={search.clear}
         settled={settled}
       /></Profiler>
       {profile && <>
@@ -131,8 +151,8 @@ const Harness = ({
           <PreviewPanel t={t} entry={{ ...items[0]!, content_type: "image", content: previewImage }} />
         </Profiler>
       </>}
-      <SelectionOutput model={model} text={search.search} badges={badges} renders={renders.current} />
-      <p>Preview text</p>
+      <SelectionOutput model={model} text={search.search} badges={badges} renders={renders.current} rows={rows} t={t} />
+      <p data-preview={panels.panel.kind === "preview" ? preview.entry?.id : undefined}>{preview.entry?.content ?? "Preview text"}</p>
       <textarea aria-label="Editor" />
       <AppModal open={dialogOpen} onClose={noAction} ariaLabel="Open dialog"><button>Close</button></AppModal>
       <ConfirmDialog state={confirmDialog} confirmLabel={confirmDialog.confirmLabel ?? t("confirm")}
@@ -144,6 +164,8 @@ const Harness = ({
 const mount = (options: ComponentProps<typeof Harness> = {}) => act(() => root.render(<Harness {...options} />));
 const input = () => host.querySelector("input")!;
 const applied = () => host.querySelector("output")!.textContent;
+const previewed = () => host.querySelector("p")?.dataset.preview;
+const picked = () => host.querySelector(".card.is-selected")?.id;
 const badges = () => host.querySelector("output")!.dataset.badges === "true";
 const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
 const edit = (value: string) => act(() => {
@@ -155,6 +177,27 @@ const key = (name: string, options: KeyboardEventInit = {}, target: EventTarget 
   act(() => { target.dispatchEvent(event); });
   return event;
 };
+
+const mouse = (target: Element, screenX: number, screenY: number, type = "mousemove") => {
+  act(() => target.dispatchEvent(new MouseEvent(type, { bubbles: true, screenX, screenY })));
+};
+
+const tapSpace = () => {
+  key(" ", { code: "Space" });
+  key(" ", { code: "Space" }, window, "keyup");
+};
+
+// happy-dom 按文档里是否还有可获得焦点的元素判断 hasFocus。
+function withoutWindowFocus(run: () => void) {
+  const html = document.documentElement;
+  html.remove();
+  try {
+    expect(document.hasFocus()).toBe(false);
+    run();
+  } finally {
+    document.append(html);
+  }
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -176,7 +219,7 @@ test("Enter on a focused toolbar button keeps the selected clipboard item intact
   expect(key("Enter", {}, settings).defaultPrevented).toBe(false);
   expect(used).toEqual([]);
   key("Enter", {}, input());
-  expect(used).toEqual(["paste 1"]);
+  expect(used).toEqual(["paste 2"]);
 });
 
 test.each([true, false])("browser shortcuts reach the recorder with developer shortcuts enabled or disabled (%s)", allowDevReload => {
@@ -230,7 +273,369 @@ test("arrow navigation only commits the selected list", () => {
   expect(commits).toEqual([]);
 });
 
+test("history and favorites sharing both id and creation time have separate selections", () => {
+  const history = { ...items[0], created_at: 45 };
+  const favorite = { ...history, favorite: true };
+  const rows = [{ ...history, created_at: 46 }, favorite, history];
+  expect(selectionIndex(rows, selectionKey(history))).toBe(2);
+  expect(selectionIndex(rows, selectionKey(favorite))).toBe(1);
+});
+
+test("card menu actions match the card type, translation availability and pin state", () => {
+  const operated: ClipboardEntry[] = [];
+  const record = (entry: ClipboardEntry) => { operated.push(entry); };
+  const options = {
+    t: (name: string) => translations.zh[name as TranslationKey],
+    edit: record, translate: record, togglePin: record, remove: record,
+  };
+  const actions = cardActions(items[0], options);
+  expect(actions.map(action => action.text)).toEqual(["编辑", "翻译", "置顶", "删除"]);
+  actions.forEach(action => action.action!());
+  expect(operated).toEqual(Array(4).fill(items[0]));
+  const pinned = { ...items[1], is_pinned: true, content_type: "image" };
+  const image = cardActions(pinned, options);
+  expect(image.map(action => action.text)).toEqual(["取消置顶", "删除"]);
+  expect(image[1].modalAction!()).toBe(true);
+  expect(operated[operated.length - 1]).toBe(pinned);
+  expect(cardActions(items[0], { ...options, translate: undefined }).map(action => action.text))
+    .toEqual(["编辑", "置顶", "删除"]);
+});
+
 describe("the WebView keyboard listeners", () => {
+  test("invoking the pinned hotkey during preview cannot leave the previous card as a target", () => {
+    mount();
+    key("ArrowDown");
+    key("y", { metaKey: true });
+    expect(previewed()).toBe("2");
+    act(() => shows.searchRequested());
+    expect(picked()).toBe("clipboard-item-1");
+    expect(previewed()).toBeUndefined();
+    key("Backspace", { metaKey: true }, input());
+    key("Enter", {}, input());
+    expect(used).toEqual(["paste 1"]);
+  });
+
+  test("a new query takes priority over preview even when it returns the same rows", () => {
+    mount();
+    key("ArrowDown");
+    key("y", { metaKey: true });
+    edit("notes");
+    key("Enter", {}, input());
+    expect(previewed()).toBeUndefined();
+    expect(picked()).toBe("clipboard-item-1");
+    expect(used).toEqual([]);
+  });
+
+  test("holding Return cannot paste the replacement after the previous item vanishes", () => {
+    mount();
+    key("Enter");
+    mount({ rows: [items[1]] });
+    key("Enter", { repeat: true });
+    expect(used).toEqual(["paste 1"]);
+    key("Enter");
+    expect(used).toEqual(["paste 1", "paste 2"]);
+  });
+
+  test("a refresh that replaces the selected id cannot take Return before the new selection is visible", () => {
+    mount();
+    mount({ rows: [{ ...items[0], created_at: 50 }, items[1]] });
+    key("Enter");
+    expect(used).toEqual([]);
+    advance(32);
+    key("Enter");
+    expect(used).toEqual(["paste 1"]);
+  });
+
+  test("show and the pinned hotkey select the query but ordinary focus changes do not", () => {
+    mount();
+    edit("搜索");
+    advance(150);
+    expect(document.activeElement).not.toBe(input());
+    shows.shown();
+    advance(32);
+    expect(document.activeElement).toBe(input());
+    expect([input().selectionStart, input().selectionEnd]).toEqual([0, 2]);
+    key("ArrowDown", {}, input());
+    expect(picked()).toBe("clipboard-item-2");
+    const editor = host.querySelector("textarea")!;
+    act(() => editor.focus());
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    mount({ rows: [...items] });
+    expect(document.activeElement).toBe(editor);
+    expect(picked()).toBe("clipboard-item-2");
+    act(() => shows.searchRequested());
+    expect(document.activeElement).toBe(input());
+    expect([input().selectionStart, input().selectionEnd]).toEqual([0, 2]);
+    expect(picked()).toBe("clipboard-item-1");
+    act(() => editor.focus());
+    mount({ blocked: true });
+    act(() => shows.searchRequested());
+    expect(document.activeElement).toBe(editor);
+    mount({ dialogOpen: true });
+    advance(32);
+    const button = document.activeElement;
+    act(() => shows.searchRequested());
+    expect(document.activeElement).toBe(button);
+  });
+
+  test.each(["shown", "searchRequested"] as const)("%s waits for a late focus event only while still shown", request => {
+    mount();
+    edit("发票");
+    advance(150);
+    withoutWindowFocus(() => {
+      act(() => shows[request]());
+      advance(32);
+    });
+    expect(document.activeElement).not.toBe(input());
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(document.activeElement).toBe(input());
+    expect([input().selectionStart, input().selectionEnd]).toEqual([0, 2]);
+
+    act(() => input().blur());
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(document.activeElement).not.toBe(input());
+    shows.hidden();
+    shows.shown();
+    withoutWindowFocus(() => {
+      advance(32);
+      if (request === "searchRequested") act(() => shows.searchRequested());
+      shows.hidden();
+    });
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(document.activeElement).not.toBe(input());
+  });
+
+  test.each(["edit", "translate", "favorites", "preview", "batch", "queue"] as const)(
+    "closing %s restores the main search without selecting its text", panel => {
+      mount({ panel });
+      edit("发票");
+      act(() => input().select());
+      act(() => host.querySelector("button")!.focus());
+      mount();
+      expect(document.activeElement).toBe(input());
+      expect([input().selectionStart, input().selectionEnd]).toEqual([2, 2]);
+    }
+  );
+
+  test("closing a panel respects other fields, dialogs and a window that lost focus", () => {
+    mount({ panel: "preview" });
+    const editor = host.querySelector("textarea")!;
+    act(() => editor.focus());
+    mount();
+    expect(document.activeElement).toBe(editor);
+    mount({ panel: "queue", dialogOpen: true });
+    advance(32);
+    const button = document.activeElement;
+    mount({ dialogOpen: true });
+    expect(document.activeElement).toBe(button);
+    mount({ panel: "batch" });
+    act(() => host.querySelector("button")!.focus());
+    withoutWindowFocus(() => mount());
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(document.activeElement).not.toBe(input());
+  });
+
+  test("typing from outside search appends to the existing term and Escape leaves the caret in search", () => {
+    mount();
+    edit("发票");
+    act(() => input().select());
+    act(() => input().blur());
+    expect(key("2").defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(input());
+    expect([input().selectionStart, input().selectionEnd]).toEqual([2, 2]);
+    key("Escape", {}, input());
+    expect(input().value).toBe("");
+    expect(document.activeElement).toBe(input());
+  });
+
+  test("typing on the list leaves the printable event available to the focused search", () => {
+    mount();
+    expect(key("a").defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(input());
+    edit("a");
+    expect(key(" ", { code: "Space" }, input()).defaultPrevented).toBe(false);
+    expect(key("Backspace", { metaKey: true }, input()).defaultPrevented).toBe(false);
+    expect(key("a", { metaKey: true }, input()).defaultPrevented).toBe(false);
+    expect(used).toEqual([]);
+  });
+
+  test("Space uses the highlighted card after showing or navigating until screen coordinates change", () => {
+    mount();
+    const first = host.querySelector("#clipboard-item-1")!;
+    const second = host.querySelector("#clipboard-item-2")!;
+    mouse(first, 40, 50);
+    mouse(second, 40, 130);
+    shows.shown();
+    advance(32);
+    mouse(second, 40, 130, "mouseover");
+    tapSpace();
+    expect(previewed()).toBe("1");
+    tapSpace();
+    mouse(first, 40, 50);
+    key("ArrowDown");
+    mouse(first, 40, 50, "mouseover");
+    mouse(first, 40, 50);
+    tapSpace();
+    expect(previewed()).toBe("2");
+    tapSpace();
+    mouse(first, 41, 50);
+    tapSpace();
+    expect(previewed()).toBe("1");
+    expect(picked()).toBe("clipboard-item-1");
+  });
+
+  test.each(["search", "type", "pinned shortcut"])("Space disregards the stationary pointer after changing %s", change => {
+    mount();
+    const second = host.querySelector("#clipboard-item-2")!;
+    mouse(second, 28, 129);
+    mouse(second, 28, 130);
+    if (change === "search") {
+      edit("notes");
+      advance(150);
+    } else if (change === "type") key("Tab");
+    else act(() => shows.searchRequested());
+    mouse(second, 28, 130, "mouseover");
+    mouse(second, 28, 130);
+    tapSpace();
+    expect(previewed()).toBe("1");
+  });
+
+  test("Space on the hovered card makes Return, Copy, Edit, Menu and Delete all target that card", () => {
+    mount();
+    act(() => input().focus());
+    const other = host.querySelector("#clipboard-item-2 .card-text")!;
+    mouse(other, 50, 125, "mouseover");
+    mouse(other, 50, 125);
+    key(" ", { code: "Space" }, input());
+    key(" ", { code: "Space" }, input(), "keyup");
+    expect(previewed()).toBe("2");
+    expect(picked()).toBe("clipboard-item-2");
+    key("Enter", {}, input());
+    for (const name of ["c", "e", "k", "Backspace"]) key(name, { metaKey: true }, input());
+    expect(used).toEqual(["paste 2", "copy 2", "edit 2", "menu 2", "remove 2"]);
+  });
+
+  test("Command+Y works with search text, arrows move the preview, and refresh keeps the same identity", () => {
+    mount();
+    edit("notes");
+    advance(150);
+    key("y", { metaKey: true }, input());
+    expect(previewed()).toBe("1");
+    key("ArrowDown", {}, input());
+    expect(previewed()).toBe("2");
+    mount({ rows: [{ ...items[1], content: "Updated" }, items[0]] });
+    expect(host.querySelector("p")?.textContent).toBe("Updated");
+    expect(picked()).toBe("clipboard-item-2");
+    key("Enter", {}, input());
+    key("ArrowDown", {}, input());
+    expect(previewed()).toBe("1");
+    key("ArrowUp", {}, input());
+    expect(previewed()).toBe("2");
+    key("y", { metaKey: true }, input());
+    expect(previewed()).toBeUndefined();
+    key("Enter", {}, input());
+    expect(used).toEqual(["paste 2", "paste 2"]);
+  });
+
+  test.each(["Enter", "c", "Backspace", "ArrowDown"])("a vanished preview closes without forwarding %s", name => {
+    mount();
+    key("ArrowDown");
+    key("y", { metaKey: true });
+    expect(previewed()).toBe("2");
+    mount({ rows: [items[0], { ...items[1], created_at: 123 }] });
+    expect(previewed()).toBeUndefined();
+    expect(key(name, { metaKey: name === "c" || name === "Backspace" }).defaultPrevented).toBe(true);
+    expect(used).toEqual([]);
+    expect(picked()).toBe("clipboard-item-1");
+    key("Enter");
+    expect(used).toEqual(["paste 1"]);
+  });
+
+  test("switching windows cancels both the pending tap and a held preview", () => {
+    mount();
+    for (const delay of [120, 300]) {
+      key(" ", { code: "Space" });
+      advance(delay);
+      expect(previewed()).toBe(delay < 250 ? undefined : "1");
+      act(() => window.dispatchEvent(new Event("blur")));
+      advance(300);
+      key(" ", { code: "Space" }, window, "keyup");
+      expect(previewed()).toBeUndefined();
+    }
+  });
+
+  test("separate Command+Backspace presses remove neighbors, repeats and default selection are safe", () => {
+    const remove = (repeat = false) => key("Backspace", { metaKey: true, repeat }, input());
+    const last = { ...items[1], id: 3, created_at: 3 };
+    const newCopy = { ...items[0], id: 4, created_at: 4 };
+    mount({ rows: [...items, last] });
+    act(() => shows.searchRequested());
+    remove();
+    expect(used).toEqual([]);
+    key("ArrowDown", {}, input());
+    key("y", { metaKey: true }, input());
+    remove();
+    mount({ rows: [newCopy, items[0], last] });
+    expect(previewed()).toBeUndefined();
+    expect(picked()).toBe("clipboard-item-3");
+    remove(true);
+    expect(used).toEqual(["remove 2"]);
+    remove();
+    mount({ rows: [newCopy, items[0]] });
+    expect(picked()).toBe("clipboard-item-1");
+    expect(host.querySelector("output")!.dataset.explicit).toBe("true");
+    expect(used).toEqual(["remove 2", "remove 3"]);
+  });
+
+  test("batch has no selection, changing tabs resets it and Command+Z uses only a supplied callback", () => {
+    mount();
+    key("z", { metaKey: true }, input());
+    expect(used).toEqual([]);
+    mount({ undoDelete: () => used.push("undo") });
+    key("z", { metaKey: true }, input());
+    key("f", { metaKey: true, shiftKey: true }, input());
+    key("ArrowDown", {}, input());
+    key("Tab", {}, input());
+    expect(picked()).toBe("clipboard-item-1");
+    key("a", { metaKey: true }, input());
+    mount({ batch: true });
+    expect(picked()).toBeUndefined();
+    key("Enter");
+    expect(used).toEqual(["undo", "favorites opened", "batch"]);
+    mount();
+    expect(picked()).toBe("clipboard-item-1");
+  });
+
+  test("a copy arriving just before Return keeps the already highlighted result", () => {
+    mount({ rows: [items[0]] });
+    expect(host.querySelector("output")!.dataset.selected).toBe("0");
+    mount({ rows: [items[1], items[0]] });
+    expect(host.querySelector("output")!.dataset.selected).toBe("1");
+    key("Enter", {}, input());
+    expect(used).toEqual(["paste 1"]);
+  });
+
+  test("empty search accepts Space but composition keeps Space, arrows, Escape and Return", () => {
+    mount({ language: "zh" });
+    act(() => {
+      input().focus();
+      input().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    });
+    for (const name of [" ", "ArrowDown", "ArrowUp", "Escape", "Enter"]) {
+      expect(key(name, name === " " ? { code: "Space" } : {}, input()).defaultPrevented).toBe(false);
+    }
+    advance(300);
+    expect(document.activeElement).toBe(input());
+    expect(used).toEqual([]);
+    act(() => input().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+    expect(key(" ", { code: "Space" }, input()).defaultPrevented).toBe(true);
+    key(" ", { code: "Space" }, input(), "keyup");
+    expect(previewed()).toBe("1");
+  });
+
   test("Command+comma opens Settings and leaves composition and open dialogs alone", () => {
     mount();
     key(",", { metaKey: true, isComposing: true });
@@ -248,7 +653,7 @@ describe("the WebView keyboard listeners", () => {
       expect(key(name, { metaKey: name !== "F3" }).defaultPrevented).toBe(true);
       expect(document.activeElement).not.toBe(input());
     }
-    for (const mods of [{ shiftKey: true }, { altKey: true }, { isComposing: true }]) {
+    for (const mods of [{ altKey: true }, { isComposing: true }]) {
       expect(key("f", { metaKey: true, ...mods }).defaultPrevented).toBe(false);
       expect(document.activeElement).not.toBe(input());
     }
@@ -370,20 +775,21 @@ describe("the WebView keyboard listeners", () => {
   test("releasing Space before the preview module loads returns to the previous panel", async () => {
     const LazyPreview = lazy(() => import("../preview/PreviewPanel"));
     function Panels() {
-      const { panel, requestedKind, open, closePreview } = useSidePanel();
-      useSpacePreview({
-        enabled: true, items, selectedIndex: 0,
-        get open() { return requestedKind.current === "preview"; },
+      const { panel, open, closePreview } = useSidePanel();
+      const space = useSpacePreview({
+        enabled: true,
         onOpen: () => open("preview"),
         onClose: () => closePreview("favorites"),
       });
       return panel.kind === "preview"
         ? <LazyPreview entry={items[0]} t={key => translations.en[key as TranslationKey]} />
-        : <button onClick={() => open("favorites")}>{panel.kind}</button>;
+        : <button onClick={() => open("favorites")} onKeyDown={event => {
+          if (event.code === "Space") space.press(items[0]);
+        }}>{panel.kind}</button>;
     }
     act(() => root.render(<Suspense fallback={null}><Panels /></Suspense>));
     act(() => host.querySelector("button")!.click());
-    expect(key(" ", { code: "Space" }).defaultPrevented).toBe(true);
+    key(" ", { code: "Space" }, host.querySelector("button")!);
     act(() => {
       vi.advanceTimersByTime(260);
       expect(host.querySelector("button")?.textContent).toBe("favorites");
@@ -399,14 +805,14 @@ describe("the WebView keyboard listeners", () => {
     const down = () => key(" ", { code: "Space" });
     const up = () => key(" ", { code: "Space" }, window, "keyup");
     down(); advance(100); up();
-    expect(used).toEqual(["preview opened"]);
+    expect(previewed()).toBe("2");
     advance(400);
     down(); up();
-    expect(used).toEqual(["preview opened", "panel restored"]);
+    expect(previewed()).toBeUndefined();
     down(); advance(300);
-    expect(used[2]).toBe("preview opened");
+    expect(previewed()).toBe("2");
     up();
-    expect(used[3]).toBe("panel restored");
+    expect(previewed()).toBeUndefined();
   });
 
   test("closing while Space is held disarms preview before blur can restore another panel", () => {
@@ -414,11 +820,12 @@ describe("the WebView keyboard listeners", () => {
     key("ArrowDown");
     key(" ", { code: "Space" });
     advance(250);
-    expect(used).toEqual(["preview opened"]);
+    expect(previewed()).toBe("2");
     key("w", { metaKey: true });
     act(() => window.dispatchEvent(new Event("blur")));
     key(" ", { code: "Space" }, window, "keyup");
-    expect(used).toEqual(["preview opened", "window hidden"]);
+    expect(previewed()).toBeUndefined();
+    expect(used).toEqual(["window hidden"]);
   });
 
   test("a pending search flushes once then stays safe until the results arrive", () => {
@@ -441,7 +848,7 @@ describe("the WebView keyboard listeners", () => {
     expect(used).toEqual(["paste 1", "plain 1", "copy 1", "paste 2"]);
   });
 
-  test("settled search picks the first result, keeps an arrow-key pick and clears both with Escape", () => {
+  test("settled search keeps an arrow-key pick and Escape selects the top of the unfiltered list", () => {
     const selected = () => host.querySelector("output")!.dataset.selected;
     mount({ settled: false });
     edit("results");
@@ -456,7 +863,8 @@ describe("the WebView keyboard listeners", () => {
     key("Enter", {}, input());
     expect(used).toEqual(["paste 2"]);
     key("Escape", {}, input());
-    expect([input().value, applied(), selected()]).toEqual(["", "", undefined]);
+    expect([input().value, applied(), selected()]).toEqual(["", "", "0"]);
+    expect(host.querySelector("output")!.dataset.explicit).toBe("false");
   });
 
   test("Command+C keeps native copying for both input and page selections", () => {
@@ -503,6 +911,22 @@ test("badges stay hidden outside the main search and disappear when a dialog ope
 });
 
 describe("live search", () => {
+  test("empty focused search has its normal border, no close button and no shortcut hint", () => {
+    mount();
+    expect(host.querySelector(".search-shortcut")).not.toBeNull();
+    act(() => input().focus());
+    expect(host.querySelector(".searchbox.is-active")).toBeNull();
+    expect(host.querySelector('[aria-label="Close search"]')).toBeNull();
+    expect(host.querySelector(".search-shortcut")).toBeNull();
+    edit("notes");
+    advance(150);
+    expect(host.querySelector(".searchbox.is-active")).not.toBeNull();
+    expect(host.querySelector('[aria-label="Close search"]')).not.toBeNull();
+    edit("");
+    act(() => input().blur());
+    expect(host.querySelector(".search-shortcut")).not.toBeNull();
+  });
+
   test("debounces input by 150 ms and clears immediately", () => {
     mount();
     const renders = host.querySelector("output")!.dataset.renders;
@@ -531,6 +955,7 @@ describe("live search", () => {
     expect(submit.getAttribute("aria-label")).toBe("Close search");
     act(() => submit.click());
     expect([input().value, applied()]).toEqual(["", ""]);
+    expect(document.activeElement).toBe(input());
   });
 
   test("waits through composition and immediately searches the text committed by the IME", () => {

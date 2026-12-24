@@ -9,6 +9,7 @@ import type { FavoriteItem, Translate } from "../../shared/types";
 import { isEditableEntry } from "../../shared/lib/clipboardTypes";
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import type { RequestItemRemoval } from "../app/useItemRemoval";
+import { focusSearchInput, type SearchSelection } from "../app/SearchBox";
 import { copyOnlyFailureMessage } from "../app/usePasteActions";
 import AppModal from "../../shared/components/AppModal";
 import type { PreviewEntry } from "../preview/useSpacePreview";
@@ -27,6 +28,10 @@ import { FavoriteEditorPreview, moreFiles } from "./FavoriteEditorPreview";
 
 interface FavoritesPanelProps {
   hidden: boolean;
+  onPreviewChange?: (entry: PreviewEntry) => void;
+  onPreviewMissing?: () => void;
+  onClosePreview?: () => void;
+  onNavigate?: () => void;
   requestRemoval: RequestItemRemoval;
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
@@ -37,14 +42,24 @@ interface FavoritesPanelProps {
 
 export interface FavoritesPanelHandle extends UnsavedChangesHandle {
   isSaving: () => boolean;
-  focusSearchIfWithin: () => boolean;
+  focusSearchIfWithin: (selection: SearchSelection) => boolean;
   isSearchComposing: () => boolean;
-  previewAtFocus: () => PreviewEntry | null | undefined;
+  previewAtFocus: (hoveredId?: string) => PreviewEntry | null | undefined;
+  selectPreview: (entry: PreviewEntry) => boolean;
+  handlePreviewKey: (event: KeyboardEvent, entry: PreviewEntry) => void;
   /** Esc: close the editor or clear the search before closing the panel. */
   dismiss: () => boolean;
 }
 
 type EditorMode = "text" | "media";
+
+const favoritePreview = (item: FavoriteItem): PreviewEntry => ({
+  ...item, favorite: true, is_pinned: false, timestamp: item.created_at, html_content: item.html_content ?? undefined,
+  content: isEditableEntry(item.content_type) ? item.content : item.paths.join("\n"),
+});
+
+const sameFavorite = (item: FavoriteItem, other: FavoriteItem | PreviewEntry | null) =>
+  item.id === other?.id && item.created_at === other.created_at;
 
 interface EditorValue {
   title: string;
@@ -357,11 +372,11 @@ export const FavoriteRow = ({
 };
 
 const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
-  t, pushToast, onPasteFailed, onEditingChange, hidden, requestRemoval,
+  t, pushToast, onPasteFailed, onEditingChange, hidden, requestRemoval, onPreviewChange, onPreviewMissing, onClosePreview, onNavigate,
 }, ref) => {
   const [items, setItems] = useState<FavoriteItem[]>([]);
   const [adding, setAdding] = useState(false);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedItem, setSelectedItem] = useState<FavoriteItem | null>(null);
   const [rename, setRename] = useState<{ old: string; draft: string } | null>(null);
   const [tab, setTab] = useState<FavoriteTab>("text");
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -405,9 +420,21 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
     (item) => matchesVisible(item, tab, selectedTag, query) || (item.id === editingId && inTab(item, tab))
   ), [items, tab, selectedTag, query, editingId]);
   const isEditing = adding || editingId !== null;
-  const selected = visible.findIndex(item => item.id === selectedId);
+  const selected = visible.findIndex(item => sameFavorite(item, selectedItem));
+  const current = visible[selected];
+  const wasHidden = useRef(hidden);
   useLayoutEffect(() => {
-    if (!hidden) panelRef.current?.focus({ preventScroll: true });
+    onNavigate?.();
+  }, [onNavigate, query, tab, selectedTag]);
+  useLayoutEffect(() => {
+    if (!hidden || !onPreviewChange) return;
+    if (current) onPreviewChange(favoritePreview(current));
+    else onPreviewMissing?.();
+  }, [hidden, current, onPreviewChange, onPreviewMissing]);
+  useLayoutEffect(() => {
+    const returnToSearch = wasHidden.current && document.activeElement?.classList.contains("searchbox-input");
+    wasHidden.current = hidden;
+    if (!hidden && !returnToSearch) panelRef.current?.focus({ preventScroll: true });
   }, [hidden]);
 
   // A tag with nothing left under it in this tab falls back to 全部. Not while
@@ -450,28 +477,39 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
   useImperativeHandle(ref, () => ({
     hasUnsavedChanges: () => editorRef.current?.hasUnsavedChanges() ?? false,
     isSaving: () => savingRef.current,
-    focusSearchIfWithin: () => {
+    focusSearchIfWithin: (selection) => {
       if (hidden || !panelRef.current?.contains(document.activeElement)) return false;
-      searchInputRef.current?.focus({ preventScroll: true });
-      searchInputRef.current?.select();
+      focusSearchInput(searchInputRef.current, selection);
       return true;
     },
     isSearchComposing: () => document.activeElement === searchInputRef.current && search.isComposing(),
-    previewAtFocus: () => {
-      if (hidden || !panelRef.current?.contains(document.activeElement)) return undefined;
-      const hover = panelRef.current.querySelector<HTMLElement>(".favorite-row:hover")?.dataset.favoriteId;
-      const item = visible.find(candidate => candidate.id === Number(hover)) ?? visible[selected];
-      return item ? {
-        ...item, favorite: true, is_pinned: false, timestamp: item.created_at, html_content: item.html_content ?? undefined,
-        content: isEditableEntry(item.content_type) ? item.content : item.paths.join("\n"),
-      } : null;
+    previewAtFocus: (hoveredId) => {
+      if (hidden || !panelRef.current) return undefined;
+      if (!hoveredId && !panelRef.current.contains(document.activeElement)) return undefined;
+      const item = hoveredId ? visible.find(candidate => candidate.id === Number(hoveredId)) : current;
+      return item ? favoritePreview(item) : null;
+    },
+    selectPreview: (entry) => {
+      const item = visible.find(candidate => sameFavorite(candidate, entry));
+      if (!item) return false;
+      setSelectedItem(item);
+      return true;
+    },
+    handlePreviewKey: (event, entry) => {
+      if (!current || !sameFavorite(current, entry)) {
+        event.preventDefault();
+        onPreviewMissing?.();
+        return;
+      }
+      handleFavoriteKey(event);
     },
     dismiss: () => {
       if (isEditing) {
         if (!saving) closeEditor();
         return true;
       }
-      if (!search.draft && !query) return false;
+      if (!search.draft && !query && !selectedTag) return false;
+      setSelectedTag(null);
       clearSearch();
       return true;
     },
@@ -558,6 +596,7 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
       });
 
   const editItem = (item: FavoriteItem) => {
+    if (hidden) onClosePreview?.();
     setAdding(false);
     setEditingId(item.id);
   };
@@ -566,7 +605,7 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
       pushToast(String(error).includes("favorite_changed") ? t("favorite_item_changed") : t("delete_failed") + String(error), 3000));
   }, handoff);
 
-  const menuFor = (item: FavoriteItem) => {
+  const menuFor = (item: FavoriteItem, anchor?: Element | null) => {
     const menu: NativeMenuItem[] = [{ text: t("paste_action"), action: () => pasteItem(item) }];
     if (isEditableEntry(item.content_type)) menu.push({ text: t("paste_plain_action"), action: () => pasteItem(item, true) });
     menu.push({ text: t("copy_action"), action: () => pasteItem(item, false, true) },
@@ -580,28 +619,34 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
       void invoke("reveal_local_files", { paths: item.paths }).catch(error =>
         pushToast(t(String(error).includes("file_missing") ? "file_missing" : "reveal_failed"), 3000)) });
     menu.push({ text: t("delete"), modalAction: handoff => { deleteItem(item, handoff); return true; } });
-    void showNativeMenu(menu);
+    const bounds = anchor?.getBoundingClientRect();
+    void showNativeMenu(menu, bounds && { x: bounds.right, y: bounds.top });
+  };
+
+  const handleFavoriteKey = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || isEditing || rename || search.isComposing() || query !== search.draft.trim()) return;
+    if (!event.isComposing && event.keyCode !== 229 && (event.key === "ArrowDown" || event.key === "ArrowUp")) onNavigate?.();
+    const target = event.target;
+    const action = favoriteKey(event, visible.length, selected);
+    if (!action || (target instanceof Element && target.closest("button, a, [role=tab]") && !event.metaKey)) return;
+    if (action.type === "delete" && target instanceof HTMLInputElement && (target === searchInputRef.current || target.value)) return;
+    if (action.type === "copy" && (window.getSelection()?.toString() ||
+        (target instanceof HTMLInputElement && target.selectionStart !== target.selectionEnd))) return;
+    event.preventDefault();
+    const item = visible[action.index];
+    const row = () => panelRef.current?.querySelector<HTMLElement>(`[data-favorite-id="${item.id}"]`);
+    if (action.type === "select") {
+      setSelectedItem(item);
+      if (!hidden) row()?.focus();
+    } else if (action.type === "delete") deleteItem(item);
+    else if (action.type === "edit") editItem(item);
+    else if (action.type === "menu") menuFor(item, hidden ? panelRef.current?.parentElement : row());
+    else pasteItem(item, action.type === "plain", action.type === "copy");
   };
 
   return (
     <div className="side-panel-body favorites-panel" tabIndex={-1} ref={panelRef} style={hidden ? { display: "none" } : undefined}
-      onKeyDown={event => {
-        if (event.defaultPrevented || isEditing || rename || search.isComposing() || query !== search.draft.trim()) return;
-        const target = event.target as HTMLElement;
-        const action = favoriteKey(event.nativeEvent, visible.length, selected);
-        if (!action) return;
-        if (target.closest("button, a, [role=tab]") && !event.metaKey) return;
-        if (action.type === "delete" && target === searchInputRef.current) return;
-        if (action.type === "copy" && (window.getSelection()?.toString() ||
-            (target instanceof HTMLInputElement && target.selectionStart !== target.selectionEnd))) return;
-        event.preventDefault();
-        const item = visible[action.index];
-        if (action.type === "select") {
-          setSelectedId(item.id);
-          panelRef.current?.querySelector<HTMLElement>(`[data-favorite-id="${item.id}"]`)?.focus();
-        } else if (action.type === "delete") deleteItem(item);
-        else pasteItem(item, action.type === "plain", action.type === "copy");
-      }}>
+      onKeyDown={event => handleFavoriteKey(event.nativeEvent)}>
       <div className="panel-title" onMouseDown={startWindowDrag}>
         <h2>{t("favorites_title")}</h2>
         <button
@@ -788,7 +833,7 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
           >
             {visible.map((item) => (
               <FavoriteRow
-                key={item.id}
+                key={`${item.id}:${item.created_at}`}
                 item={item}
                 t={t}
                 query={query}
@@ -797,8 +842,8 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
                 editorRef={editingId === item.id ? editorRef : undefined}
                 saving={saving}
                 pushToast={pushToast}
-                selected={item.id === selectedId}
-                onFocus={() => setSelectedId(item.id)}
+                selected={sameFavorite(item, selectedItem)}
+                onFocus={() => setSelectedItem(item)}
                 onContextMenu={() => menuFor(item)}
                 onPaste={() => pasteItem(item)}
                 onEdit={() => editItem(item)}

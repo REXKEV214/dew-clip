@@ -17,6 +17,7 @@ export interface KeyContext {
   settingFixedPosition?: boolean;
   /** Focus is in the search box. */
   inSearch: boolean;
+  emptySearch: boolean;
   /** Focus is in any text field, the search box included. */
   inField: boolean;
   panel: SidePanelKind | null;
@@ -24,8 +25,10 @@ export interface KeyContext {
   blocked: boolean;
   /** The list's own keys (arrows, Return, Delete, Tab and paste shortcuts) apply. */
   listKeys: boolean;
+  inFavorites?: boolean;
   itemCount: number;
   selectedIndex: number | null;
+  explicitSelection: boolean;
   batchCount: number;
   /** The list shows the finished result of the current search and tab. */
   canSelectAll: boolean;
@@ -41,6 +44,13 @@ export type KeyAction =
   | { type: "escape" }
   | { type: "closeWindow" }
   | { type: "focusSearch" }
+  | { type: "typeInSearch" }
+  | { type: "spacePreview" }
+  | { type: "togglePreview" }
+  | { type: "edit" }
+  | { type: "menu" }
+  | { type: "openFavorites" }
+  | { type: "undoDelete" }
   | { type: "cycleType"; step: 1 | -1 }
   | { type: "select"; index: number }
   | { type: "paste" }
@@ -66,7 +76,7 @@ const shortcutIndex = (input: KeyInput) => {
   return digit === undefined ? null : Number(digit) - 1;
 };
 
-const isDelete = (input: KeyInput) => input.key === "Delete" || (input.metaKey && input.key === "Backspace");
+const isDelete = (input: KeyInput) => input.key === "Delete" || (isCommand(input) && input.key === "Backspace");
 
 /** What a key press does in the main window. */
 export const resolveKey = (input: KeyInput, ctx: KeyContext): KeyAction => {
@@ -81,15 +91,20 @@ export const resolveKey = (input: KeyInput, ctx: KeyContext): KeyAction => {
     return { type: "closeWindow" };
   }
   if (input.key === "Escape") return { type: "escape" };
-  if (ctx.blocked) return IGNORE;
+  if (ctx.blocked || ctx.recordingHotkey) return IGNORE;
+
+  const editingText = ctx.inField && !(ctx.inSearch && ctx.emptySearch);
+  if (command && key === "z" && !editingText) return input.repeat ? CONSUME : { type: "undoDelete" };
+  if (input.metaKey && input.shiftKey && !input.ctrlKey && !input.altKey && key === "f") {
+    if (ctx.panel === "edit" || ctx.panel === "translate" || ctx.panel === "batch") return IGNORE;
+    return input.repeat ? CONSUME : { type: "openFavorites" };
+  }
 
   if (command && key === "a") {
-    // A text field keeps its own select-all.
-    if (ctx.inField) return IGNORE;
-    const ready = ctx.canSelectAll && ctx.itemCount > 0;
+    if (editingText) return IGNORE;
+    const ready = ctx.canSelectAll && !ctx.searchPending && ctx.itemCount > 0;
     if (ctx.panel === "batch") return ready ? { type: "toggleSelectAll" } : CONSUME;
-    // Editing, translating, a preview or 常用: Cmd+A must not swap the panel out.
-    if (ctx.panel !== null) return IGNORE;
+    if (ctx.panel !== null && !(ctx.inSearch && ctx.listKeys)) return IGNORE;
     return ready ? { type: "startBatchSelectAll" } : CONSUME;
   }
 
@@ -97,19 +112,38 @@ export const resolveKey = (input: KeyInput, ctx: KeyContext): KeyAction => {
     return ctx.panel === "edit" || ctx.panel === "translate" ? IGNORE : { type: "focusSearch" };
   }
 
+  const unmodified = !input.metaKey && !input.ctrlKey && !input.altKey;
+  if (unmodified && !ctx.inField && input.key !== " " && Array.from(input.key).length === 1 &&
+      (ctx.listKeys || ctx.inFavorites || ctx.panel === "batch" || ctx.panel === "preview")) return { type: "typeInSearch" };
+
+  if (isDelete(input) && input.repeat && !editingText) return CONSUME;
+
   // Batch mode: no single-item paste or delete, so a stray Return or Delete
   // can't act on one entry.
   if (ctx.panel === "batch") {
-    if (ctx.inField) return IGNORE;
+    if (editingText) return IGNORE;
     if (isDelete(input)) return ctx.batchCount > 0 ? { type: "batchDelete" } : IGNORE;
     return IGNORE;
   }
 
-  if (!ctx.listKeys) return IGNORE;
-  if (ctx.inField && !ctx.inSearch) return IGNORE;
+  if (command && key === "y" && (ctx.panel === "preview" || ctx.inFavorites)) {
+    return input.repeat ? CONSUME : { type: "togglePreview" };
+  }
+  if (input.key === " " && unmodified && !input.shiftKey && !editingText &&
+      (ctx.listKeys || ctx.panel === "preview" || ctx.inFavorites)) {
+    if (input.repeat || (ctx.searchPending && ctx.panel !== "preview" && !ctx.inFavorites)) return CONSUME;
+    return { type: "spacePreview" };
+  }
+  if (!ctx.listKeys || (ctx.inField && !ctx.inSearch)) return IGNORE;
 
-  const selected = ctx.selectedIndex !== null && ctx.selectedIndex < ctx.itemCount;
+  const selected = ctx.selectedIndex !== null && ctx.selectedIndex >= 0 && ctx.selectedIndex < ctx.itemCount;
+  if (command && (key === "y" || key === "e" || key === "k")) {
+    if (input.repeat || !selected || ctx.searchPending) return CONSUME;
+    if (key === "y") return { type: "togglePreview" };
+    return key === "e" ? { type: "edit" } : { type: "menu" };
+  }
   if (input.key === "Enter" && !input.metaKey && !input.ctrlKey && !input.altKey) {
+    if (input.repeat) return CONSUME;
     if (ctx.searchPending) return { type: "flushSearch" };
     if (!selected) return IGNORE;
     return input.shiftKey ? { type: "pastePlain" } : { type: "paste" };
@@ -132,6 +166,7 @@ export const resolveKey = (input: KeyInput, ctx: KeyContext): KeyAction => {
   }
 
   if (input.key === "ArrowDown" || input.key === "ArrowUp") {
+    if (ctx.searchPending) return CONSUME;
     const last = ctx.itemCount - 1;
     if (last < 0) return CONSUME;
     const position = ctx.selectedIndex;
@@ -143,6 +178,8 @@ export const resolveKey = (input: KeyInput, ctx: KeyContext): KeyAction => {
   }
 
   if (!selected) return IGNORE;
-  if (isDelete(input) && !ctx.inSearch) return { type: "remove" };
+  if (isDelete(input) && !editingText && !(ctx.inSearch && input.key === "Delete")) {
+    return ctx.explicitSelection && !ctx.searchPending ? { type: "remove" } : CONSUME;
+  }
   return IGNORE;
 };
