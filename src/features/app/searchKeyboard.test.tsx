@@ -168,6 +168,17 @@ beforeEach(() => {
   root = createRoot(host);
 });
 
+test("Enter on a focused toolbar button keeps the selected clipboard item intact", () => {
+  mount();
+  key("ArrowDown");
+  const settings = host.querySelector<HTMLButtonElement>(".settings-button")!;
+  settings.focus();
+  expect(key("Enter", {}, settings).defaultPrevented).toBe(false);
+  expect(used).toEqual([]);
+  key("Enter", {}, input());
+  expect(used).toEqual(["paste 1"]);
+});
+
 test.each([true, false])("browser shortcuts reach the recorder with developer shortcuts enabled or disabled (%s)", allowDevReload => {
   uninstall();
   uninstall = installBrowserAcceleratorBlocker({ allowDevReload });
@@ -525,7 +536,7 @@ describe("live search", () => {
   test("waits through composition and immediately searches the text committed by the IME", () => {
     mount({ language: "zh" });
     expect(input().getAttribute("aria-label")).toBe("搜索");
-    expect(Array.from(host.querySelectorAll(".searchbox-letters span"), (span) => span.textContent)).toEqual(["搜", "索"]);
+    expect(input().placeholder).toBe("搜索");
     edit("before");
     act(() => input().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
     edit("zhong");

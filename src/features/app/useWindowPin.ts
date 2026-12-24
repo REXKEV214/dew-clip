@@ -45,10 +45,12 @@ export const useWindowPin = (
     pushToast(t(mode === "normal" ? "pinned_normal_hint" : "pinned_esc_hint"));
 
   const togglePinned = () => {
-    const pinned = !windowPinnedRef.current;
-    updateWindowPinned(pinned);
-    invoke("set_window_pinned", { pinned }).catch(console.error);
-    if (pinned) showPinnedToast(pinModeRef.current);
+    pinModeChange.current = pinModeChange.current.then(async () => {
+      const pinned = !windowPinnedRef.current;
+      await invoke("set_window_pinned", { pinned });
+      updateWindowPinned(pinned);
+      if (pinned) showPinnedToast(pinModeRef.current);
+    }).catch((error) => pushToast(t("save_failed") + String(error), 3000));
   };
 
   const selectPinMode = (mode: WindowPinMode, fromHeader: boolean) => {

@@ -202,7 +202,8 @@ const DECODED_PREVIEW: &str =
 fn history_columns(id_column: &str) -> String {
     format!(
         "{id_column} AS id, content_type,
-         CASE WHEN content_type IN ('text','code','url','rich_text') AND instr(content, char(0)) = 0
+         CASE WHEN octet_length(content) > 2000 AND content_type IN ('text','code','url','rich_text')
+                   AND instr(content, char(0)) = 0
               THEN substr({DECODED_CONTENT}, 1, 2001) ELSE {DECODED_CONTENT} END,
          source_app, sort_at, {DECODED_PREVIEW}, is_pinned, tags, use_count,
          is_external, pinned_order, source_app_path, note, created_at, last_used_at,
@@ -313,7 +314,7 @@ impl SqliteClipboardRepository {
 
     pub(crate) fn with_reader(conn: Arc<Mutex<Connection>>, path: &std::path::Path) -> rusqlite::Result<Self> {
         let reader = crate::database::open_read_only(path)?;
-        reader.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456")?;
+        reader.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA mmap_size=0; PRAGMA cache_size=-4096")?;
         register_history_functions(&reader)?;
         register_history_functions(&conn.lock().unwrap())?;
         Ok(Self { conn, reader: Arc::new(Mutex::new(reader)), history_functions_registered: ().into() })
@@ -574,26 +575,37 @@ impl SqliteClipboardRepository {
         })
     }
 
-    fn history_page_sql(kind: Option<&str>, mode: ClipboardSortMode) -> String {
+    fn has_protected_history_sql() -> String {
+        let encoded = super::migrations::encoded_history_filter();
+        format!("SELECT EXISTS(SELECT 1 FROM clipboard_history WHERE {encoded}
+            AND (content GLOB 'enc1:*' OR preview GLOB 'enc1:*'
+                 OR content GLOB 'dpapi:*' OR preview GLOB 'dpapi:*'))")
+    }
+
+    fn history_page_sql(kind: Option<&str>, mode: ClipboardSortMode, check_keys: bool) -> String {
         let order = mode.order_clause();
         let columns = history_columns("id");
         let filter = type_filter_sql(kind);
+        let readable = if check_keys { HISTORY_READABLE } else { "1" };
         format!(
             "SELECT {columns}, 0 FROM clipboard_history
-             WHERE {filter} AND (:since IS NULL OR sort_at > :since) AND {HISTORY_READABLE}
+             WHERE {filter} AND (:since IS NULL OR sort_at > :since) AND {readable}
              ORDER BY {order} LIMIT :limit OFFSET :offset"
         )
     }
 
     fn fetch_history(
-        conn: &Connection,
+        conn: &rusqlite::Transaction<'_>,
         since: Option<i64>,
         limit: i32,
         offset: i32,
         kind: Option<&str>,
         mode: ClipboardSortMode,
     ) -> rusqlite::Result<Vec<ClipboardEntry>> {
-        let sql = Self::history_page_sql(kind, mode);
+        // 与分页共用快照。无密文时只沿排序索引跳过前面的记录。
+        let check_keys = offset == 0 || conn.prepare_cached(&Self::has_protected_history_sql())?
+            .query_row([], |row| row.get::<_, bool>(0))?;
+        let sql = Self::history_page_sql(kind, mode, check_keys);
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(
             rusqlite::named_params! { ":kind": kind, ":since": since, ":limit": limit, ":offset": offset },
@@ -628,7 +640,8 @@ impl SqliteClipboardRepository {
     ) -> Result<Vec<ClipboardEntry>, String> {
         let conn = self.reader.lock().map_err(|e| e.to_string())?;
         self.ensure_history_functions(&conn)?;
-        Self::fetch_history(&conn, since, limit.max(0), offset.max(0), kind, mode)
+        let snapshot = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        Self::fetch_history(&snapshot, since, limit.max(0), offset.max(0), kind, mode)
             .map_err(|e| e.to_string())
     }
 
@@ -663,7 +676,10 @@ impl SqliteClipboardRepository {
             let snapshot = conn.unchecked_transaction()?;
             let conn = &snapshot;
             session.retain(|entry| matches_type(entry, kind));
-            if !session.is_empty() {
+            if session.is_empty() {
+                return Self::fetch_history(conn, None, limit, offset, kind, mode);
+            }
+            {
                 // A legacy positive ID can also be present in memory. The
                 // database wins before ranking so that pages contain unique IDs.
                 let mut exists = conn.prepare_cached(

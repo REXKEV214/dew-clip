@@ -191,6 +191,12 @@ fn migration_14_preserves_existing_order_and_backfills_creation_time() {
         .collect::<Result<Vec<_>>>()
         .expect("collect migrated order");
     assert_eq!(migrated_order, vec![2, 1]);
+    run_migrations(&conn).expect("reopen upgraded database");
+    let preserved: i64 = conn.query_row(
+        "SELECT count(*) FROM clipboard_history WHERE preview='' AND html_content IS NULL AND content=''",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(preserved, 2);
     let version: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
             row.get(0)

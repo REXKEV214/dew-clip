@@ -299,9 +299,9 @@ pub fn init_db(path: &str) -> Result<Connection> {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA auto_vacuum = FULL;
-        PRAGMA mmap_size = 268435456;
+        PRAGMA mmap_size = 0;
         PRAGMA temp_store = MEMORY;
-        PRAGMA cache_size = -64000;
+        PRAGMA cache_size = -8192;
     ",
     )?;
 

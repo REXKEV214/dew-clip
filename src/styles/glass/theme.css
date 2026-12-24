@@ -1,20 +1,16 @@
-/*
- * DewClip. The window sits on one native glass view (NSGlassEffectView,
- * as in Maccy), and the web layer is transparent over it. Everything drawn here
- * is translucent on purpose: nothing may turn into a white card. What separates
- * elements is a hairline and a soft shadow, never an opaque fill.
- */
-
 :root {
-  --frosted-tint-rgb: 255, 255, 255;
+  --frosted-tint-rgb: 247, 248, 252;
+  --content-opacity: 0.64;
+  --hover-fill: rgba(51, 68, 94, 0.065);
+  --row-line: rgba(28, 37, 60, 0.1);
   --window-radius: 18px;
   --radius-card: 13px;
   --radius-control: 9px;
   --radius-small: 7px;
 
-  --text-primary: rgba(0, 0, 0, 0.86);
-  --text-secondary: rgba(0, 0, 0, 0.58);
-  --text-tertiary: rgba(0, 0, 0, 0.42);
+  --text-primary: #1c2029;
+  --text-secondary: #515966;
+  --text-tertiary: #656d7c;
 
   /* Theme colour (blue by default); shared/lib/accent.ts swaps these. */
   --accent: #0a84ff;
@@ -38,13 +34,13 @@
   --error-ink: #d7372f;
   --danger-button: linear-gradient(180deg, #ff5f57, #e5372f);
 
-  --glass-fill: rgba(255, 255, 255, 0.14);
-  --glass-fill-hover: rgba(255, 255, 255, 0.28);
-  --glass-fill-active: rgba(255, 255, 255, 0.38);
+  --glass-fill: rgba(255, 255, 255, 0.48);
+  --glass-fill-hover: rgba(255, 255, 255, 0.72);
+  --glass-fill-active: rgba(41, 54, 75, 0.1);
   --glass-line: rgba(0, 0, 0, 0.11);
   --glass-line-strong: rgba(0, 0, 0, 0.18);
   --glass-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.62);
-  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 3px 10px rgba(0, 0, 0, 0.05);
+  --glass-shadow: 0 1px 3px rgba(32, 45, 71, 0.05);
   --glass-shadow-raised: 0 2px 4px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(0, 0, 0, 0.1);
 
   --popover-fill: rgba(250, 250, 252, 0.72);
@@ -56,19 +52,16 @@
   --picker-field-focus: rgba(255, 255, 255, 0.88);
   --scrollbar-thumb: rgba(0, 0, 0, 0.2);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
-  --side-panel-edge: rgba(255, 255, 255, 0.4);
   --search-clear-fill: rgba(0, 0, 0, 0.26);
   --search-clear-hover: rgba(0, 0, 0, 0.42);
   --search-hit-fill: rgba(var(--accent-rgb), 0.2);
   --pause-fill: rgba(232, 159, 36, 0.16);
   --pause-button-fill: rgba(232, 159, 36, 0.2);
   --pause-ink: var(--text-primary);
-  --card-rule-color: rgba(0, 0, 0, 0.13);
   --check-fill: rgba(255, 255, 255, 0.2);
   --badge-fill: rgba(0, 0, 0, 0.06);
   --favorite-actions-fill: rgba(250, 250, 252, 0.84);
   --batch-preview-fill: rgba(255, 255, 255, 0.1);
-  --section-hover: rgba(255, 255, 255, 0.12);
   --setting-rule: rgba(0, 0, 0, 0.06);
   --hint-fill: rgba(0, 0, 0, 0.34);
   --switch-track: rgba(0, 0, 0, 0.14);
@@ -80,10 +73,7 @@
   --brand-gradient: linear-gradient(135deg, #0a84ff 0%, #0057c8 55%, #3a3fd9 100%);
   --brand-link: #0066e0;
 
-  --space-page: 14px;
-  /* The gap on both sides of a card's dashed line, so names, icons, text and
-     images all sit the same distance from it. */
-  --card-rule-gap: 7px;
+  --space-page: 13px;
 
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
@@ -100,7 +90,10 @@
 }
 
 :root[data-theme="dark"] {
-  --frosted-tint-rgb: 34, 34, 40;
+  --frosted-tint-rgb: 29, 31, 37;
+  --content-opacity: 0.045;
+  --hover-fill: rgba(255, 255, 255, 0.075);
+  --row-line: rgba(235, 242, 255, 0.10);
   color-scheme: dark;
   --text-primary: rgba(255, 255, 255, 0.94);
   --text-secondary: rgba(255, 255, 255, 0.74);
@@ -125,7 +118,7 @@
   --glass-line: rgba(255, 255, 255, 0.14);
   --glass-line-strong: rgba(255, 255, 255, 0.23);
   --glass-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.15);
-  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 3px 10px rgba(0, 0, 0, 0.16);
+  --glass-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
   --glass-shadow-raised: 0 2px 4px rgba(0, 0, 0, 0.26), 0 8px 24px rgba(0, 0, 0, 0.32);
 
   --popover-fill: rgba(34, 34, 40, 0.88);
@@ -137,7 +130,6 @@
   --picker-field-focus: rgba(255, 255, 255, 0.13);
   --scrollbar-thumb: rgba(255, 255, 255, 0.23);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.38);
-  --side-panel-edge: rgba(255, 255, 255, 0.09);
   --search-clear-fill: rgba(255, 255, 255, 0.17);
   --search-clear-hover: rgba(255, 255, 255, 0.3);
   --search-hit-fill: rgba(var(--accent-rgb), 0.22);
@@ -145,12 +137,10 @@
   --pause-fill: rgba(232, 159, 36, 0.19);
   --pause-button-fill: rgba(232, 159, 36, 0.24);
   --pause-ink: #ffd68d;
-  --card-rule-color: rgba(255, 255, 255, 0.19);
   --check-fill: var(--glass-fill);
   --badge-fill: var(--glass-fill-hover);
   --favorite-actions-fill: rgba(40, 40, 47, 0.92);
   --batch-preview-fill: rgba(0, 0, 0, 0.18);
-  --section-hover: var(--glass-fill-hover);
   --setting-rule: rgba(255, 255, 255, 0.09);
   --hint-fill: var(--glass-fill-active);
   --switch-track: var(--glass-fill-active);

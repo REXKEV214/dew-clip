@@ -1,5 +1,6 @@
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Virtuoso, type Components, type ListProps, type VirtuosoHandle } from "react-virtuoso";
+import { Clipboard, SearchX } from "lucide-react";
 import type { HistorySelection } from "../app/useHistorySelection";
 import { indexOfEntry } from "../batch/batchSelection";
 import type { ReactNode } from "react";
@@ -27,6 +28,7 @@ interface ClipboardListProps {
   items: ClipboardEntry[];
   loaded: boolean;
   searching: boolean;
+  onShowAll: () => void;
   hasMore: boolean;
   loading: boolean;
   show: AbortSignal | null;
@@ -47,7 +49,6 @@ interface ListContext {
 const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
   List: forwardRef<HTMLDivElement, ListProps & { context?: ListContext }>(({ context: _context, ...props }, ref) =>
     <div {...props} ref={ref} data-history-list="" />),
-  // Room above the first card for its search glow, which would be cut off.
   Header: () => <div className="list-start" />,
   Footer: ({ context }) =>
     context?.loading ? <div className="list-footer">{context.t("loading")}</div> : <div className="list-end" />,
@@ -57,7 +58,7 @@ const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
 const itemKey = (_index: number, item: ClipboardEntry) => `${item.id}:${item.created_at ?? 0}`;
 
 const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
-  ({ t, items, loaded, searching, hasMore, loading, show, queryReady, historySelection, selection, onLoadMore, renderItem }, ref) => {
+  ({ t, items, loaded, searching, onShowAll, hasMore, loading, show, queryReady, historySelection, selection, onLoadMore, renderItem }, ref) => {
     const selected = useSyncExternalStore(historySelection.subscribe, historySelection.get);
     const selectedIndex = useMemo(() => indexOfEntry(items, selected), [items, selected]);
     const selectedId = selection.batchMode || selectedIndex === null ? undefined : items[selectedIndex]?.id;
@@ -121,11 +122,14 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
     }, [endReached, items.length]);
     const context = useMemo(() => ({ t, loading, selection: { ...selection, selectedId } }), [loading, selectedId, selection, t]);
 
-    if (loaded && items.length === 0) {
+    if (loaded && items.length === 0 && queryReady) {
       return (
-        <div className="empty-state">
+        <div className="empty-state" role="status">
+          {searching ? <SearchX size={32} strokeWidth={1.45} /> : <Clipboard size={32} strokeWidth={1.45} />}
           <p className="empty-title">{searching ? t("empty_search") : t("empty_title")}</p>
-          {!searching && <p className="empty-hint">{t("empty_hint")}</p>}
+          {searching
+            ? <button className="empty-reset" type="button" onClick={onShowAll}>{t("show_all_history")}</button>
+            : <p className="empty-hint">{t("empty_hint")}</p>}
         </div>
       );
     }
@@ -137,6 +141,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
         scrollerRef={setScroller}
         isScrolling={markScrolling}
         className="clipboard-list"
+        defaultItemHeight={80}
         data={items}
         context={context}
         computeItemKey={itemKey}

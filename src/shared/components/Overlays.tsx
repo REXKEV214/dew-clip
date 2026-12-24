@@ -1,23 +1,11 @@
-import { AnimatePresence, motion } from "framer-motion";
 import AppModal from "./AppModal";
 import type { ConfirmDialogState, ToastItem, Translate } from "../types";
 
 export const ToastContainer = ({ toasts }: { toasts: ToastItem[] }) => (
-  <div className="toast-container">
-    <AnimatePresence>
-      {toasts.map((toast) => (
-        <motion.div
-          key={toast.id}
-          initial={{ opacity: 0, y: -10, scale: 0.96 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.16 } }}
-          transition={{ type: "spring", stiffness: 420, damping: 30 }}
-          className="toast glass-popover"
-        >
-          {toast.msg}
-        </motion.div>
-      ))}
-    </AnimatePresence>
+  <div className="toast-container" role="status">
+    {toasts.map((toast) => (
+      <div key={toast.id} className="toast glass-popover">{toast.msg}</div>
+    ))}
   </div>
 );
 
@@ -31,8 +19,9 @@ export const ConfirmDialog = ({
   confirmLabel: string;
   cancelLabel: string;
   onClose: () => void;
-}) => (
-  <AppModal open={state.show} onClose={onClose} onBlurGuardResult={state.onBlurGuardResult}
+}) => state.show ? (
+  // 关闭时卸载弹窗，让清理逻辑继续使用该次打开时的菜单释放回调。
+  <AppModal open onClose={onClose} onBlurGuardResult={state.onBlurGuardResult}
     panelClassName="modal-panel glass-popover" ariaLabel={state.title}>
     <h3 className="modal-title">{state.title}</h3>
     <p className="modal-message">{state.message}</p>
@@ -49,6 +38,6 @@ export const ConfirmDialog = ({
       </button>
     </div>
   </AppModal>
-);
+) : null;
 
 export type { Translate };

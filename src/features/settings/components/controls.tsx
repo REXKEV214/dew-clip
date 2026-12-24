@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { getHotkeyDisplayTokens } from "../../../shared/lib/hotkeyDisplay";
 import { hotkeyKeyFromEvent } from "../../../shared/lib/hotkeyKey";
@@ -118,11 +118,13 @@ export const Segmented = <T extends string>({
 );
 
 export const Section = ({
+  icon: Icon,
   title,
   open,
   onToggle,
   children,
 }: {
+  icon: LucideIcon;
   title: string;
   open: boolean;
   onToggle: () => void;
@@ -130,6 +132,7 @@ export const Section = ({
 }) => (
   <section className={`settings-section${open ? " is-open" : ""}`}>
     <button type="button" className="settings-section-header" aria-expanded={open} onClick={onToggle}>
+      <Icon className="section-icon" size={16} aria-hidden />
       <h3>{title}</h3>
       {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
     </button>

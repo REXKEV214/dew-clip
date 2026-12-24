@@ -4,6 +4,7 @@ use tauri::{AppHandle, Manager};
 use crate::database::DbState;
 use crate::infrastructure::repository::{
     clipboard_repo::SqliteClipboardRepository, favorites_repo,
+    migrations::{encoded_history_filter, HISTORY_NEEDS_KEY},
 };
 
 pub fn spawn_sensitive_alignment(app_handle: AppHandle) {
@@ -14,11 +15,11 @@ pub fn spawn_sensitive_alignment(app_handle: AppHandle) {
         let state = app_handle.state::<DbState>();
         let needs_key = {
             let conn = state.conn.lock().unwrap();
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE value GLOB 'enc1:*' OR value GLOB 'plain:*')
+            conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM settings WHERE value GLOB 'enc1:*' OR value GLOB 'plain:*')
                 OR EXISTS(SELECT 1 FROM favorites WHERE is_encrypted=1)
                 OR EXISTS(SELECT 1 FROM entry_tags WHERE tag COLLATE NOCASE IN ('sensitive','密码','password'))
-                OR EXISTS(SELECT 1 FROM clipboard_history WHERE content GLOB 'enc1:*' OR preview GLOB 'enc1:*'
-                    OR html_content GLOB 'enc1:*' OR content GLOB 'plain:*' OR preview GLOB 'plain:*' OR html_content GLOB 'plain:*')",
+                OR EXISTS(SELECT 1 FROM clipboard_history WHERE {} AND ({HISTORY_NEEDS_KEY}))",
+                encoded_history_filter()),
                 [], |row| row.get::<_, bool>(0))
         };
         match needs_key {

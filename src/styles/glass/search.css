@@ -26,196 +26,134 @@
 
 .list-toolbar {
   flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 0 var(--space-page) 10px;
-  border-bottom: 0.5px solid var(--glass-line);
+  padding: 0 var(--space-page);
+  box-shadow: 0 0.5px var(--row-line);
 }
 
 .searchbox {
-  position: relative;
   height: 36px;
-  border-radius: var(--radius-control);
-  background: var(--glass-fill);
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line), inset 0 1px 2px rgba(0, 0, 0, 0.03);
-  overflow: hidden;
-  transition: background 0.2s ease, box-shadow 0.2s ease;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: var(--content-fill);
+  border-radius: 11px;
+  padding: 0 6px 0 11px;
+  box-shadow: 0 0 0 0.5px var(--glass-line), var(--glass-shadow);
+  transition: box-shadow 120ms ease;
 }
 
-.searchbox.is-active {
-  background: var(--glass-fill-hover);
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line-strong), inset 0 1px 2px rgba(0, 0, 0, 0.03);
+.searchbox:focus-within {
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft);
 }
 
 .searchbox-icon {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 30px;
-  height: 100%;
-  display: grid;
-  place-items: center;
-  color: var(--text-secondary);
-  border-right: 0.5px solid var(--glass-line);
-  pointer-events: none;
-  transition: color 0.46s ease;
+  display: flex;
+  color: var(--text-tertiary);
 }
 
-/* The magnifier turns blue as the letters slide into the blue button. */
 .searchbox.is-active .searchbox-icon {
-  color: var(--accent-icon);
+  color: var(--accent-ink);
 }
 
 .searchbox-input {
-  position: absolute;
-  inset: 0 3px 0 38px;
-  width: auto;
+  flex: 1;
+  min-width: 0;
   height: 100%;
+  font-size: 14px;
   border: 0;
+  outline: none;
   padding: 0;
   background: transparent;
-  font-size: 14px;
-  transition: right 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+  caret-color: var(--accent);
 }
 
-.searchbox.is-active .searchbox-input {
-  right: calc(var(--search-button-width) + 10px);
-}
-
-.searchbox-input:focus-visible {
-  outline: none;
+.searchbox-input::placeholder {
+  color: var(--text-tertiary);
 }
 
 .searchbox-clear {
-  position: absolute;
-  top: 50%;
-  right: calc(var(--search-button-width) + 8px);
-  width: 16px;
-  height: 16px;
-  margin-top: -8px;
-  border-radius: 50%;
   display: grid;
   place-items: center;
-  color: #fff;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
   background: var(--search-clear-fill);
+  color: var(--text-primary);
 }
 
 .searchbox-clear:hover {
   background: var(--search-clear-hover);
 }
 
-.searchbox.is-active .searchbox-input:has(+ .searchbox-clear) {
-  right: calc(var(--search-button-width) + 28px);
+.search-shortcut {
+  font: 500 11px var(--font-ui);
+  border-radius: 5px;
+  padding: 2px 5px;
+  border: 0.5px solid var(--glass-line);
+  color: var(--text-tertiary);
+  margin-right: 4px;
 }
 
 .searchbox-button {
-  position: absolute;
-  top: 3px;
-  bottom: 3px;
-  right: 3px;
-  width: var(--search-button-width);
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 7px;
+  height: 25px;
   border-radius: 7px;
-  transform-origin: right center;
-  transform: scaleX(0);
-  opacity: 0;
-  pointer-events: none;
-  background: linear-gradient(180deg, var(--accent-control-light) 0%, var(--accent-control-mid) 55%, var(--accent-control-strong) 100%);
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.55), 0 1px 3px rgba(var(--accent-strong-rgb), 0.32);
-  transition:
-    transform 0.38s cubic-bezier(0.32, 0.72, 0, 1),
-    width 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.16s ease,
-    filter 0.14s ease;
-}
-
-/* ‹ in front of "Search": one more click takes the box back to rest. */
-.searchbox-arrow {
-  position: absolute;
-  left: 8px;
-  top: 50%;
-  margin-top: -6.5px;
-  color: #fff;
-  opacity: 0;
-  transform: translateX(4px);
-  transition: opacity 0.2s ease, transform 0.32s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-.searchbox.can-collapse .searchbox-arrow {
-  opacity: 1;
-  transform: translateX(0);
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--accent-ink);
 }
 
 .searchbox.is-active .searchbox-button {
-  transform: scaleX(1);
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.searchbox-button:hover {
-  filter: brightness(1.08);
-}
-
-.searchbox-button:active {
-  filter: brightness(0.92);
-}
-
-/* "Search": the placeholder at rest, the button's label on focus. */
-.searchbox-letters {
-  position: absolute;
-  left: 38px;
-  top: 0;
-  height: 100%;
   display: flex;
-  align-items: center;
-  gap: 0.5px;
-  pointer-events: none;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-secondary);
 }
 
-.searchbox-letters span {
-  display: inline-block;
-  transition:
-    transform 0.46s cubic-bezier(0.68, -0.4, 0.265, 1.35),
-    color 0.3s ease;
-}
-
-.searchbox.is-active .searchbox-letters span {
-  transform: translateX(var(--search-shift));
-  color: #fff;
-}
-
-/* Tabs ------------------------------------------------------------------- */
+.searchbox-button:hover { background: var(--hover-fill); }
+.searchbox-button:active { background: var(--accent-soft); }
 
 .type-tabs {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 6px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 39px;
+  margin: 0 -3px;
 }
 
 .type-tab {
-  height: 27px;
+  position: relative;
+  flex: 1;
   min-width: 0;
+  height: 26px;
   border-radius: var(--radius-small);
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
   color: var(--text-secondary);
-  background: var(--glass-fill);
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line);
-  transition: background 0.14s ease, color 0.14s ease;
+  font-weight: 500;
+  font-size: 12px;
+  transition: color 100ms ease, background 100ms ease;
 }
 
-.type-tab:hover {
-  color: var(--text-primary);
-  background: var(--glass-fill-hover);
-}
+.type-tab:hover { background: var(--hover-fill); }
+.type-tab:active { background: var(--accent-soft); }
 
 .type-tab.is-active {
-  color: #fff;
-  background: linear-gradient(180deg, var(--accent-control-light), var(--accent-control-mid));
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.5), 0 1px 3px rgba(var(--accent-strong-rgb), 0.28);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.type-tab.is-active::after {
+  position: absolute;
+  content: "";
+  left: 16%;
+  right: 16%;
+  bottom: -6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-icon);
+}
+
+:lang(en) .type-tab { flex: 1 0 auto; }
+
+@container (max-width: 330px) {
+  :lang(en) .type-tab { font-size: 11px; }
 }

@@ -44,6 +44,12 @@ export const isField = (target: EventTarget | null) =>
 
 export const hasOpenDialog = () => document.querySelector("[aria-modal='true']") !== null;
 
+export const isInteractiveControl = (target: EventTarget | null) =>
+  target instanceof Element && Boolean(target.closest(
+    "button, a[href], summary, video[controls], audio[controls], [role='button'], [role='tab'], " +
+    "[role='link'], [role='checkbox'], [role='switch'], [role='radio'], [role='option'], [role='menuitem'], [role='slider']"
+  ));
+
 const hasActiveTextSelection = (target: EventTarget | null) =>
   target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
     ? target.selectionStart !== target.selectionEnd
@@ -59,8 +65,7 @@ export const useKeyboard = (options: KeyboardOptions) => {
       if (event.defaultPrevented && !isBrowserFindSuppressed(event)) return;
       if ((event.key === "ArrowUp" || event.key === "ArrowDown") && event.target instanceof Element &&
           event.target.closest("[data-queue-reorder]")) return;
-      if ((event.key === "Enter" || event.key === " ") && event.target instanceof Element &&
-          event.target.closest(".window-close")) return;
+      if ((event.key === "Enter" || event.key === " ") && isInteractiveControl(event.target)) return;
       const inSearch = event.target instanceof HTMLElement && event.target.classList.contains("searchbox-input");
       if (event.isComposing || event.keyCode === 229 || current.isSearchComposing(inSearch) || current.isComposing()) return;
       if (event.key === "Tab" && !inSearch && event.target instanceof Element &&

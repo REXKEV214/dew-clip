@@ -77,9 +77,12 @@ const AppHeader = ({
     </button>
 
     {showSettings ? (
-      <button type="button" className="icon-button back-button" title={t("back")} aria-label={t("back")} onClick={onBack}>
-        <ArrowLeft size={16} />
-      </button>
+      <>
+        <button type="button" className="icon-button back-button" title={t("back")} aria-label={t("back")} onClick={onBack}>
+          <ArrowLeft size={16} />
+        </button>
+        <h2 className="app-name">{t("settings")}</h2>
+      </>
     ) : (
       <>
         <span className="app-name">DewClip</span>
@@ -93,7 +96,7 @@ const AppHeader = ({
             }}><Pause size={15} /></button>}
           <button
             type="button"
-            className={`favorites-button${favoritesOpen ? " is-active" : ""}`}
+            className={`icon-button favorites-button${favoritesOpen ? " is-active" : ""}`}
             title={t("favorites")}
             aria-label={t("favorites")}
             aria-pressed={favoritesOpen}

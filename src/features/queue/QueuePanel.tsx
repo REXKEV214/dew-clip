@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Reorder, useDragControls } from "framer-motion";
+import { ReorderList } from "../../shared/components/ReorderList";
 import { FileText, Film, GripVertical, Image, X } from "lucide-react";
 import { useImageThumbnail, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
@@ -118,7 +119,7 @@ export default function QueuePanel({ t, items, hotkey, onReorder, onRemove, onCl
       </div>
       <p className="queue-status" title={!hotkey ? t("sequential_hotkey_empty") : undefined}>{status}</p>
       <div className="panel-fill">
-        <Reorder.Group axis="y" values={ordered} onReorder={stageOrder} className="batch-list batch-preview queue-scroll">
+        <ReorderList values={ordered} onReorder={stageOrder} className="batch-list batch-preview queue-scroll">
           {ordered.map((item, index) => (
             <QueueRow
               key={item.queueId}
@@ -130,7 +131,7 @@ export default function QueuePanel({ t, items, hotkey, onReorder, onRemove, onCl
               onMove={(delta) => moveItem(index, delta)}
             />
           ))}
-        </Reorder.Group>
+        </ReorderList>
       </div>
       <div className="panel-actions">
         <button type="button" className="glass-button" onClick={onEnd}>{t("sequential_stop")}</button>

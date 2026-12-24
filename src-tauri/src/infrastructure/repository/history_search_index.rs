@@ -1,6 +1,7 @@
 use crate::database::{has_sensitive_tag, is_text_type};
 use crate::infrastructure::encryption::is_encrypted_value;
 use rusqlite::{params, Connection};
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +29,24 @@ pub(super) fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
             END;"))?;
     }
     Ok(())
+}
+
+// 三字符索引也能查两个汉字。正文和查询都把相邻的非 ASCII 字符隔开，
+// 如“常用”变为“常 用”。索引只筛选候选，最终仍在原文逐词核对。
+fn index_text(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut previous_non_ascii = false;
+    for ch in text.chars() {
+        if previous_non_ascii && !ch.is_ascii() {
+            result.push(' ');
+        }
+        result.push(ch);
+        previous_non_ascii = !ch.is_ascii();
+    }
+    Cow::Owned(result)
 }
 
 fn snapshot_current(conn: &Connection) -> rusqlite::Result<bool> {
@@ -62,8 +81,10 @@ pub(crate) fn fill_batch(conn: &Connection) -> rusqlite::Result<usize> {
             (SELECT json_group_array(tag) FROM entry_tags WHERE entry_id=ch.id) FROM clipboard_history ch WHERE id=?")?;
         let mut insert =
             tx.prepare_cached("INSERT INTO history_trigrams(rowid,body) VALUES (?1,?2)")?;
+        let mut forget = tx.prepare_cached("DELETE FROM search_unindexed WHERE id=?")?;
+        let mut complete = tx.prepare_cached("DELETE FROM search_pending WHERE id=?")?;
         for id in &ids {
-            tx.execute("DELETE FROM search_unindexed WHERE id=?", [id])?;
+            forget.execute([id])?;
             let mut rows = select.query([id])?;
             if let Some(row) = rows.next()? {
                 let ty = row.get_ref(0)?.as_str()?;
@@ -91,7 +112,10 @@ pub(crate) fn fill_batch(conn: &Connection) -> rusqlite::Result<usize> {
                     let mut fields = vec![row.get_ref(4)?.as_str()?, row.get_ref(5)?.as_str()?];
                     fields.extend(normalized.iter().map(String::as_str));
                     if is_text_type(ty) {
-                        fields.extend([content, preview]);
+                        fields.push(content);
+                        if !preview.is_ascii() || !content.starts_with(preview) {
+                            fields.push(preview);
+                        }
                     }
                     if matches!(ty, "file" | "video") {
                         fields.extend(crate::services::clipboard::file_names(content));
@@ -102,16 +126,24 @@ pub(crate) fn fill_batch(conn: &Connection) -> rusqlite::Result<usize> {
                     if fields.iter().any(|field| field.contains('\0')) {
                         tx.execute("INSERT INTO search_unindexed VALUES(?)", [id])?;
                     } else {
-                        let body = fields
-                            .iter()
-                            .map(|field| field.to_lowercase())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        insert.execute(params![id, body])?;
+                        let mut body = String::with_capacity(fields.iter().map(|s| s.len() + 1).sum());
+                        for field in fields {
+                            if !field.is_empty() {
+                                let start = body.len();
+                                if field.is_ascii() {
+                                    body.push_str(field);
+                                    body[start..].make_ascii_lowercase();
+                                } else {
+                                    body.push_str(&field.to_lowercase());
+                                }
+                                body.push('\n');
+                            }
+                        }
+                        insert.execute(params![id, index_text(&body).as_ref()])?;
                     }
                 }
             }
-            tx.execute("DELETE FROM search_pending WHERE id=?", [id])?;
+            complete.execute([id])?;
         }
     }
     if ids.len() < 64 {
@@ -121,8 +153,9 @@ pub(crate) fn fill_batch(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(ids.len())
 }
 
-pub(crate) fn start(conn: Arc<Mutex<Connection>>) {
-    std::thread::spawn(move || loop {
+pub(crate) fn start(conn: &Arc<Mutex<Connection>>) {
+    let database = Arc::downgrade(conn);
+    std::thread::spawn(move || while let Some(conn) = database.upgrade() {
         let delay = match fill_batch(&conn.lock().unwrap()) {
             Ok(0) => Duration::from_secs(2),
             Ok(_) => Duration::from_millis(5),
@@ -131,6 +164,7 @@ pub(crate) fn start(conn: Arc<Mutex<Connection>>) {
                 Duration::from_secs(10)
             }
         };
+        drop(conn);
         std::thread::sleep(delay);
     });
 }
@@ -138,7 +172,7 @@ pub(crate) fn start(conn: Arc<Mutex<Connection>>) {
 pub(super) fn candidates(conn: &Connection, words: &[&str]) -> rusqlite::Result<Option<Vec<i64>>> {
     let mut grams = Vec::new();
     for word in words.iter().filter(|word| !word.contains('\0')).take(16) {
-        let chars: Vec<_> = word.chars().collect();
+        let chars: Vec<_> = index_text(word).chars().collect();
         for triple in chars
             .windows(3)
             .step_by((chars.len() / 8).max(1))

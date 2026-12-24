@@ -87,6 +87,8 @@ const zh = {
 
   // Search and tabs
   search_placeholder: "搜索",
+  history_types: "记录类型",
+  type_all: "全部",
   search_clear: "清空搜索",
   search_close: "收起搜索",
 
@@ -101,6 +103,7 @@ const zh = {
   empty_title: "还没有记录",
   empty_hint: "复制的内容会出现在这里",
   empty_search: "没有找到匹配的内容",
+  show_all_history: "查看全部记录",
   loading: "加载中…",
   more_files: "等 {count} 个文件",
 
@@ -591,6 +594,8 @@ const en: Record<TranslationKey, string> = {
   pause_failed: "Couldn’t pause recording.",
 
   search_placeholder: "Search",
+  history_types: "Content type",
+  type_all: "All",
   search_clear: "Clear search",
   search_close: "Close search",
 
@@ -604,6 +609,7 @@ const en: Record<TranslationKey, string> = {
   empty_title: "Nothing here yet",
   empty_hint: "What you copy will appear here",
   empty_search: "No matches",
+  show_all_history: "Show all history",
   loading: "Loading…",
   more_files: "and {count} more",
 

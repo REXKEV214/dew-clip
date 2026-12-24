@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.5.0 — 2026-12-24
+
+### History and search
+
+- Switch between **All** and the type tabs. If a search returns no matches, **Show all history** clears the search and type filter together.
+- The history list uses slimmer rows, clearer keyboard selection and compact actions. Settings groups have distinct icons in light and dark mode.
+- Two-character Chinese searches now use the in-memory search index. DewClip checks the original text before showing a match.
+- Deep history pages can skip earlier text and previews when there are no protected values to check. The database uses smaller caches, and drag controls load when you open a panel that uses them.
+
+### Keyboard and window behavior
+
+- Pressing Return on a focused toolbar button or type tab activates that control. Return in the search box still pastes the selected result.
+- Changing the window pin mode and toggling the pin now run in order. Closing settings saves the last position of the transparency slider.
+
+### Updating
+
+DewClip 1.2.0 and later can download this update in the background. Choose **Install and Reopen** when prompted. For a manual update on Apple silicon, download `DewClip_1.5.0.dmg`, quit DewClip and drag the app into Applications.
+
 ## 1.4.2 — 2026-12-11
 
 ### Fixed
