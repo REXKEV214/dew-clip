@@ -786,6 +786,16 @@ fn reset_keeps_the_local_recording_pause() {
 }
 
 #[test]
+fn reset_clears_paste_format_rules() {
+    let dirs = TestDirectory::new();
+    let mut conn = settings_db();
+    let rules = r#"[{"bundleId":"com.apple.Notes","name":"Notes","path":"/System/Applications/Notes.app","format":"plain"}]"#;
+    conn.execute("INSERT INTO settings VALUES ('app.paste_format_rules', ?)", [rules]).unwrap();
+    UpdateProgress::default().reset(&mut conn, &dirs.updates()).unwrap();
+    assert_eq!(SqliteSettingsRepository::get_raw(&conn, "app.paste_format_rules").unwrap(), None);
+}
+
+#[test]
 fn reset_restores_defaults_and_invalidates_an_in_flight_result() {
     use crate::database::AUTOSTART_FIRST_RUN_KEY;
     let dirs = TestDirectory::new();

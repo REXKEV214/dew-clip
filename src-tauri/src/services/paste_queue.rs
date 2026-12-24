@@ -11,7 +11,9 @@ use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::macos_api::{clipboard as native, permissions, window};
 use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, PasteHistoryChange};
-use crate::services::clipboard_ops::{self, MissingFiles, PasteMode, PasteTarget, PASTE_LOCK};
+use crate::services::clipboard_ops::{
+    self, paste_format::PasteRequest, MissingFiles, PasteDestination, PasteMode, PasteTarget, PASTE_LOCK,
+};
 use crate::services::recording_pause::wall_clock_ms;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -339,7 +341,7 @@ pub async fn start_sequential_from_entries(
         .ok_or_else(|| AppError::Validation("clipboard_snapshot_failed".into()))?;
 
     if !crate::WINDOW_PINNED.load(Ordering::Relaxed) {
-        clipboard_ops::handle_window_focus_for_paste(&app, generation).await?;
+        clipboard_ops::focus_for_paste(&app, generation, PasteTarget::previous_app()).await?;
         crate::NAVIGATION_ENABLED.store(false, Ordering::Relaxed);
     }
     update(&app, |queue| {
@@ -542,9 +544,9 @@ pub fn on_captured(
 #[tauri::command]
 pub async fn paste_next_step(app: AppHandle) -> AppResult<()> {
     let generation = window::panel_generation();
-    let target = PasteTarget::for_sequential_paste();
+    let destination = clipboard_ops::resolve_paste_application();
     let _guard = PASTE_LOCK.lock().await;
-    let result = paste_next(&app, target, generation).await;
+    let result = paste_next(&app, &destination, generation).await;
     if let Err(error) = &result {
         let reason = match error {
             AppError::Validation(reason) if reason == "accessibility_permission_required" => {
@@ -558,7 +560,7 @@ pub async fn paste_next_step(app: AppHandle) -> AppResult<()> {
     result
 }
 
-async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> AppResult<()> {
+async fn paste_next(app: &AppHandle, destination: &PasteDestination, generation: u64) -> AppResult<()> {
     let state = app.state::<PasteQueue>();
     let Some(source) = state
         .0
@@ -579,8 +581,8 @@ async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> Ap
         return Err(error);
     }
 
-    if let Some((after, missing)) = prepare_queued_paste(app, &state, source, target, generation).await? {
-        return clipboard_ops::paste_to_target_and_then(target, after, PasteMode::Sequential, async {
+    if let Some((after, missing)) = prepare_queued_paste(app, &state, source, destination, generation).await? {
+        return clipboard_ops::paste_to_target_and_then(destination.target, after, PasteMode::Sequential, async {
             finish_queue_step(app, &state, source, Some(Instant::now()), missing).await
         }).await;
     }
@@ -588,7 +590,7 @@ async fn paste_next(app: &AppHandle, target: PasteTarget, generation: u64) -> Ap
 }
 
 async fn prepare_queued_paste(
-    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, target: PasteTarget, generation: u64,
+    app: &AppHandle, state: &PasteQueue, source: EntryIdentity, destination: &PasteDestination, generation: u64,
 ) -> AppResult<Option<(isize, usize)>> {
     let Some(entry) = get_entry(app, source)? else { return Ok(None) };
     let content = &entry.content;
@@ -596,18 +598,21 @@ async fn prepare_queued_paste(
     if clipboard_ops::inspect_payload_files(content, kind, MissingFiles::Skip).is_err() {
         return Ok(None);
     }
+    let target = destination.target;
     if matches!(target, PasteTarget::PreviousApp(_)) {
-        clipboard_ops::handle_window_focus_for_paste(app, generation).await?;
+        clipboard_ops::focus_for_paste(app, generation, target).await?;
     }
     clipboard_ops::ensure_paste_target_frontmost(target).await?;
     PasteMode::Sequential.wait_for_modifiers().await?;
     let before = native::change_count();
     let html = entry.html_content.as_deref();
     let prepared = clipboard_ops::prepare_clipboard_payload(
+        &app.state::<DbState>(),
+        destination,
+        PasteRequest::Sequential,
         content,
         kind,
         html,
-        clipboard_ops::resolve_paste_with_format(content, kind, html, None),
         MissingFiles::Skip,
     )
     .await;

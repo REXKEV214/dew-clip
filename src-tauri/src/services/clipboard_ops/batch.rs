@@ -178,7 +178,7 @@ async fn run_batch_steps(
 }
 
 async fn handoff(app: &AppHandle, generation: u64, pid: u32) -> AppResult<()> {
-    focus_for_paste(app, generation, Some(pid)).await?;
+    focus_for_paste(app, generation, PasteTarget::ForegroundApp(pid)).await?;
     // 激活是异步的。只等待本程序交还焦点，不重复激活目标应用。
     for _ in 0..PASTE_TARGET_WAIT_MS / PASTE_TARGET_POLL_MS {
         if window::get_active_app_snapshot().pid != std::process::id() {
@@ -200,7 +200,7 @@ pub async fn paste_batch(
     confirmed_missing: Option<Vec<String>>,
 ) -> AppResult<BatchPasteResult> {
     let generation = window::panel_generation();
-    let Some(target) = resolve_paste_application() else {
+    let Some(target) = resolve_paste_application().application else {
         return Ok(BatchPasteResult {
             sent: 0,
             total: 0,

@@ -111,7 +111,7 @@ export const usePasteActions = ({
   );
 
   const paste = useCallback(
-    async (entry: ClipboardEntry, format: PasteFormat = "original", confirmedMissing?: string[]) => {
+    async (entry: ClipboardEntry, format?: PasteFormat, confirmedMissing?: string[]) => {
       const { deleteAfterUse, moveToTop } = afterUse(entry);
       try {
         if (format === "markdown") {
@@ -124,7 +124,7 @@ export const usePasteActions = ({
             ...entryKey(entry),
             confirmedMissing,
             deleteAfterUse: deleteAfterUse && !confirmedMissing,
-            pasteWithFormat: format === "original",
+            pasteWithFormat: format === undefined ? undefined : format === "original",
             moveToTop,
           });
         }

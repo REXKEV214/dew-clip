@@ -11,6 +11,7 @@ import appLogo from "../../../assets/logo.png";
 import AppSelectorModal from "./AppSelectorModal";
 import TranslationSettings from "./groups/TranslationSettings";
 import { IgnoredApps } from "./groups/IgnoredApps";
+import { PasteFormatRules } from "./groups/PasteFormatRules";
 import { StorageSettings } from "./groups/StorageSettings";
 import { BackupSettings } from "./groups/BackupSettings";
 import { HotkeyField, Row, Section, Segmented, Toggle } from "./controls";
@@ -490,6 +491,7 @@ const SettingsPage = ({
             onChange={(enabled) => save("app.move_to_top_after_paste", String(enabled))}
           />
         </Row>
+        <PasteFormatRules t={t} pushToast={pushToast} />
       </Section>
 
       <Section icon={Languages} title={t("section_translate")} open={!!openSections.translate} onToggle={() => toggleSection("translate")}>

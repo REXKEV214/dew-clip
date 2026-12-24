@@ -410,6 +410,7 @@ pub const AUTOSTART_OFF_PENDING_KEY: &str = "app.autostart_off_pending";
 pub const DEFAULT_WAKE_HOTKEY: &str = "Ctrl+Z";
 pub(crate) const WAKE_HOTKEY_MIGRATED: &str = "app.wake_hotkey_migrated";
 pub(crate) const RECORDING_PAUSE_KEY: &str = "app.recording_pause";
+pub(crate) const PASTE_FORMAT_RULES_KEY: &str = "app.paste_format_rules";
 
 pub fn is_managed_setting(key: &str) -> bool {
     matches!(

@@ -313,6 +313,7 @@ pub fn reset_settings(
     let positions = app.state::<crate::app::window_positions::WindowPositions>();
     positions.flush()?;
     let reset = updater::reset_settings(&app);
+    crate::services::clipboard_ops::paste_format::notify_rules_changed(&app);
     // Running state follows the defaults now, not after the next start.
     let fresh = crate::app::setup::load_settings(&state.settings_repo)?;
     positions.reload(&fresh.last_position, &fresh.fixed_position);

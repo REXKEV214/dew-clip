@@ -84,6 +84,8 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
     writer
         .execute("INSERT INTO settings VALUES ('app.language','en'),('app.recording_pause',?)", [r#""recording""#])
         .unwrap();
+    let formats = r#"[{"bundleId":"com.apple.Notes","name":"Notes","path":"/System/Applications/Notes.app","format":"plain"}]"#;
+    writer.execute("INSERT INTO settings VALUES ('app.paste_format_rules',?)", [formats]).unwrap();
     let target = tmp.path().join("archive.zip");
     let manifest = archive::export(&source, &target).unwrap();
     assert_eq!(manifest.skipped_encrypted, 2);
@@ -186,6 +188,7 @@ fn restores_portable_history_favorites_settings_and_media_and_keeps_a_complete_l
         string("SELECT value FROM settings WHERE key='app.update_etag'"),
         "this-machine"
     );
+    assert_eq!(string("SELECT value FROM settings WHERE key='app.paste_format_rules'"), formats);
     assert_eq!(
         string("SELECT value FROM settings WHERE key='app.recording_pause'"),
         r#""paused""#
