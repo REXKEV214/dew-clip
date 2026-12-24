@@ -23,7 +23,7 @@ test("Paste One by One submits the selected identities in their displayed order"
       t={t} items={selection} allVisibleSelected={false} canSelectAll={false} hasMore={false} deleting={false}
       onToggleSelectAll={() => {}} onDeleteSelected={() => {}} onReorder={() => {}} onRemove={() => {}}
       deleteAfterPaste={false} moveToTopAfterPaste={false} onPasteFailed={(error) => errors.push(error)}
-      onPasteStopped={(message) => errors.push(message)}
+      onNotice={(message) => errors.push(message)}
       onStartSequential={async (entries) => { submitted = entries; }} onClose={() => {}}
     />
   ));
@@ -39,6 +39,52 @@ test("Paste One by One submits the selected identities in their displayed order"
     await Promise.resolve();
     expect(submitted).toEqual([{ id: 7, createdAt: 17 }, { id: 2, createdAt: 12 }]);
     expect(errors).toEqual([]);
+  } finally {
+    flushSync(() => root.unmount());
+  }
+});
+
+test("Copy as One requires a text-only selection and keeps the panel open on failure", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const notices: string[] = [];
+  let closed = false;
+  const render = (kinds: string[]) => {
+    const items = kinds.map((kind, index) => ({
+      id: index + 1, content_type: kind, content: kind === "image" || kind === "video" ? "" : kind,
+      preview: kind, source_app: "Notes", timestamp: index + 1, created_at: index + 1, is_pinned: false,
+    }));
+    flushSync(() => root.render(
+      <BatchPanel
+        t={t} items={items} allVisibleSelected={false} canSelectAll={false} hasMore={false} deleting={false}
+        onToggleSelectAll={() => {}} onDeleteSelected={() => {}} onReorder={() => {}} onRemove={() => {}}
+        deleteAfterPaste moveToTopAfterPaste onPasteFailed={(error) => { throw error; }}
+        onNotice={(message) => notices.push(message)}
+        onStartSequential={async () => {}} onClose={() => { closed = true; }}
+      />
+    ));
+  };
+  try {
+    render([]);
+    const copy = container.querySelector<HTMLButtonElement>(".batch-copy-button")!;
+    expect(copy.disabled).toBe(true);
+    for (const media of ["image", "video", "file"]) {
+      render(["text"]);
+      await expect.poll(() => copy.disabled).toBe(false);
+      render(["text", media]);
+      await expect.poll(() => copy.disabled).toBe(true);
+      expect(copy.title).toBe(t("batch_copy_text_only"));
+    }
+    render(["text", "rich_text", "code", "url"]);
+    await expect.poll(() => copy.disabled).toBe(false);
+    expect(copy.title).toBe("");
+    // 浏览器环境没有 Tauri 命令，调用失败应保留选择。
+    flushSync(() => copy.click());
+    await expect.poll(() => notices.length).toBe(1);
+    expect(notices[0]).toContain(t("copy_only_failed"));
+    expect(closed).toBe(false);
+    expect(container.querySelectorAll(".batch-row")).toHaveLength(4);
+    await expect.poll(() => copy.disabled).toBe(false);
   } finally {
     flushSync(() => root.unmount());
   }

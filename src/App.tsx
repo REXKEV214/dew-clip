@@ -162,7 +162,10 @@ const App = () => {
   });
   const sequentialFailed = useCallback((error: unknown) => {
     const message = String(error);
-    const localized = ["sequential_inactive", "sequential_queue_changed", "sequential_release_modifiers"]
+    const localized = [
+      "sequential_inactive", "sequential_queue_changed", "sequential_release_modifiers",
+      "sequential_lines_too_few", "sequential_lines_too_many",
+    ]
       .find((key) => message.includes(key));
     if (localized) pushToast(t(localized), 3000);
     else failed(error);
@@ -743,11 +746,13 @@ const App = () => {
           {panel.kind === "queue" && sequentialActive && (
             <QueuePanel
               t={t}
+              kind={queue.kind}
               items={queue.items}
               hotkey={sequentialHotkey}
               onReorder={(queueIds) => void invoke("reorder_sequential_queue", { queueIds }).catch(sequentialFailed)}
               onRemove={(queueId) => void invoke("remove_sequential_entry", { queueId }).catch(sequentialFailed)}
               onClear={() => void invoke("clear_sequential_queue").catch(sequentialFailed)}
+              onStopCollecting={() => void invoke("stop_sequential_collection").catch(sequentialFailed)}
               onEnd={stopSequential}
               onPaste={() => void invoke("paste_next_step").catch(sequentialFailed)}
             />
@@ -768,7 +773,7 @@ const App = () => {
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
               onPasteFailed={failed}
-              onPasteStopped={showPasteNotice}
+              onNotice={showPasteNotice}
               onStartSequential={startSequentialFromBatch}
               onClose={closeSidePanel}
             />

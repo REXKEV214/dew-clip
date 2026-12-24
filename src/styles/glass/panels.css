@@ -116,8 +116,19 @@
   align-items: center;
 }
 
-.batch-sequential-button {
+.batch-secondary-actions {
   grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: inherit;
+}
+
+.batch-copy-button {
+  width: 100%;
+}
+
+.batch-copy-button:disabled {
+  pointer-events: none;
 }
 
 .batch-delete-button {

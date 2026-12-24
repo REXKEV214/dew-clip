@@ -241,8 +241,8 @@ async fn copy_to_clipboard_inner(
         &content_type,
         html_content.as_deref(),
         files,
-    )
-    .await?;
+        || Ok(()),
+    )?;
 
     if paste {
         let delete = should_delete_after_paste(delete_after_use, confirmed_missing.is_some());
@@ -346,7 +346,7 @@ async fn paste_plain_string(
     move_to_top: Option<bool>,
     generation: u64,
 ) -> AppResult<()> {
-    copy_text_with_retry(text).await?;
+    write_plain_text(text, || Ok(()))?;
     perform_paste_action(app_handle, state, destination, source, delete_after_use, move_to_top, generation).await
 }
 
@@ -362,7 +362,7 @@ pub(crate) async fn paste_stored_content(
     generation: u64,
 ) -> AppResult<()> {
     let _paste_guard = PASTE_LOCK.lock().await;
-    prepare_clipboard_payload(state, destination, request, content, content_type, html, MissingFiles::Skip).await?;
+    prepare_clipboard_payload(state, destination, request, content, content_type, html, MissingFiles::Skip, || Ok(()))?;
     if matches!(request, PasteRequest::Copy) {
         return Ok(());
     }
@@ -650,7 +650,7 @@ pub(super) fn check_payload_files(content: &str, content_type: &str) -> AppResul
     Ok(inspect_payload_files(content, content_type, MissingFiles::Confirm(None))?.map(|files| files.available))
 }
 
-pub(super) async fn prepare_clipboard_payload(
+pub(super) fn prepare_clipboard_payload(
     state: &DbState,
     destination: &PasteDestination,
     request: PasteRequest,
@@ -658,22 +658,23 @@ pub(super) async fn prepare_clipboard_payload(
     content_type: &str,
     html_content: Option<&str>,
     policy: MissingFiles<'_>,
+    before_write: impl FnOnce() -> AppResult<()>,
 ) -> AppResult<usize> {
     if matches!(content_type, "image" | "video" | "file") {
         let files = inspect_payload_files(content, content_type, policy)?;
         let missing = files.as_ref().map_or(0, |files| files.missing.len());
-        write_media_payload(content, content_type, files.map(|files| files.available), || Ok(()))?;
+        write_media_payload(content, content_type, files.map(|files| files.available), before_write)?;
         return Ok(missing);
     }
     let target = destination.application.as_ref();
     let format = request.format(&state.repo.reader, target, content_type, content, html_content);
     match (format, html_content) {
-        (PasteFormat::Original, Some(html)) => write_rich_text_payload(content, html, target)?,
+        (PasteFormat::Original, Some(html)) => write_rich_text_payload(content, html, target, before_write)?,
         (PasteFormat::Markdown, _) => {
             let markdown = crate::services::markdown::entry_to_markdown(content, content_type, html_content);
-            copy_text_with_retry(&markdown).await?;
+            write_plain_text(&markdown, before_write)?;
         }
-        _ => copy_text_with_retry(content).await?,
+        _ => write_plain_text(content, before_write)?,
     }
     Ok(0)
 }
@@ -730,7 +731,10 @@ fn write_media_payload(
     Ok(())
 }
 
-fn write_rich_text_payload(content: &str, html: &str, target: Option<&PasteApplication>) -> AppResult<()> {
+fn write_rich_text_payload(
+    content: &str, html: &str, target: Option<&PasteApplication>,
+    before_write: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
     let (html_without_formats, named_formats) =
         split_rich_html_and_named_formats(html);
     let (clean_html, fallback_image_data_url) =
@@ -753,6 +757,7 @@ fn write_rich_text_payload(content: &str, html: &str, target: Option<&PasteAppli
         } else {
             None
         };
+        before_write()?;
         crate::infrastructure::macos_api::clipboard::set_clipboard_text_html_rtf_and_image(
             &paste_plain,
             &paste_html,
@@ -845,11 +850,12 @@ fn copy_image_bytes_to_clipboard(
     Ok(())
 }
 
-async fn copy_text_with_retry(content: &str) -> AppResult<()> {
+fn write_plain_text(content: &str, before_write: impl FnOnce() -> AppResult<()>) -> AppResult<()> {
     // Use the platform line-ending conversion without trimming. In particular,
     // trailing spaces and tabs are part of the clipboard payload and must survive
     // a history-item click exactly as captured.
     let paste_text = normalize_plain_text_for_clipboard_paste(content);
+    before_write()?;
 
     #[cfg(target_os = "macos")]
     {

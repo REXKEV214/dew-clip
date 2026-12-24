@@ -60,6 +60,41 @@ fn empty_selection_has_no_steps() {
 }
 
 #[test]
+fn merged_copy_uses_batch_order_and_full_text_and_rejects_a_deleted_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = crate::database::init_db(dir.path().join("clipboard.db").to_str().unwrap()).unwrap();
+    let long = "文章".repeat(4000);
+    let insert = |id, kind, content: &str| {
+        conn.execute("INSERT INTO clipboard_history(id, content_type, content, source_app, timestamp, created_at, preview)
+                      VALUES (?1, ?2, ?3, 'Notes', ?1, ?1, '…')", rusqlite::params![id, kind, content]).unwrap();
+        EntryIdentity { id, created_at: id }
+    };
+    let first = insert(1, "rich_text", &long);
+    let second = insert(2, "code", "\t代码  ");
+    let last = insert(3, "url", "https://example.org");
+    let media = [insert(4, "image", "picture"), insert(5, "video", "movie"), insert(6, "file", "paper")];
+    let conn = Arc::new(Mutex::new(conn));
+    let repo = SqliteClipboardRepository::new(conn.clone());
+    let session = SessionHistory(RwLock::default());
+    let sources = [last, first, second];
+    for connector in ["\n", " ", "、", "，", "。", "；"] {
+        let output = merged_text(&repo, &session, &sources, connector).unwrap();
+        assert_eq!(output, format!("https://example.org{connector}{long}{connector}\t代码  "));
+        assert_eq!(
+            resolve_batch_steps(&repo, &session, None, &sources, connector, None).unwrap(),
+            [text(&output)]
+        );
+    }
+    assert!(merged_text(&repo, &session, &[], "\n").is_err());
+    for file in media {
+        assert!(merged_text(&repo, &session, &[first, file], "\n").is_err());
+    }
+    conn.lock().unwrap().execute("DELETE FROM clipboard_history WHERE id = ?1", [first.id]).unwrap();
+    assert!(matches!(merged_text(&repo, &session, &sources, "\n"),
+        Err(AppError::Validation(code)) if code == "content_unavailable"));
+}
+
+#[test]
 fn full_text_and_every_file_group_are_checked_in_order_before_the_batch() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("clipboard.db");

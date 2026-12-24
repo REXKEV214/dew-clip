@@ -8,12 +8,130 @@ fn item(id: i64, text: &str) -> ClipboardEntry {
     .unwrap()
 }
 
+#[test]
+fn lines_use_the_full_plain_body_and_preserve_spaces_and_tabs() {
+    let long = "字".repeat(2500);
+    let mut entry = item(1, &format!("  {long}\t\r\n \t \n\t姓名  \r地址\n"));
+    entry.content_type = "rich_text".into();
+    entry.html_content = Some("<b>姓名</b>".into());
+    entry.preview = "字…".into();
+    let lines = split_lines(&entry).unwrap();
+    assert_eq!(lines, [format!("  {long}\t"), "\t姓名  ".into(), "地址".into()]);
+    let mut queue = PasteQueueState::default();
+    queue.push_lines(&lines, entry.timestamp);
+    let snapshot = serde_json::to_value(queue.snapshot()).unwrap();
+    assert_eq!(snapshot["items"][0]["source"], serde_json::json!({"kind": "line"}));
+    assert!(!snapshot.to_string().contains(&long));
+    assert!(matches!(&queue.items[0].source, SequentialSource::Line { text } if &**text == lines[0]));
+    assert!(queue.items.iter().all(|item| item.source.identity().is_none()));
+}
+
+#[test]
+fn line_count_is_checked_before_adding_to_an_active_queue() {
+    let mut queue = PasteQueueState {
+        kind: SequentialSessionKind::Recording,
+        recording_since: Some(Instant::now()),
+        ..Default::default()
+    };
+    queue.push(&item(1, "保留"));
+    let original = serde_json::to_value(queue.snapshot()).unwrap();
+    let mut entry = item(2, "  \n唯一一行\r \t ");
+    assert!(matches!(split_lines(&entry), Err(AppError::Validation(code)) if code == "sequential_lines_too_few"));
+    entry.content = "行\n\t\n".repeat(501);
+    assert!(matches!(split_lines(&entry), Err(AppError::Validation(code)) if code == "sequential_lines_too_many"));
+    entry.content_type = "file".into();
+    assert!(matches!(split_lines(&entry), Err(AppError::Validation(code)) if code == "content_unavailable"));
+    assert_eq!(serde_json::to_value(queue.snapshot()).unwrap(), original);
+    entry.content_type = "code".into();
+    entry.content = "行\n\t\n".repeat(500);
+    queue.push_lines(&split_lines(&entry).unwrap(), entry.timestamp);
+    assert_eq!(queue.kind, SequentialSessionKind::Recording);
+    assert_eq!(queue.round_total, 501);
+    assert_eq!(queue.items[0].preview, "保留");
+    assert_eq!(queue.collect(&item(3, "继续收集"), Instant::now()), Some(false));
+    assert_eq!(queue.items[501].preview, "继续收集");
+}
+
+#[test]
+fn reordered_lines_survive_deleting_the_original_then_clearing_history_midway() {
+    let original = item(1, "姓名\n地址\n邮箱\n电话");
+    let mut queue = PasteQueueState {
+        kind: SequentialSessionKind::OneShot,
+        ..Default::default()
+    };
+    queue.push_lines(&split_lines(&original).unwrap(), original.timestamp);
+    queue.push(&original);
+    queue.push(&item(2, "历史记录"));
+    assert!(queue.reorder(&[2, 3, 4, 1, 5, 6]));
+    assert!(queue.remove_where(|item| item.queue_id == 3));
+    assert_eq!(queue.items[0].preview, "地址");
+    assert!(matches!(queue.finish_step(Some(Instant::now()), None, None),
+        SequentialNotice::Pasted { current: 1, total: 5 }));
+    assert!(queue.remove_history(|identity| identity.matches(&original)));
+    assert!(queue.remove_history(|_| true));
+    assert_eq!(queue.items[0].preview, "电话");
+    assert_eq!(queue.items[1].preview, "姓名");
+    assert_eq!(queue.round_total, 3);
+    assert!(matches!(queue.finish_step(Some(Instant::now()), None, None),
+        SequentialNotice::Pasted { current: 2, total: 3 }));
+    assert!(matches!(queue.finish_step(Some(Instant::now()), None, None),
+        SequentialNotice::Done { total: 3 }));
+    queue.end_if_finished();
+    assert_eq!(queue.kind, SequentialSessionKind::Inactive);
+}
+
+#[test]
+fn stopping_collection_keeps_the_remaining_round_across_duplicate_and_new_copies() {
+    let now = Instant::now();
+    let mut queue = PasteQueueState {
+        kind: SequentialSessionKind::Recording,
+        recording_since: Some(now),
+        ..Default::default()
+    };
+    assert!(queue.stop_collecting().is_none());
+    queue.collect(&item(1, "姓名"), now);
+    let address = item(2, "地址");
+    queue.collect(&address, now);
+    queue.finish_step(Some(now), None, None);
+    queue.stop_collecting().unwrap();
+    assert_eq!(queue.kind, SequentialSessionKind::OneShot);
+    assert!(queue.recording_since.is_none());
+    assert!(queue.one_shot_clipboard.is_none());
+    let before = serde_json::to_value(queue.snapshot()).unwrap();
+    for copy in [address, item(3, "新资料")] {
+        assert_eq!(queue.collect(&copy, Instant::now()), None);
+    }
+    assert_eq!(serde_json::to_value(queue.snapshot()).unwrap(), before);
+    assert!(matches!(queue.finish_step(Some(Instant::now()), None, None),
+        SequentialNotice::Done { total: 2 }));
+    assert!(queue.end_if_finished().is_none());
+    assert_eq!(queue.kind, SequentialSessionKind::Inactive);
+}
+
+#[test]
+fn removing_all_remaining_items_after_stopping_collection_ends_the_queue() {
+    let mut queue = PasteQueueState {
+        kind: SequentialSessionKind::Recording,
+        recording_since: Some(Instant::now()),
+        ..Default::default()
+    };
+    queue.push_lines(&["姓名", "邮箱"], 123);
+    queue.stop_collecting().unwrap();
+    assert!(queue.remove_where(|item| item.queue_id == 1));
+    queue.end_if_finished();
+    assert!(queue.has_items());
+    assert!(queue.remove_where(|item| item.queue_id == 2));
+    assert!(queue.end_if_finished().is_none());
+    assert_eq!(queue.kind, SequentialSessionKind::Inactive);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn selection_after_a_dewclip_paste_does_not_restart_the_queue() {
     use crate::services::clipboard_listener::selection::{Change, Content, ObservedCopy, SelectionFilter};
     let mut queue = PasteQueueState {
         kind: SequentialSessionKind::Recording,
+        recording_since: Some(Instant::now()),
         ..Default::default()
     };
     let copied = Instant::now();
@@ -58,14 +176,13 @@ fn an_unconfirmed_foreground_target_leaves_the_same_item_queued_for_retry() {
         ..Default::default()
     };
     let first = item(1, "First");
-    let source = EntryIdentity::from_entry(&first);
     queue.push(&first);
     queue.push(&item(2, "Next"));
     let first_queue_id = queue.items[0].queue_id;
     let result = tauri::async_runtime::block_on(clipboard_ops::paste_to_target_and_then(
         PasteTarget::ForegroundApp(0), 0, PasteMode::Sequential,
         async {
-            queue.finish_step(source, Some(Instant::now()), false, None);
+            queue.finish_step(Some(Instant::now()), None, None);
             Ok(())
         },
     ));
@@ -80,25 +197,26 @@ fn an_unconfirmed_foreground_target_leaves_the_same_item_queued_for_retry() {
 fn a_copy_after_a_paste_replaces_the_remaining_round() {
     let mut queue = PasteQueueState {
         kind: SequentialSessionKind::Recording,
+        recording_since: Some(Instant::now()),
         ..Default::default()
     };
     let copied = Instant::now();
     for entry in [item(1, "Name"), item(2, "Address"), item(3, "Email")] {
-        assert!(!queue.collect(&entry, copied));
+        assert_eq!(queue.collect(&entry, copied), Some(false));
     }
     let pasted = copied + Duration::from_secs(1);
     queue.consume_head(Some(pasted));
     assert_eq!(queue.pasted_in_round, 1);
     assert_eq!(queue.round_total, 3);
 
-    assert!(!queue.collect(&item(4, "City"), copied));
+    assert_eq!(queue.collect(&item(4, "City"), copied), Some(false));
     assert_eq!(queue.items.len(), 3);
-    assert!(queue.collect(&item(5, "Next name"), pasted + Duration::from_millis(1)));
+    assert_eq!(queue.collect(&item(5, "Next name"), pasted + Duration::from_millis(1)), Some(true));
     assert_eq!(
         queue
             .items
             .iter()
-            .map(|item| item.identity.id)
+            .map(|item| item.source.identity().unwrap().id)
             .collect::<Vec<_>>(),
         [5]
     );
@@ -142,16 +260,11 @@ fn a_skip_consumes_only_the_missing_item_without_counting_a_paste() {
     let deleted = item(1, "Deleted");
     queue.push(&deleted);
     queue.push(&item(2, "Still queued"));
-    let notice = queue.finish_step(
-        EntryIdentity::from_entry(&deleted),
-        None,
-        false,
-        Some("Alt+V".into()),
-    );
+    let notice = queue.finish_step(None, None, Some("Alt+V".into()));
     assert!(
         matches!(notice, SequentialNotice::Skipped { remaining: 1, hotkey: Some(key), round_ended: false } if key == "Alt+V")
     );
-    assert_eq!(queue.items.front().unwrap().identity.id, 2);
+    assert_eq!(queue.items.front().unwrap().source.identity().unwrap().id, 2);
     assert_eq!(queue.round_total, 1);
     assert_eq!(queue.pasted_in_round, 0);
     assert!(queue.last_paste_at.is_none());
@@ -169,12 +282,7 @@ fn skipping_the_last_item_drops_the_retry_and_reports_whether_the_session_ends()
             ..Default::default()
         };
         queue.push(&deleted);
-        let notice = queue.finish_step(
-            EntryIdentity::from_entry(&deleted),
-            None,
-            false,
-            Some("Alt+V".into()),
-        );
+        let notice = queue.finish_step(None, None, Some("Alt+V".into()));
         assert!(
             matches!(notice, SequentialNotice::Skipped { remaining: 0, hotkey: None, round_ended } if round_ended == ends)
         );
@@ -193,7 +301,7 @@ fn a_skip_without_a_registered_shortcut_only_reports_the_remaining_count() {
     };
     queue.push(&deleted);
     queue.push(&item(2, "Still queued"));
-    let notice = queue.finish_step(EntryIdentity::from_entry(&deleted), None, false, None);
+    let notice = queue.finish_step(None, None, None);
     assert!(matches!(
         notice,
         SequentialNotice::Skipped {
@@ -215,7 +323,7 @@ fn the_progress_notice_reflects_whether_the_pasted_duplicate_was_deleted() {
         };
         queue.push(&repeated);
         queue.push(&repeated);
-        let notice = queue.finish_step(identity, Some(Instant::now()), deleted, None);
+        let notice = queue.finish_step(Some(Instant::now()), deleted.then_some(identity), None);
         if deleted {
             assert!(matches!(notice, SequentialNotice::Done { total: 1 }));
             assert!(queue.items.is_empty());
@@ -229,7 +337,7 @@ fn the_progress_notice_reflects_whether_the_pasted_duplicate_was_deleted() {
                     total: 2
                 }
             ));
-            assert_eq!(queue.items.front().unwrap().identity, identity);
+            assert_eq!(queue.items.front().unwrap().source.identity(), Some(identity));
         }
     }
 }
@@ -246,11 +354,11 @@ fn deleting_history_removes_all_occurrences_of_that_exact_capture() {
     for entry in [&deleted, &reused_id, &deleted] {
         queue.push(entry);
     }
-    assert!(queue.remove_where(|item| item.identity.matches(&deleted)));
+    assert!(queue.remove_history(|identity| identity.matches(&deleted)));
     assert_eq!(queue.items.len(), 1);
-    assert!(queue.items[0].identity.matches(&reused_id));
+    assert!(queue.items[0].source.identity().unwrap().matches(&reused_id));
     assert_eq!(queue.round_total, 1);
-    assert!(queue.remove_where(|item| item.identity.matches(&reused_id)));
+    assert!(queue.remove_history(|identity| identity.matches(&reused_id)));
     queue.end_if_finished();
     assert_eq!(queue.kind, SequentialSessionKind::Inactive);
     assert!(!queue.has_items());

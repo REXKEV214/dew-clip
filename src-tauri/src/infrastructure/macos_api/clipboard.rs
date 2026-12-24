@@ -18,6 +18,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+mod one_shot;
+pub use one_shot::OneShotClipboard;
+
 pub struct ImageData {
     pub width: usize,
     pub height: usize,
@@ -129,21 +132,24 @@ fn snapshot_items(
 
 /// Put a snapshot back. The write is marked as the app's own, so it is not
 /// recorded as a new copy.
-pub fn restore_pasteboard(snapshot: &PasteboardSnapshot) -> Result<(), String> {
+pub fn restore_pasteboard(snapshot: &PasteboardSnapshot, expected: isize) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    return autoreleasepool(|_| {
-        let pb = NSPasteboard::generalPasteboard();
-        // Mark the write as ours before the data goes in: the listener can see
-        // the new change count while large snapshots are still being copied.
-        let _write = clear_for_own_write(&pb);
-        let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
-            snapshot_to_items(snapshot).into_iter().map(ProtocolObject::from_retained).collect();
-        if objects.is_empty() || pb.writeObjects(&NSArray::from_retained_slice(&objects)) {
-            Ok(())
-        } else {
-            Err("Failed to restore the clipboard".to_string())
-        }
-    });
+    return autoreleasepool(|_| restore_to(&NSPasteboard::generalPasteboard(), snapshot, expected));
+}
+
+fn restore_to(pb: &NSPasteboard, snapshot: &PasteboardSnapshot, expected: isize) -> Result<(), String> {
+    let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
+        snapshot_to_items(snapshot).into_iter().map(ProtocolObject::from_retained).collect();
+    // 重建大图片时，用户可能又复制了别的内容。
+    if pb.changeCount() != expected {
+        return Ok(());
+    }
+    let _write = clear_for_own_write(pb);
+    if objects.is_empty() || pb.writeObjects(&NSArray::from_retained_slice(&objects)) {
+        Ok(())
+    } else {
+        Err("clipboard_restore_failed".into())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -160,6 +166,21 @@ fn snapshot_to_items(snapshot: &PasteboardSnapshot) -> Vec<Retained<NSPasteboard
 #[cfg(all(test, target_os = "macos"))]
 mod pasteboard_snapshot_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the macOS pasteboard server"]
+    fn merged_copy_writes_one_complete_plain_text_item_marked_as_our_own() {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            let text = format!("\t收件人  \n{}\n邮件地址", "姓名".repeat(4000));
+            copy_merged_text_to(&pb, &text).unwrap();
+            assert!(is_own_change(pb.changeCount()));
+            assert_eq!(pb.pasteboardItems().unwrap().len(), 1);
+            assert_eq!(unsafe { pb.stringForType(NSPasteboardTypeString) }.unwrap().to_string(), text);
+            assert!(unsafe { pb.stringForType(NSPasteboardTypeHTML) }.is_none());
+            pb.clearContents();
+        });
+    }
 
     #[test]
     fn native_snapshot_round_trip_preserves_multiple_formats_and_items() {
@@ -544,6 +565,24 @@ pub fn set_clipboard_text_html_rtf_and_image(
 
 pub fn set_clipboard_text_and_html(text: &str, html: &str) -> Result<(), String> {
     set_clipboard_text_html_rtf_and_image(text, html, None, None)
+}
+
+pub fn copy_merged_text(text: &str) -> Result<(), String> {
+    autoreleasepool(|_| copy_merged_text_to(&NSPasteboard::generalPasteboard(), text))
+}
+
+fn copy_merged_text_to(pb: &NSPasteboard, text: &str) -> Result<(), String> {
+    // 清空前准备完整的单个项目，避免逐条写入时只留下部分内容。
+    let item = NSPasteboardItem::new();
+    if !unsafe { item.setString_forType(&NSString::from_str(text), NSPasteboardTypeString) } {
+        return Err("clipboard_write_failed".into());
+    }
+    let objects = NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]);
+    let _write = clear_for_own_write(pb);
+    if !pb.writeObjects(&objects) {
+        return Err("clipboard_write_failed".into());
+    }
+    Ok(())
 }
 
 pub fn append_clipboard_text_and_html(_text: &str, _html: &str) -> Result<(), String> {

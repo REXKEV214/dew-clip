@@ -8,6 +8,7 @@ import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../sh
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import type { PasteFormat } from "./usePasteActions";
 import { getPasteFormatMenuItems } from "./pasteFormatRules";
+import { linePasteMenuItems } from "../queue/linePasteMenu";
 
 interface CardContextMenuOptions {
   t: Translate;
@@ -111,6 +112,7 @@ export const useCardContextMenu = ({
           },
         });
       }
+      menu.push(...linePasteMenuItems(item, sequentialActive, t, sequentialFailed));
       if (sequentialActive) {
         menu.push({
           text: t("sequential_add_to_queue"),

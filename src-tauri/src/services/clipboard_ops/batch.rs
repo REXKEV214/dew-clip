@@ -7,7 +7,7 @@ use super::{
     PASTE_TARGET_POLL_MS, PASTE_TARGET_WAIT_MS,
 };
 use crate::app_state::SessionHistory;
-use crate::database::DbState;
+use crate::database::{is_text_type, DbState};
 use crate::domain::models::EntryIdentity;
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::macos_api::{clipboard, window};
@@ -53,10 +53,7 @@ fn build_batch_steps(
         if index > 0 {
             text.push_str(connector);
         }
-        if matches!(
-            item.content_type.as_str(),
-            "text" | "rich_text" | "code" | "url"
-        ) {
+        if is_text_type(&item.content_type) {
             text.push_str(&item.content);
         } else {
             if !text.is_empty() {
@@ -71,6 +68,57 @@ fn build_batch_steps(
     Ok(steps)
 }
 
+fn read_batch_item(
+    repo: &impl ClipboardRepository,
+    session: &SessionHistory,
+    source: &EntryIdentity,
+) -> AppResult<BatchStep> {
+    let (content, content_type, _, _) = crate::infrastructure::encryption::read_with_key(|| {
+        read_entry(repo, session, source.id, Some(source.created_at))
+    })
+    .map_err(|_| AppError::Validation("content_unavailable".into()))?;
+    Ok(BatchStep { content_type, content })
+}
+
+fn merged_text(
+    repo: &impl ClipboardRepository,
+    session: &SessionHistory,
+    sources: &[EntryIdentity],
+    connector: &str,
+) -> AppResult<String> {
+    let items = sources.iter().map(|source| {
+        let item = read_batch_item(repo, session, source)?;
+        if !is_text_type(&item.content_type) {
+            return Err(AppError::Validation("content_unavailable".into()));
+        }
+        Ok(item)
+    });
+    let text = build_batch_steps(items, connector)?
+        .pop()
+        .ok_or_else(|| AppError::Validation("content_unavailable".into()))?;
+    Ok(normalize_plain_text_for_clipboard_paste(&text.content))
+}
+
+#[tauri::command]
+pub async fn copy_batch(
+    app: AppHandle,
+    sources: Vec<EntryIdentity>,
+    connector: String,
+) -> AppResult<()> {
+    let _guard = PASTE_LOCK.lock().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = merged_text(
+            &app.state::<DbState>().repo,
+            &app.state::<SessionHistory>(),
+            &sources,
+            &connector,
+        )?;
+        clipboard::copy_merged_text(&text).map_err(AppError::Internal)
+    })
+    .await
+    .map_err(|_| AppError::Internal("clipboard_write_failed".into()))?
+}
+
 fn resolve_batch_steps(
     repo: &impl ClipboardRepository,
     session: &SessionHistory,
@@ -81,11 +129,7 @@ fn resolve_batch_steps(
 ) -> AppResult<Vec<BatchStep>> {
     let mut missing = Vec::new();
     let items = sources.iter().map(|source| {
-        let (mut content, content_type, _, _) =
-            crate::infrastructure::encryption::read_with_key(|| {
-                read_entry(repo, session, source.id, Some(source.created_at))
-            })
-            .map_err(|_| AppError::Validation("content_unavailable".into()))?;
+        let BatchStep { mut content, content_type } = read_batch_item(repo, session, source)?;
         if let Some(path) =
             data_dir.and_then(|dir| current_entry_file(&content_type, &content, dir))
         {
@@ -282,7 +326,7 @@ pub async fn paste_batch(
         tokio::time::sleep(Duration::from_millis(BATCH_RESTORE_DELAY_MS)).await;
         let current = clipboard::change_count();
         if should_restore_clipboard(last_write, current, clipboard::is_own_change(current)) {
-            if let Err(error) = clipboard::restore_pasteboard(&previous) {
+            if let Err(error) = clipboard::restore_pasteboard(&previous, current) {
                 crate::error!("Restoring the clipboard after a batch paste: {error}");
                 if result.completed() {
                     return Err(AppError::Internal("clipboard_restore_failed".into()));
