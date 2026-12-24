@@ -177,8 +177,8 @@ test.each(["en", "zh"] as const)("the dialog offers install, retry and manual in
 });
 
 test.each([
-  ["en", ["Drag DewClip.app into Applications", "Open Anyway in Privacy & Security", "grant Accessibility permission again"]],
-  ["zh", ["将 DewClip.app 拖入「应用程序」", "前往「隐私与安全性」选择「仍要打开」", "重新授予辅助功能权限"]],
+  ["en", ["Drag DewClip.app into Applications", "Open Anyway in Privacy & Security", "grant DewClip automatic paste access again"]],
+  ["zh", ["将 DewClip.app 拖入「应用程序」", "前往「隐私与安全性」选择「仍要打开」", "重新授予自动粘贴权限"]],
 ] as const)("manual installation instructions cover deferred and failed downloads in %s", (language, instructions) => {
   for (const reason of ["slow", "failed"] as const) {
     act(() => root.render(

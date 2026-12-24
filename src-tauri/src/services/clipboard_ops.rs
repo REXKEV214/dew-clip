@@ -4,6 +4,7 @@ use crate::database::DbState;
 use crate::domain::models::EntryIdentity;
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::macos_api::window::panel_generation;
+use crate::infrastructure::macos_api::permissions::{self, EventDestination, PasteRoute, PermissionPage, PermissionScope};
 use crate::infrastructure::repository::clipboard_repo::{ClipboardRepository, PasteHistoryChange};
 use crate::infrastructure::repository::settings_repo::SettingsRepository;
 use crate::services::clipboard::{
@@ -182,20 +183,6 @@ fn materialize_rich_html_for_paste(
     )
 }
 
-
-/// Simulating Cmd+V needs Accessibility on macOS; elsewhere it always works.
-fn paste_permission_missing() -> bool {
-    #[cfg(target_os = "macos")]
-    return !crate::infrastructure::macos_api::permissions::has_accessibility_permission();
-}
-
-pub(super) fn require_paste_permission(app: &tauri::AppHandle) -> AppResult<()> {
-    if paste_permission_missing() {
-        let _ = app.emit("accessibility-permission-required", ());
-        return Err(AppError::Validation("accessibility_permission_required".into()));
-    }
-    Ok(())
-}
 
 enum ClipboardSource {
     History { id: i64, created_at: Option<i64> },
@@ -873,7 +860,7 @@ const PASTE_TARGET_POLL_MS: u64 = 20;
 
 pub(crate) struct PasteDestination {
     pub(super) target: PasteTarget,
-    application: Option<PasteApplication>,
+    pub(super) application: Option<PasteApplication>,
 }
 
 pub(super) struct PasteApplication {
@@ -881,6 +868,78 @@ pub(super) struct PasteApplication {
     pub bundle_id: Option<String>,
     pub name: String,
     pub path: Option<String>,
+}
+
+pub(super) fn authorized_route(route: PasteRoute) -> AppResult<PasteRoute> {
+    match route {
+        PasteRoute::CopyOnly => Err(AppError::Validation("accessibility_permission_required".into())),
+        _ => Ok(route),
+    }
+}
+
+impl PasteDestination {
+    fn bundle_id(&self) -> Option<&str> {
+        self.application.as_ref()?.bundle_id.as_deref().filter(|id| !id.trim().is_empty())
+    }
+
+    pub(super) fn name(&self) -> &str {
+        self.application.as_ref().map_or("", |app| app.name.trim())
+    }
+
+    pub(super) fn require_permission(&self) -> AppResult<PasteRoute> {
+        authorized_route(permissions::paste_route(self.bundle_id()))
+    }
+
+    pub(super) fn before_write(&self) -> AppResult<()> {
+        if PermissionPage::current() == PermissionPage::ProtectionOverride {
+            self.require_permission()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn notify_if_missing(app: &tauri::AppHandle) {
+        if PermissionPage::current() != PermissionPage::ProtectionOverride
+            || permissions::permission_status().scope == PermissionScope::None
+        {
+            let _ = app.emit("accessibility-permission-required", ());
+        }
+    }
+
+    pub(super) fn permission_error(&self, app: &tauri::AppHandle, copied: bool) -> AppError {
+        Self::notify_if_missing(app);
+        if PermissionPage::current() != PermissionPage::ProtectionOverride {
+            let code = if copied { "paste_copied_only" } else { "accessibility_permission_required" };
+            return AppError::Validation(code.into());
+        }
+        let code = if copied { "paste_target_copied" } else { "paste_target_denied" };
+        AppError::Validation(format!("{code} {}", self.name()).trim_end().to_owned())
+    }
+
+    fn confirmed_target_process(
+        &self, frontmost: i32, bundle_id: Option<&str>, own_pid: u32,
+    ) -> AppResult<EventDestination> {
+        if frontmost <= 0 || frontmost as u32 != self.target.pid() || frontmost as u32 == own_pid
+            || bundle_id.is_none() || bundle_id != self.bundle_id()
+        {
+            return Err(AppError::Validation("paste_target_unavailable".into()));
+        }
+        Ok(EventDestination::Process(frontmost))
+    }
+
+    fn event_destination(&self, route: PasteRoute) -> AppResult<EventDestination> {
+        match route {
+            PasteRoute::System => Ok(EventDestination::System),
+            PasteRoute::CopyOnly => Err(AppError::Validation("accessibility_permission_required".into())),
+            PasteRoute::Target => objc2::rc::autoreleasepool(|_| {
+                let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()
+                    .ok_or_else(|| AppError::Validation("paste_target_unavailable".into()))?;
+                self.confirmed_target_process(
+                    app.processIdentifier(), app.bundleIdentifier().map(|id| id.to_string()).as_deref(),
+                    std::process::id(),
+                )
+            }),
+        }
+    }
 }
 
 pub(crate) fn resolve_paste_application() -> PasteDestination {
@@ -999,12 +1058,16 @@ pub(super) async fn paste_and_then<T>(
 }
 
 pub(super) async fn paste_to_target_and_then<T>(
-    target: PasteTarget,
+    destination: &PasteDestination,
     clipboard_change: isize,
     mode: PasteMode,
     after: impl std::future::Future<Output = AppResult<T>>,
 ) -> AppResult<T> {
-    paste_and_then(ensure_paste_target_frontmost(target), || send_paste_keystroke(target, clipboard_change, mode), after).await
+    paste_and_then(
+        ensure_paste_target_frontmost(destination.target),
+        || send_paste_keystroke(destination, clipboard_change, mode),
+        after,
+    ).await
 }
 
 async fn perform_paste_action(
@@ -1016,47 +1079,44 @@ async fn perform_paste_action(
     move_to_top: Option<bool>,
     generation: u64,
 ) -> AppResult<()> {
-    if paste_permission_missing() {
-        return copied_without_permission(app_handle);
+    if destination.require_permission().is_err() {
+        return Err(destination.permission_error(app_handle, true));
     }
     let target = destination.target;
     let change = crate::infrastructure::macos_api::clipboard::change_count();
     focus_for_paste(app_handle, generation, target).await?;
     PasteMode::Regular.wait_for_modifiers().await?;
-    let result = paste_to_target_and_then(target, change, PasteMode::Regular,
+    let result = paste_to_target_and_then(destination, change, PasteMode::Regular,
         handle_post_paste_actions(app_handle, state, source, delete_after_use, move_to_top),
     ).await;
     match result {
         Err(AppError::Validation(reason)) if reason == "accessibility_permission_required" => {
-            copied_without_permission(app_handle)
+            Err(destination.permission_error(app_handle, true))
         }
         other => other,
     }
 }
 
-fn copied_without_permission(app_handle: &tauri::AppHandle) -> AppResult<()> {
-    let _ = app_handle.emit("accessibility-permission-required", ());
-    Err(AppError::Validation("paste_copied_only".into()))
-}
-
 /// Errors when the keystroke could not be sent: callers then skip the
 /// after-paste steps (a deletion would lose an entry that was never pasted).
-fn send_paste_keystroke(target: PasteTarget, clipboard_change: isize, mode: PasteMode) -> AppResult<()> {
-    use crate::infrastructure::macos_api::{clipboard, permissions};
+fn send_paste_keystroke(destination: &PasteDestination, clipboard_change: isize, mode: PasteMode) -> AppResult<()> {
+    use crate::infrastructure::macos_api::clipboard;
     let key_code = permissions::command_v_key_code()
         .ok_or_else(|| AppError::Validation("paste_target_unavailable".into()))?;
-    if !paste_target_is_frontmost(target.pid()) {
+    if !paste_target_is_frontmost(destination.target.pid()) {
         return Err(AppError::Validation("paste_target_unavailable".into()));
     }
     if clipboard::change_count() != clipboard_change || !clipboard::is_own_change(clipboard_change) {
         return Err(AppError::Validation("clipboard_changed_during_paste".into()));
     }
-    if !permissions::has_accessibility_permission() {
-        crate::error!("Accessibility permission missing. Open Settings → Privacy → Accessibility");
-        return Err(AppError::Validation("accessibility_permission_required".to_string()));
-    }
+    let route = destination.require_permission()?;
     mode.modifier_poll_delay(permissions::keyboard_modifier_flags(), Duration::ZERO)?;
-    if !permissions::send_command_v(key_code) {
+    let event_destination = destination.event_destination(route)?;
+    // 逐应用查询授权期间用户仍可复制，不能把别的内容粘贴后删除原记录。
+    if PermissionPage::current() == PermissionPage::ProtectionOverride && clipboard::change_count() != clipboard_change {
+        return Err(AppError::Validation("clipboard_changed_during_paste".into()));
+    }
+    if !permissions::send_command_v(key_code, event_destination) {
         crate::error!("Native Command+V dispatch failed");
         return Err(AppError::Internal("paste_keystroke_failed".to_string()));
     }
@@ -1147,7 +1207,56 @@ mod paste_flow_tests {
     use crate::error::{AppError, AppResult};
     use std::cell::Cell;
     use std::time::Duration;
-    use super::{newer_panel_is_visible, PasteMode};
+    use super::{
+        authorized_route, newer_panel_is_visible, EventDestination, PasteApplication, PasteDestination,
+        PasteMode, PasteRoute,
+    };
+
+    #[test]
+    fn a_target_grant_requires_the_same_frontmost_process_and_bundle_at_dispatch() {
+        let bundle = "com.apple.Notes";
+        let destination = PasteDestination {
+            target: PasteTarget::PreviousApp(83),
+            application: Some(PasteApplication {
+                pid: 83, bundle_id: Some(bundle.into()), name: "Notes".into(), path: None,
+            }),
+        };
+        let confirm = |pid, id| destination.confirmed_target_process(pid, id, 77);
+        assert_eq!(confirm(83, Some(bundle)).unwrap(), EventDestination::Process(83));
+        assert!(confirm(91, Some(bundle)).is_err());
+        assert!(confirm(83, Some("com.apple.mail")).is_err());
+        assert!(confirm(83, None).is_err());
+        assert!(confirm(0, None).is_err());
+        assert!(destination.event_destination(PasteRoute::CopyOnly).is_err());
+    }
+
+    #[test]
+    fn system_dispatch_does_not_require_a_bundle_identifier() {
+        let destination = PasteDestination {
+            target: PasteTarget::ForegroundApp(83),
+            application: Some(PasteApplication {
+                pid: 83, bundle_id: None, name: "Emacs".into(), path: None,
+            }),
+        };
+        assert!(paste_target_ready(destination.target.pid(), 83, 77));
+        assert!(!paste_target_ready(destination.target.pid(), 91, 77));
+        assert_eq!(destination.event_destination(PasteRoute::System).unwrap(), EventDestination::System);
+        assert!(destination.confirmed_target_process(83, None, 77).is_err());
+    }
+
+    #[test]
+    fn revocation_before_dispatch_skips_all_after_paste_history_changes() {
+        for initial in [PasteRoute::System, PasteRoute::Target] {
+            let after = Cell::new(false);
+            let result = tauri::async_runtime::block_on(paste_and_then(
+                async { authorized_route(initial).map(|_| ()) },
+                || authorized_route(PasteRoute::CopyOnly).map(|_| ()),
+                async { after.set(true); Ok(()) },
+            ));
+            assert!(matches!(result, Err(AppError::Validation(code)) if code == "accessibility_permission_required"));
+            assert!(!after.get());
+        }
+    }
 
     #[test]
     fn held_command_allows_regular_paste_immediately() {

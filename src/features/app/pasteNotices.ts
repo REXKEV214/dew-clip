@@ -3,17 +3,29 @@ import type { ConfirmDialogState, Translate } from "../../shared/types";
 export interface BatchPasteResult {
   sent: number;
   total: number;
+  blockedApp?: string;
   stopReason: "paste_target_unavailable" | "paste_target_changed" | "clipboard_changed_during_paste" |
-    "accessibility_permission_required" | "file_missing" | "paste_keystroke_failed" | "clipboard_write_failed" | null;
+    "accessibility_permission_required" | "paste_target_denied" | "file_missing" | "paste_keystroke_failed" | "clipboard_write_failed" | null;
 }
 
-export function batchStopMessage({ sent, stopReason }: BatchPasteResult, t: Translate) {
+export function targetPermissionNotice(t: Translate, name: string, copied = false) {
+  const key = copied ? "paste_target_copied" : "paste_target_denied";
+  return name ? t(key + "_app").replace("{app}", () => name) : t(key);
+}
+
+export function pastePermissionError(detail: string, t: Translate) {
+  const match = /^\[validation\] (paste_target_copied|paste_target_denied)(?: (.*))?$/s.exec(detail);
+  return match ? targetPermissionNotice(t, match[2] ?? "", match[1] === "paste_target_copied") : null;
+}
+
+export function batchStopMessage({ sent, stopReason, blockedApp }: BatchPasteResult, t: Translate) {
   if (!stopReason) return null;
   if (stopReason === "paste_target_unavailable") return t("batch_target_unavailable");
   const key = stopReason === "paste_target_changed" ? "batch_target_changed" : "batch_stopped";
   const suffix = sent === 0 ? "_none" : sent === 1 ? "_one" : "";
   const message = t(key + suffix).replace("{sent}", String(sent));
   if (stopReason === "paste_target_changed") return message;
+  if (stopReason === "paste_target_denied") return targetPermissionNotice(t, blockedApp ?? "") + " " + message;
   const reason = stopReason === "accessibility_permission_required" ? "sequential_permission_hint" : stopReason;
   return t(reason) + " " + message;
 }

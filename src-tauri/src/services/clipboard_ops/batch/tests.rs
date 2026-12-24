@@ -201,7 +201,8 @@ fn batch_switch_before_next_step_stops_before_writing() {
         BatchPasteResult {
             sent: 1,
             total: 3,
-            stop_reason: Some("paste_target_changed")
+            stop_reason: Some("paste_target_changed"),
+            blocked_app: None,
         }
     );
     assert!(!result.completed());
@@ -219,7 +220,8 @@ fn switching_during_the_modifier_wait_stops_before_the_key_and_keeps_history() {
         BatchPasteResult {
             sent: 2,
             total: 3,
-            stop_reason: Some("paste_target_changed")
+            stop_reason: Some("paste_target_changed"),
+            blocked_app: None,
         }
     );
     assert!(!result.completed());
@@ -245,6 +247,25 @@ fn only_a_completed_batch_updates_history_and_hands_off_once() {
 }
 
 #[test]
+fn revoked_permission_stops_a_batch_before_the_next_key_or_history_change() {
+    use crate::services::clipboard_ops::{authorized_route, PasteRoute};
+    let result = tauri::async_runtime::block_on(run_batch_steps(
+        &[text("first"), text("second"), text("third")],
+        async { authorized_route(PasteRoute::Target).map(|_| ()) },
+        || true,
+        |step| Ok(if step.content == "first" { 1 } else { 2 }),
+        async || Ok(()),
+        |change| {
+            let route = if change == 1 { PasteRoute::Target } else { PasteRoute::CopyOnly };
+            authorized_route(route).map(|_| ())
+        },
+    ));
+    assert_eq!((result.sent, result.total), (1, 3));
+    assert_eq!(result.stop_reason, Some("accessibility_permission_required"));
+    assert!(!result.completed());
+}
+
+#[test]
 fn a_new_copy_stops_before_the_next_key() {
     let result = tauri::async_runtime::block_on(run_batch_steps(
         &[text("first"), text("second")],
@@ -263,7 +284,8 @@ fn a_new_copy_stops_before_the_next_key() {
         BatchPasteResult {
             sent: 0,
             total: 2,
-            stop_reason: Some("clipboard_changed_during_paste")
+            stop_reason: Some("clipboard_changed_during_paste"),
+            blocked_app: None,
         }
     );
     assert!(!result.completed());

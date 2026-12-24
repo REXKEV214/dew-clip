@@ -24,7 +24,7 @@ export const noticeMessages = {
     sequential_skip_retry: "再按一次 {hotkey}",
     sequential_empty: "队列已空",
     sequential_paste_failed: "顺序粘贴失败",
-    sequential_permission_hint: "请在系统设置中开启辅助功能权限",
+    sequential_permission_hint: "请在系统设置中允许 DewClip 自动粘贴",
     type_rich_text: "富文本",
   },
   en: {
@@ -52,7 +52,7 @@ export const noticeMessages = {
     sequential_skip_retry: "Press {hotkey} again",
     sequential_empty: "Queue is empty",
     sequential_paste_failed: "Sequential paste failed",
-    sequential_permission_hint: "Allow Accessibility in System Settings",
+    sequential_permission_hint: "Allow DewClip to paste automatically in System Settings",
     type_rich_text: "Rich Text",
   },
 };
