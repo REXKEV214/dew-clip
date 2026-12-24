@@ -7,6 +7,7 @@ import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboa
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import type { PasteFormat } from "./usePasteActions";
+import { joinLinesMenu } from "../edit/joinLinesPaste";
 
 interface CardContextMenuOptions {
   t: Translate;
@@ -81,6 +82,7 @@ export const useCardContextMenu = ({
             { text: t("paste_format_original"), action: () => void paste(item, "original") },
             { text: t("paste_format_plain"), action: () => void paste(item, "plain") },
             { text: t("paste_format_markdown"), action: () => void paste(item, "markdown") },
+            ...joinLinesMenu(item, t, () => void paste(item, "join")),
           ],
         });
       } else if (item.content_type === "image") {

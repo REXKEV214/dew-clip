@@ -1,7 +1,7 @@
 import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import type { SidePanelKind } from "../../shared/types";
+import { focusClipboardWindow } from "../../shared/lib/focus";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
 
 /** 批量粘贴 widens the list a little, for the tick circles. */
@@ -85,19 +85,22 @@ export const useSidePanel = () => {
     else timer = window.setTimeout(finish, CLOSE_SETTLE_MAX_MS);
   }, []);
 
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    const subscription = listen("side-panel-collapsed", () => {
-      requestedKind.current = null;
-      settleRef.current?.();
-      baseWidthRef.current = null;
-      setPanel(CLOSED);
-    });
-    return () => {
-      settleRef.current?.();
-      void subscription.then((off) => off());
-    };
+  const collapsed = useCallback(() => {
+    requestedKind.current = null;
+    settleRef.current?.();
+    baseWidthRef.current = null;
+    setPanel(CLOSED);
   }, []);
+
+  // 粘贴时原生窗口已缩回列表宽度，失败后要再展开侧栏并保留已挂载的编辑框。
+  const restore = useCallback(async () => {
+    const kind = requestedKind.current;
+    if (!kind) return;
+    if (isTauriRuntime()) await focusClipboardWindow().catch(console.error);
+    if (requestedKind.current === kind) open(kind);
+  }, [open]);
+
+  useEffect(() => () => settleRef.current?.(), []);
 
   const closePreview = useCallback((previous: SidePanelKind | null) => {
     // A cold preview can still be loading when the user releases Space.
@@ -107,5 +110,5 @@ export const useSidePanel = () => {
   }, [open, close]);
 
   const favoritesMounted = panel.kind === "favorites" || (panel.kind === "preview" && underPreview.current === "favorites");
-  return { panel, requestedKind, open, close, closePreview, underPreview, favoritesMounted };
+  return { panel, requestedKind, open, close, collapsed, restore, closePreview, underPreview, favoritesMounted };
 };

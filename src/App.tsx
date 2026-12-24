@@ -32,6 +32,7 @@ import { useFavoriteActions } from "./features/favorites/useFavoriteActions";
 import { useFavoriteSearch } from "./features/favorites/useFavoriteSearch";
 import AddFavoriteDialog from "./features/favorites/AddFavoriteDialog";
 import type { TranslationConfig } from "./features/translate/config";
+import type { EditPanelHandle } from "./features/edit/EditPanel";
 import { useSequentialQueue } from "./features/queue/useSequentialQueue";
 import {
   allVisibleSelected,
@@ -124,7 +125,7 @@ const App = () => {
     longHidden,
   );
   const panels = useSidePanel();
-  const { panel, requestedKind, open: openPanel, close: closePanel } = panels;
+  const { panel, requestedKind, open: openPanel, close: closePanel, collapsed } = panels;
   const batchMode = panel.kind === "batch";
   const favorites = useFavoriteSearch({ history: items, search, typeFilter, batchMode, filtersActive: false }, panels);
   const listReady = readyForViewport && favorites.ready;
@@ -348,7 +349,7 @@ const App = () => {
   // 常用's editor: Esc closes it before the panel, so unsaved text isn't lost.
   const [favoriteEditing, setFavoriteEditing] = useState(false);
   const favoritesRef = useRef<FavoritesPanelHandle>(null);
-  const editRef = useRef<UnsavedChangesHandle>(null);
+  const editRef = useRef<EditPanelHandle>(null);
   const translateRef = useRef<UnsavedChangesHandle>(null);
   const typingInPanel =
     panel.kind === "edit" || panel.kind === "translate" || (panel.kind === "favorites" && favoriteEditing);
@@ -453,7 +454,7 @@ const App = () => {
         const dialogOpen = hasOpenDialog();
         setTypeFilter(null);
         listRef.current?.resetForShow(show);
-        if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
+        if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current && !editRef.current) openQueuePanel();
       }
       publishHistoryRef.current = true;
       setLongHidden(clearSearchAfterLongHide(hiddenAt.current, clearSearch));
@@ -472,6 +473,8 @@ const App = () => {
       listen("clipboard-search-requested", shows.searchRequested),
       listen("clipboard-hidden", shows.hidden),
       listen("side-panel-collapsed", () => {
+        if (editRef.current?.deferCollapse()) return;
+        collapsed();
         resetPreview();
         setEditing(null);
         setBatchItems([]);
@@ -482,7 +485,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [clearSearch, focusOnShow, openQueuePanel, resetPreview]);
+  }, [clearSearch, collapsed, focusOnShow, openQueuePanel, resetPreview]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -714,6 +717,8 @@ const App = () => {
           {panel.kind === "edit" && editing && (
             <EditPanel
               ref={editRef}
+              isComposing={windowClose.isComposing}
+              onRestore={panels.restore}
               key={`${editing.id}:${editing.created_at ?? 0}`}
               t={t}
               entry={editing}

@@ -2,14 +2,14 @@ import { useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import { entryKey, isTextEntry } from "../../shared/lib/clipboardTypes";
+import { CONTENT_UNAVAILABLE } from "../../shared/lib/clipboardText";
+import { pasteJoinedLines } from "../edit/joinLinesPaste";
 
 /** Files and media are read by id on the backend; sending their content is waste. */
 const contentFor = (entry: ClipboardEntry) => (isTextEntry(entry.content_type) ? entry.content : "");
 
-export type PasteFormat = "original" | "plain" | "markdown";
-
-/** Thrown when an entry's full text can't be read: the list only has a shortened copy. */
-export const CONTENT_UNAVAILABLE = "content_unavailable";
+export type PasteFormat = "original" | "plain" | "markdown" | "join";
+export { CONTENT_UNAVAILABLE };
 
 const copyContentMessage = (error: unknown): string | null => {
   const text = String(error);
@@ -79,7 +79,9 @@ export const usePasteActions = ({ t, pushToast, deleteAfterPaste, moveToTopAfter
     async (entry: ClipboardEntry, format: PasteFormat = "original") => {
       const { deleteAfterUse, moveToTop } = afterUse(entry);
       try {
-        if (format === "markdown") {
+        if (format === "join") {
+          await pasteJoinedLines(entry, { deleteAfterUse, moveToTop });
+        } else if (format === "markdown") {
           await invoke("paste_entry_as_markdown", { ...entryKey(entry), deleteAfterUse, moveToTop });
         } else {
           await invoke("copy_to_clipboard", {
