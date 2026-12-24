@@ -91,7 +91,10 @@ export const useSidePanel = () => {
       baseWidthRef.current = null;
       setPanel(CLOSED);
     });
-    return () => void subscription.then((off) => off());
+    return () => {
+      settleRef.current?.();
+      void subscription.then((off) => off());
+    };
   }, []);
 
   const closePreview = useCallback((previous: SidePanelKind | null) => {

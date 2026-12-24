@@ -6,7 +6,7 @@ const TICK_MS = 30_000;
 const listeners = new Set<(now: number) => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let hidden = false;
-let watching = false;
+let stopWatching: (() => void) | undefined;
 
 const tick = () => {
   const now = Date.now();
@@ -42,34 +42,44 @@ export const syncClockVisibility = (state: DocumentVisibilityState) =>
   setClockVisible(state === "visible");
 
 const watchWindow = () => {
-  if (watching) return;
-  watching = true;
+  let disposed = false;
   let panelHidden = false;
-  const syncVisibility = () => syncClockVisibility(panelHidden ? "hidden" : document.visibilityState);
+  const syncVisibility = () => {
+    if (!disposed) syncClockVisibility(panelHidden ? "hidden" : document.visibilityState);
+  };
   if (typeof document !== "undefined") {
     syncVisibility();
     document.addEventListener("visibilitychange", syncVisibility);
   }
-  if (isTauriRuntime()) {
-    void listen("clipboard-hidden", () => {
+  const subscriptions = isTauriRuntime() ? [
+    listen("clipboard-hidden", () => {
       panelHidden = true;
       syncVisibility();
-    });
-    void listen("clipboard-shown", () => {
+    }),
+    listen("clipboard-shown", () => {
       panelHidden = false;
       syncVisibility();
-    });
-  }
+    }),
+  ] : [];
+  return () => {
+    disposed = true;
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", syncVisibility);
+    subscriptions.forEach((subscription) => void subscription.then((off) => off()).catch(console.error));
+  };
 };
 
 /** Shared by every card; returns the unsubscribe. */
 export const subscribeClock = (listener: (now: number) => void) => {
-  watchWindow();
+  stopWatching ??= watchWindow();
   listeners.add(listener);
   startTimer();
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) stopTimer();
+    if (listeners.size === 0) {
+      stopTimer();
+      stopWatching?.();
+      stopWatching = undefined;
+    }
   };
 };
 

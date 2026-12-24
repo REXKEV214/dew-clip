@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { ClipboardEntry, SidePanelKind } from "../../shared/types";
-import { hasOpenDialog, isField } from "../app/useKeyboard";
+import { hasOpenDialog, isField, isInteractiveControl } from "../app/useKeyboard";
 
 /** 松开之前经过此时长即进入按住预览。 */
 const HOLD_MS = 250;
@@ -72,10 +72,7 @@ export const useSpacePreview = (options: SpacePreviewOptions) => {
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (event.target instanceof Element && event.target.closest(
-        "button, a[href], summary, video[controls], audio[controls], [role='button'], [role='tab'], " +
-        "[role='link'], [role='checkbox'], [role='switch'], [role='radio'], [role='option'], [role='menuitem'], [role='slider']"
-      )) return;
+      if (isInteractiveControl(event.target)) return;
       if (!ref.current.enabled || isField(event.target) || hasOpenDialog()) return;
 
       // Space would also scroll the list.

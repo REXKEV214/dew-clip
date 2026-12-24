@@ -1,14 +1,17 @@
 /* Shell ------------------------------------------------------------------ */
 
 .app-shell {
+  --window-wash: rgba(var(--frosted-tint-rgb), calc(0.95 * var(--glass-level, 0.35)));
+  --content-fill: rgba(255, 255, 255, calc(var(--content-opacity) * min(1, 0.3 + 2 * var(--glass-level, 0.35))));
   position: relative;
   display: flex;
   height: 100%;
   width: 100%;
   border-radius: var(--window-radius);
   overflow: hidden;
-  /* Stands in for the native tint on systems before Liquid Glass. */
-  background: rgba(var(--frosted-tint-rgb), var(--frosted-tint, 0));
+  background: linear-gradient(var(--window-wash), var(--window-wash)),
+    rgba(var(--frosted-tint-rgb), var(--frosted-tint, 0));
+  box-shadow: inset 0 0 0 0.5px var(--glass-line);
 }
 
 .app-main {
@@ -16,14 +19,15 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
 }
 
 .side-panel {
   flex: 1 1 0;
   min-width: 0;
   display: flex;
-  border-left: 0.5px solid var(--glass-line-strong);
-  box-shadow: inset 0.5px 0 0 var(--side-panel-edge);
+  border-left: 0.5px solid var(--glass-line);
+  background: var(--content-fill);
 }
 
 .side-panel-body {
@@ -40,27 +44,25 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 46px;
+  height: 45px;
   padding: 0 var(--space-page);
 }
 
 .window-close {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 21px;
+  height: 21px;
   border-radius: 50%;
   display: grid;
   place-items: center;
   color: var(--text-secondary);
-  background: var(--glass-fill);
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line);
-  transition: background 0.14s ease, box-shadow 0.14s ease, color 0.14s ease;
+  background: var(--hover-fill);
+  transition: background 100ms ease, color 100ms ease;
 }
 
 .window-close:hover {
-  color: var(--text-primary);
-  background: var(--glass-fill-hover);
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line-strong);
+  color: white;
+  background: #e44942;
 }
 
 .window-close:active {
@@ -199,7 +201,7 @@
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
 }
 
 .icon-button {
@@ -209,14 +211,13 @@
   display: grid;
   place-items: center;
   border-radius: var(--radius-control);
-  color: var(--text-primary);
-  background: var(--glass-fill);
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line);
-  transition: background 0.14s ease, box-shadow 0.14s ease;
+  color: var(--text-secondary);
+  transition: background 100ms ease, color 100ms ease;
 }
 
 .icon-button:hover {
-  background: var(--glass-fill-hover);
+  background: var(--hover-fill);
+  color: var(--text-primary);
 }
 
 .sequential-button {
@@ -267,74 +268,28 @@
   transform: rotate(-45deg);
 }
 
-/* Settings 返回: the arrow points up-left at rest and turns level on hover,
-   over a solid theme-colour fill. */
-.back-button svg {
-  transform: rotate(45deg);
-  transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
 .back-button:hover {
-  color: #fff;
-  background: linear-gradient(180deg, var(--accent-control-base), var(--accent-control-strong));
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.55), 0 1px 3px rgba(var(--accent-strong-rgb), 0.3);
-}
-
-.back-button:hover svg {
-  transform: rotate(0deg);
-}
-
-.favorites-button {
-  position: relative;
-  isolation: isolate;
-  flex: none;
-  width: 48px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 15px;
   color: var(--accent-ink);
-  background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.2), rgba(var(--accent-rgb), 0.12));
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px rgba(var(--accent-rgb), 0.34);
-  transition: background 0.14s ease, color 0.26s ease;
-}
-
-/* The solid blue of the open state, faded in so the star turns white
-   smoothly instead of snapping (gradients themselves can't transition). */
-.favorites-button::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: var(--accent-glass-button);
-  opacity: 0;
-  transition: opacity 0.26s ease;
-}
-
-.favorites-button svg {
-  fill: currentColor;
-  transition: fill 0.26s ease, stroke 0.26s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.favorites-button:hover {
-  background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.3), rgba(var(--accent-rgb), 0.18));
-}
-
-.favorites-button.is-active {
-  color: #fff;
-}
-
-.favorites-button.is-active::before {
-  opacity: 1;
 }
 
 .favorites-button.is-active svg {
-  animation: star-pop 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
+  fill: currentColor;
 }
 
-@keyframes star-pop {
-  0% { transform: scale(0.8); }
-  60% { transform: scale(1.18); }
-  100% { transform: scale(1); }
+.header-actions .settings-button {
+  margin-left: 6px;
+}
+
+.header-actions .settings-button::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  height: 14px;
+  border-left: 1px solid var(--glass-line);
+}
+
+@container (max-width: 325px) {
+  .app-header { gap: 5px; }
+  .header-actions { gap: 0; }
+  .header-actions .icon-button { width: 27px; }
 }

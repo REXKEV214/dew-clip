@@ -3,6 +3,8 @@
 .list-area {
   flex: 1 1 0;
   min-height: 0;
+  background: var(--content-fill);
+  margin-top: 1px;
 }
 
 .history-load-error {
@@ -18,7 +20,7 @@
 }
 
 .clipboard-list.is-repainting {
-  transform: translateZ(0);
+  will-change: transform;
 }
 
 /* Cards passing under a still mouse would each repaint for hover. */
@@ -32,11 +34,7 @@
 }
 
 .list-row {
-  padding: 4px var(--space-page);
-}
-
-.list-row:first-child {
-  padding-top: 4px;
+  padding: 1px 6px 1px 9px;
 }
 
 .list-footer {
@@ -64,7 +62,22 @@
   gap: 4px;
   padding: 24px;
   text-align: center;
+  color: var(--text-tertiary);
 }
+
+.empty-state > svg { margin-bottom: 8px; }
+
+.empty-reset {
+  margin-top: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  font-weight: 550;
+}
+
+.empty-reset:hover { background: rgba(var(--accent-rgb), 0.22); }
+.empty-reset:active { background: rgba(var(--accent-rgb), 0.3); }
 
 .empty-title {
   font-size: 13px;
@@ -93,56 +106,42 @@
   font-size: 11px;
 }
 
-/* Card ------------------------------------------------------------------- */
-
 .card {
   position: relative;
   contain: layout style;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px 10px;
-  border-radius: var(--radius-card);
-  background: var(--glass-fill);
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line), var(--glass-shadow);
-  transition:
-    background 0.18s ease,
-    box-shadow 0.18s ease,
-    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+  padding: 8px 11px 10px;
+  border-radius: 10px;
+  transition: background 100ms ease;
 }
 
-/* The hovered card only lifts a little; its colour stays the same. */
-.card:hover {
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line), var(--glass-shadow-raised);
-  transform: translateY(-1.5px);
+[data-item-index] + [data-item-index] .card::before {
+  content: "";
+  position: absolute;
+  inset: -1px 11px auto 11px;
+  height: 0.5px;
+  background: var(--row-line);
 }
 
-.card:active {
-  background: var(--glass-fill-active);
-  transform: translateY(0);
+.card:hover,
+.card:focus-within {
+  background: var(--hover-fill);
+}
+
+.card.is-search-hit {
+  background: rgba(var(--accent-rgb), 0.055);
 }
 
 .card.is-selected,
 .card.is-checked {
   background: var(--accent-soft);
-  box-shadow: var(--glass-highlight), 0 0 0 1px rgba(var(--accent-rgb), 0.55), var(--glass-shadow);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.3);
 }
 
-/* A search found its word in this card's text: a blue rim with a faint glow. */
-.card.is-search-hit {
-  box-shadow:
-    var(--glass-highlight),
-    0 0 0 1px rgba(var(--accent-rgb), 0.65),
-    0 0 12px rgba(var(--accent-rgb), 0.4),
-    var(--glass-shadow);
-}
-
-.card.is-search-hit:hover {
-  box-shadow:
-    var(--glass-highlight),
-    0 0 0 1px rgba(var(--accent-rgb), 0.65),
-    0 0 14px rgba(var(--accent-rgb), 0.45),
-    var(--glass-shadow-raised);
+.card:active {
+  background: rgba(var(--accent-rgb), 0.22);
 }
 
 .card-main {
@@ -150,110 +149,81 @@
   min-width: 0;
 }
 
-/* Name, icons and time share one bottom line, a fixed gap above the rule. */
-.card-meta {
+.card-meta,
+.card-app,
+.card-actions {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  height: 20px;
+  align-items: center;
+}
+
+.card-meta {
+  gap: 6px;
+  height: 21px;
+  margin-bottom: 3px;
 }
 
 .card-app {
-  flex: 1 1 auto;
+  flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: flex-end;
-  gap: 5px;
-  line-height: 16px;
+  gap: 6px;
 }
 
 .card-app-icon {
-  flex: none;
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   border-radius: 4px;
 }
 
 .card-app-name {
-  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 550;
   color: var(--text-secondary);
 }
 
 .card-actions {
-  flex: none;
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  opacity: 0.55;
-  transition: opacity 0.16s ease;
+  opacity: 0;
+  pointer-events: none;
+  gap: 1px;
+  transition: opacity 90ms ease;
 }
 
-/* Fades in together with the card's own hover brightening. */
 .card:hover .card-actions,
+.card:focus-within .card-actions,
 .card.is-selected .card-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
-/* Small versions of the 常用 pill. At rest only a hairline ring; on the
-   hovered (or keyboard-picked) card they fill in, which is what tells the
-   user which card the pointer is on. 删除 uses the same recipe in red. */
 .card-action {
-  --pill-rgb: var(--accent-rgb);
-  --pill-ink: var(--accent-ink);
   flex: none;
-  width: 26px;
-  height: 20px;
+  width: 24px;
+  height: 23px;
   display: grid;
   place-items: center;
-  border-radius: 10px;
-  color: var(--text-tertiary);
-  background: transparent;
-  box-shadow: 0 0 0 0.5px var(--glass-line-strong);
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  transition: background 90ms ease, color 90ms ease;
 }
 
-.card-action.is-danger {
-  --pill-rgb: 229, 55, 47;
-  --pill-ink: var(--danger-ink);
+.card-action.is-active,
+.card-action:hover {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
 }
 
-.card:hover .card-action,
-.card.is-selected .card-action,
-.favorite-item:hover .card-action {
-  color: var(--pill-ink);
-  background: linear-gradient(180deg, rgba(var(--pill-rgb), 0.2), rgba(var(--pill-rgb), 0.12));
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px rgba(var(--pill-rgb), 0.34);
+.card-action.is-danger:hover {
+  color: var(--danger-ink);
+  background: rgba(229, 55, 47, 0.12);
 }
 
-.card .card-action:hover,
-.favorite-item .card-action:hover {
-  background: linear-gradient(180deg, rgba(var(--pill-rgb), 0.3), rgba(var(--pill-rgb), 0.18));
-}
-
-.card .card-action:active,
-.favorite-item .card-action:active {
-  background: linear-gradient(180deg, rgba(var(--pill-rgb), 0.38), rgba(var(--pill-rgb), 0.24));
-}
-
-/* 已置顶: solid, like the 常用 button when its panel is open. */
-.card .card-action.is-active {
-  color: #fff;
-  background: var(--accent-glass-button);
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.5), 0 0 0 0.5px rgba(var(--accent-strong-rgb), 0.5);
-}
+.card-action:active { background: var(--glass-fill-active); }
 
 .card-time {
   flex: none;
-  min-width: 36px;
-  text-align: right;
   font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -261,30 +231,16 @@
 .card-shortcut {
   flex: none;
   padding: 0 4px;
-  border: 1px solid var(--glass-line);
+  border: 0.5px solid var(--glass-line);
   border-radius: 4px;
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  line-height: 14px;
-}
-
-:root[data-theme="dark"] .card-shortcut {
   color: var(--text-secondary);
-  background: var(--badge-fill);
+  background: var(--content-fill);
+  font: 500 11px/16px var(--font-ui);
 }
 
-.card:hover .card-shortcut,
-.card.is-selected .card-shortcut {
-  color: var(--text-secondary);
+.card[data-kind="url"] .card-text {
+  color: var(--accent-ink);
 }
-
-.card-rule {
-  margin: var(--card-rule-gap) 0;
-  border-top: 1px dashed var(--card-rule-color);
-}
-
 .card-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -301,7 +257,7 @@
 .card-text.is-searched {
   display: block;
   -webkit-line-clamp: none;
-  max-height: calc(19px * 3);
+  max-height: 3lh;
   overflow: hidden;
 }
 
@@ -320,14 +276,12 @@
   mask-image: linear-gradient(180deg, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
 }
 
-/* The searched word itself: a light blue fill that glows a little. */
 .search-hit {
   color: var(--search-hit-ink, inherit);
   background: var(--search-hit-fill);
   border-radius: 3px;
   padding: 0 1px;
   margin: 0 -1px;
-  box-shadow: 0 0 4px rgba(var(--accent-rgb), 0.35);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
@@ -338,8 +292,6 @@
   line-height: 17px;
 }
 
-/* Text carries its own leading; pictures need the same 2px to match the gap
-   between the app name and the rule. */
 .card-image-frame {
   min-height: 48px;
   margin-top: 2px;

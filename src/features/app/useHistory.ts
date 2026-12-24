@@ -226,8 +226,10 @@ export const useHistory = (
   // Already in display order; this only hides the previous tab's rows until
   // the new tab's first page arrives.
   const visible = useMemo(
-    () => (typeFilter ? page.rows.filter((item) => entryMatchesType(item.content_type, typeFilter)) : page.rows),
-    [page.rows, typeFilter]
+    () => (typeFilter && page.settledQuery !== query
+      ? page.rows.filter((item) => entryMatchesType(item.content_type, typeFilter))
+      : page.rows),
+    [page.rows, page.settledQuery, query, typeFilter]
   );
 
   return {

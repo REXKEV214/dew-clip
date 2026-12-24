@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Reorder, useDragControls } from "framer-motion";
+import { ReorderList } from "../../shared/components/ReorderList";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronUp, FileText, GripVertical, Play, Trash2, X } from "lucide-react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
@@ -235,7 +236,7 @@ const BatchPanel = ({
               <p className="empty-hint">{t("batch_empty")}</p>
             </div>
           ) : (
-            <Reorder.Group axis="y" values={localOrder} onReorder={setLocalOrder} className="batch-list">
+            <ReorderList values={localOrder} onReorder={setLocalOrder} className="batch-list">
               {localOrder.map((item, index) => (
                 <BatchRow
                   key={item.id}
@@ -246,7 +247,7 @@ const BatchPanel = ({
                   onDragEnd={() => onReorder(localOrder)}
                 />
               ))}
-            </Reorder.Group>
+            </ReorderList>
           )}
         </div>
       </div>

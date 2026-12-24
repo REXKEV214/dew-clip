@@ -1,15 +1,7 @@
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties } from "react";
-import { ChevronLeft, Search, X } from "lucide-react";
+import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import { ChevronLeft, CornerDownLeft, Search, X } from "lucide-react";
 import type { Translate } from "../../shared/types";
 import { useLiveSearchDraft, type LiveSearchController } from "../../shared/hooks/useLiveSearch";
-
-/** Where the letters rest as a placeholder, from the box's left edge. */
-const LETTERS_REST_X = 38;
-const BUTTON_PADDING = 22;
-const BUTTON_INSET = 3;
-/** Extra button width for the ‹ in front of the letters. */
-const ARROW_ROOM = 12;
 
 export interface SearchBoxHandle {
   focus: () => void;
@@ -26,21 +18,13 @@ interface SearchBoxProps {
   pending: boolean;
 }
 
-/**
- * On focus the input shortens, the label slides right one letter at a time,
- * and a blue button grows to catch it.
- */
 const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
   t, value, onChange, onSubmit, onClear, onCompositionStart, onCompositionEnd, pending,
 }, ref) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const formRef = useRef<HTMLFormElement | null>(null);
-  const lettersRef = useRef<HTMLSpanElement | null>(null);
   const [focused, setFocused] = useState(false);
-  const [{ boxWidth, lettersWidth }, setWidths] = useState({ boxWidth: 0, lettersWidth: 0 });
   const active = focused || value.length > 0;
   const label = t("search_placeholder");
-  const letters = Array.from(label);
 
   useImperativeHandle(ref, () => ({
     focus: () => {
@@ -49,34 +33,15 @@ const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
     },
   }), []);
 
-  useLayoutEffect(() => {
-    const form = formRef.current;
-    const letters = lettersRef.current;
-    if (!form || !letters) return;
-    const measure = () => setWidths({ boxWidth: form.clientWidth, lettersWidth: letters.offsetWidth });
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(form);
-    observer.observe(letters);
-    return () => observer.disconnect();
-  }, [label]);
-
-  // Nothing new to search for: the button gets a ‹ and takes the box back to rest.
   const canCollapse = active && !pending;
   const collapse = () => {
     onClear();
     inputRef.current?.blur();
   };
 
-  const buttonWidth = lettersWidth + BUTTON_PADDING + (canCollapse ? ARROW_ROOM : 0);
-  const lettersLeft = boxWidth - BUTTON_INSET - lettersWidth - BUTTON_PADDING / 2;
-  const shift = Math.max(0, lettersLeft - LETTERS_REST_X);
-
   return (
     <form
-      ref={formRef}
-      className={`searchbox${active ? " is-active" : ""}${canCollapse ? " can-collapse" : ""}`}
-      style={{ "--search-shift": `${shift}px`, "--search-button-width": `${buttonWidth}px` } as CSSProperties}
+      className={`searchbox${active ? " is-active" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
         if (pending) onSubmit(value);
@@ -90,6 +55,8 @@ const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
         className="searchbox-input"
         type="text"
         aria-label={label}
+        placeholder={label}
+        aria-keyshortcuts="Meta+f"
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
@@ -125,18 +92,10 @@ const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
         onMouseDown={(event) => event.preventDefault()}
         onClick={canCollapse ? collapse : undefined}
       >
-        <ChevronLeft className="searchbox-arrow" size={13} strokeWidth={2.6} aria-hidden="true" />
+        {canCollapse ? <ChevronLeft size={14} /> : <CornerDownLeft size={14} />}
+        {canCollapse ? t("search_close") : label}
       </button>
-      <span ref={lettersRef} className="searchbox-letters" aria-hidden="true">
-        {letters.map((letter, index) => (
-          <span
-            key={index}
-            style={{ transitionDelay: `${(active ? letters.length - 1 - index : index) * 45}ms` }}
-          >
-            {letter}
-          </span>
-        ))}
-      </span>
+      {!active && <kbd className="search-shortcut" aria-hidden="true">⌘ F</kbd>}
     </form>
   );
 });

@@ -1,19 +1,11 @@
-import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { getSourceAppIcon, peekSourceAppIcon } from "../../../../shared/lib/sourceAppIcon";
+import { useNativeIcon } from "../../../../shared/hooks/useImageThumbnail";
 import type { Translate } from "../../../../shared/types";
 import type { AppCleanupPolicy } from "../../types";
 import { Row } from "../controls";
 
 const IgnoredAppIcon = ({ path }: { path?: string }) => {
-  const [src, setSrc] = useState(() => peekSourceAppIcon(path) ?? null);
-  useEffect(() => {
-    let active = true;
-    void getSourceAppIcon(path).then((icon) => {
-      if (active) setSrc(icon);
-    });
-    return () => { active = false; };
-  }, [path]);
+  const src = useNativeIcon("app", path);
   return src && <img src={src} width={18} height={18} alt="" draggable={false} />;
 };
 

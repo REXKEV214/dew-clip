@@ -170,7 +170,6 @@ fn initialize_app(
     crate::app::data_directory::prepare_session(&app_dir)?;
     setup_state(app, conn_arc.clone(), &settings, app_dir.clone())
         .map_err(super::storage_recovery::StorageError::from)?;
-    crate::infrastructure::repository::history_search_index::start(conn_arc.clone());
     #[cfg(target_os = "macos")]
     app.manage(LoginItemAccess::new(
         &app.config().identifier,
@@ -196,7 +195,9 @@ fn initialize_app(
         app, &settings, startup_verification,
         #[cfg(debug_assertions)]
         diagnostics.as_deref(),
-    )
+    )?;
+    crate::infrastructure::repository::history_search_index::start(&conn_arc);
+    Ok(())
 }
 
 fn initialize_storage(
@@ -602,9 +603,15 @@ fn setup_main_window(app: &App, s: &StartupSettings) -> Result<(), Box<dyn std::
     let effective_pinned = s.window_pinned;
     WINDOW_PINNED.store(effective_pinned, Ordering::Relaxed);
 
-    let config = app.config().app.windows.iter().find(|window| window.label == "main")
-        .expect("Missing main window configuration");
-    let builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
+    let mut config = app.config().app.windows.iter().find(|window| window.label == "main")
+        .expect("Missing main window configuration").clone();
+    if let (Some(width), Some(height)) = (s.window_width, s.window_height) {
+        if width >= 300.0 && height >= 300.0 {
+            config.width = width;
+            config.height = height;
+        }
+    }
+    let builder = tauri::WebviewWindowBuilder::from_config(app, &config)?;
     #[cfg(debug_assertions)]
     let builder = if app.try_state::<Diagnostics>().is_some() {
         builder
@@ -615,14 +622,6 @@ fn setup_main_window(app: &App, s: &StartupSettings) -> Result<(), Box<dyn std::
         builder
     };
     let window = builder.build()?;
-    if let (Some(w), Some(h)) = (s.window_width, s.window_height) {
-        if w >= 300.0 && h >= 300.0 {
-            let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
-                width: w,
-                height: h,
-            }));
-        }
-    }
     // Space flags before panel conversion.
     set_window_all_spaces(&window);
 

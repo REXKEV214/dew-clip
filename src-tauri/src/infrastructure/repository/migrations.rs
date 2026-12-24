@@ -1,6 +1,15 @@
 use crate::database::AUTOSTART_FIRST_RUN_KEY;
 use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
 
+pub(crate) const HISTORY_NEEDS_KEY: &str =
+    "content GLOB 'enc1:*' OR preview GLOB 'enc1:*' OR html_content GLOB 'enc1:*'
+     OR content GLOB 'plain:*' OR preview GLOB 'plain:*' OR html_content GLOB 'plain:*'";
+
+// 索引只保存记录的 id。可读性仍由当前机器的密钥决定。
+pub(crate) fn encoded_history_filter() -> String {
+    format!("({HISTORY_NEEDS_KEY} OR content GLOB 'dpapi:*' OR preview GLOB 'dpapi:*')")
+}
+
 pub fn run_migrations(conn: &Connection) -> Result<()> {
     migrate_storage(conn)?;
     super::history_search_index::ensure_schema(conn)
@@ -494,13 +503,19 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
     if !has_column(conn, "favorites", "is_encrypted")? {
         conn.execute_batch("ALTER TABLE favorites ADD COLUMN is_encrypted INTEGER NOT NULL DEFAULT 0;")?;
     }
-    for name in ["image_width", "image_height"] {
+    for (name, definition) in [
+        ("preview", "TEXT NOT NULL DEFAULT ''"),
+        ("html_content", "TEXT"),
+        ("image_width", "INTEGER"),
+        ("image_height", "INTEGER"),
+    ] {
         if !has_column(conn, "clipboard_history", name)? {
-            conn.execute_batch(&format!("ALTER TABLE clipboard_history ADD COLUMN {name} INTEGER;"))?;
+            conn.execute_batch(&format!("ALTER TABLE clipboard_history ADD COLUMN {name} {definition};"))?;
         }
     }
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_history_display_order ON clipboard_history
+    conn.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS idx_history_encoded ON clipboard_history(id) WHERE {};
+         CREATE INDEX IF NOT EXISTS idx_history_display_order ON clipboard_history
               (is_pinned DESC, (CASE WHEN is_pinned = 1 THEN pinned_order ELSE 0 END) DESC,
                sort_at DESC, id DESC);
          CREATE INDEX IF NOT EXISTS idx_history_type_display_order ON clipboard_history
@@ -529,7 +544,8 @@ fn ensure_application_schema(conn: &Connection) -> Result<()> {
          );
          DELETE FROM favorite_meta WHERE NOT EXISTS (SELECT 1 FROM favorites f
              WHERE f.id=favorite_id AND f.created_at=favorite_created_at);",
-    )?;
+        encoded_history_filter()
+    ))?;
     Ok(())
 }
 

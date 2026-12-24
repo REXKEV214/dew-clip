@@ -3,7 +3,9 @@ import type { CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, message, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, ChevronRight, RotateCcw } from "lucide-react";
+import {
+  AppWindow, Check, ChevronRight, ClipboardPaste, Database, Languages, Palette, RotateCcw, ShieldCheck, SlidersHorizontal,
+} from "lucide-react";
 import { FaviconGithub } from "./FaviconGithub";
 import appLogo from "../../../assets/logo.png";
 import AppSelectorModal from "./AppSelectorModal";
@@ -57,7 +59,6 @@ interface SettingsPageProps {
   /** The window stays open while the user drags it to its fixed position. */
   onSetFixedPosition: () => void;
   onResetSettings: () => void;
-  onGlassLevel: (level: number) => void;
 }
 
 const SettingsPage = ({
@@ -74,7 +75,6 @@ const SettingsPage = ({
   pushToast,
   onSetFixedPosition,
   onResetSettings,
-  onGlassLevel,
 }: SettingsPageProps) => {
   const { t, values, flag, save, remember, language } = settings;
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({ common: true });
@@ -197,15 +197,19 @@ const SettingsPage = ({
   const glassLevel = Number(values["app.glass_level"] ?? 35);
   const glassTimer = useRef<number | null>(null);
   const pendingGlass = useRef<number | null>(null);
+  const persistGlass = useCallback(() => {
+    if (glassTimer.current !== null) window.clearTimeout(glassTimer.current);
+    glassTimer.current = null;
+    const level = pendingGlass.current;
+    pendingGlass.current = null;
+    if (level !== null) void invoke("set_glass_level", { level }).catch(console.error);
+  }, []);
+  useEffect(() => () => persistGlass(), [persistGlass]);
   const setGlassLevel = (level: number) => {
     remember("app.glass_level", String(level));
-    onGlassLevel(level);
     pendingGlass.current = level;
     if (glassTimer.current !== null) return;
-    glassTimer.current = window.setTimeout(() => {
-      glassTimer.current = null;
-      invoke("set_glass_level", { level: pendingGlass.current }).catch(console.error);
-    }, GLASS_SAVE_THROTTLE_MS);
+    glassTimer.current = window.setTimeout(persistGlass, GLASS_SAVE_THROTTLE_MS);
   };
 
   const accent = normalizeAccent(values[ACCENT_SETTING_KEY]);
@@ -267,7 +271,7 @@ const SettingsPage = ({
 
   return (
     <div className="settings-page">
-      <Section title={t("section_common")} open={!!openSections.common} onToggle={() => toggleSection("common")}>
+      <Section icon={SlidersHorizontal} title={t("section_common")} open={!!openSections.common} onToggle={() => toggleSection("common")}>
         <Row label={t("wake_hotkey")} subtitle={t("hotkey_click_hint")}>
           <HotkeyField t={t} value={hotkey} label={t("wake_hotkey")} onRecorded={(next) => recordHotkey(next, false)} />
         </Row>
@@ -357,7 +361,7 @@ const SettingsPage = ({
         )}
       </Section>
 
-      <Section title={t("section_interface")} open={!!openSections.interface} onToggle={() => toggleSection("interface")}>
+      <Section icon={Palette} title={t("section_interface")} open={!!openSections.interface} onToggle={() => toggleSection("interface")}>
         <Row label={t("appearance")} column>
           <Segmented
             value={normalizeAppearance(values[APPEARANCE_SETTING_KEY])}
@@ -463,7 +467,7 @@ const SettingsPage = ({
         )}
       </Section>
 
-      <Section title={t("section_paste")} open={!!openSections.paste} onToggle={() => toggleSection("paste")}>
+      <Section icon={ClipboardPaste} title={t("section_paste")} open={!!openSections.paste} onToggle={() => toggleSection("paste")}>
         <Row label={t("sequential_paste_hotkey")} hint={t("sequential_paste_hotkey_inactive")}>
           <HotkeyField
             t={t}
@@ -488,7 +492,7 @@ const SettingsPage = ({
         </Row>
       </Section>
 
-      <Section title={t("section_translate")} open={!!openSections.translate} onToggle={() => toggleSection("translate")}>
+      <Section icon={Languages} title={t("section_translate")} open={!!openSections.translate} onToggle={() => toggleSection("translate")}>
         {translationConfig ? (
           <TranslationSettings config={translationConfig} onSaved={onTranslationSaved} pushToast={pushToast} t={t} />
         ) : (
@@ -498,7 +502,7 @@ const SettingsPage = ({
         )}
       </Section>
 
-      <Section title={t("section_privacy")} open={!!openSections.privacy} onToggle={() => toggleSection("privacy")}>
+      <Section icon={ShieldCheck} title={t("section_privacy")} open={!!openSections.privacy} onToggle={() => toggleSection("privacy")}>
         <IgnoredApps t={t} apps={ignoredApps.ignored} onAdd={() => setAppSelector("ignored")} onRemove={ignoredApps.remove} />
         <Row label={t("download_remote_images")} hint={t("download_remote_images_hint")}>
           <Toggle
@@ -518,7 +522,7 @@ const SettingsPage = ({
         )}
       </Section>
 
-      <Section title={t("section_data")} open={!!openSections.data} onToggle={() => toggleSection("data")}>
+      <Section icon={Database} title={t("section_data")} open={!!openSections.data} onToggle={() => toggleSection("data")}>
         <Row label={t("persistent_storage")} hint={t("persistent_hint")}>
           <Toggle
             label={t("persistent_storage")}
@@ -549,7 +553,7 @@ const SettingsPage = ({
         </Row>
       </Section>
 
-      <Section title={t("section_default_apps")} open={!!openSections.apps} onToggle={() => toggleSection("apps")}>
+      <Section icon={AppWindow} title={t("section_default_apps")} open={!!openSections.apps} onToggle={() => toggleSection("apps")}>
         {APP_TYPES.map((type) => (
           <Row key={type} label={t(`type_${type === "rich_text" ? "rich_text" : type}`)}>
             <button

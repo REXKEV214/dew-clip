@@ -18,7 +18,7 @@ English · [简体中文](README.zh-CN.md)
 
 ### History & Search
 - **Automatic multi-type capture**: Records plain text, rich text (including large preview images and RTF), code, links, images (including HEIC), and copied files or videos, showing source app icons and timestamps. Identical copies merge automatically (rich text with different HTML formatting is kept separately), and images copied from Finder keep their original file name and paste as both a file and an image.
-- **Multi-word live search & type filters**: Matches every space-separated word across text content, file and video names, source app names, and OCR text extracted from images (with Unicode case folding), backed by an in-memory full-text index. Results page like the main list, keep pinned items first, highlight every matched word (including source app names), and pair with quick tabs for Text, Images, Videos, Files, Links, and Code.
+- **Live search and type filters**. Search across text, file and video names, source apps and text extracted from images. Separate words with spaces to match all of them across fields. DewClip highlights matches and keeps pinned items first. Use the type tabs to narrow the results, or choose **All** to see every type. If there are no matches, **Show all history** clears the search and type filter.
 - **Instant & sticky side-panel preview**: Hover or select a history card or favorite and tap <kbd>Space</kbd> to keep the preview open (tap <kbd>Space</kbd> again or press <kbd>Esc</kbd> to close), or hold <kbd>Space</kbd> and release to close. Previews show full text, original images with recognized OCR text (for history images), videos, and full file lists with paths for multi-file copies.
 
 ### Fast Paste, Batch & Sequential Paste
@@ -42,7 +42,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Installation
 
-Download `DewClip_1.4.2.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
+Download `DewClip_1.5.0.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
 
 1. Open the `.dmg` and drag `DewClip.app` into **Applications**.
 2. Launch DewClip from **Applications**.
@@ -109,9 +109,9 @@ DewClip has no accounts, no analytics, and no cloud sync. It only connects to th
 <details>
 <summary><strong>How do I update DewClip?</strong></summary>
 
-**Updating to 1.4.2 from 1.2.0, 1.3.x, or 1.4.x**
+**Updating to 1.5.0 from 1.2.0, 1.3.x, or 1.4.x**
 
-DewClip 1.2.0 and later download 1.4.2 in the background and notify you when it is ready—click **Install and Reopen** to update. Because 1.4.2 uses the same signing certificate, your Accessibility permission is kept, and your clipboard history, favorites, and settings are preserved (the database stays on schema version 21, adding one file/video index and dropping four unused legacy indexes; the full-text search index is built in memory after launch).
+DewClip 1.2.0 and later download the update in the background. Click **Install and Reopen** when prompted. DewClip 1.5.0 uses the same signing certificate and keeps your history, favorites and settings. The database stays at schema version 21. On first launch DewClip adds an index of record IDs for stored values with encoding prefixes. It builds the search index in memory after launch.
 
 - **Wake shortcut update**: If your saved wake shortcut is the previous default <kbd>⌥</kbd> <kbd>Z</kbd>, updating from 1.2.0 or 1.3.x changes it once to <kbd>⌃</kbd> <kbd>Z</kbd> (skipped if Sequential Paste already uses <kbd>⌃</kbd> <kbd>Z</kbd>; custom shortcuts stay as they are). Because <kbd>⌃</kbd> <kbd>Z</kbd> is registered globally, it intercepts `Ctrl+Z` in apps such as Terminal (job suspension). If you prefer <kbd>⌥</kbd> <kbd>Z</kbd> or another combination, change it in **Settings → General**—DewClip will not change it again.
 - **First-run orphan attachment cleanup**: On its first launch after upgrading (and daily thereafter), DewClip removes files in `attachments/` that are older than 24 hours and no longer referenced by any history entry or favorite.
@@ -119,7 +119,7 @@ DewClip 1.2.0 and later download 1.4.2 in the background and notify you when it 
 
 **Updating manually (from a DMG, or from 1.0.x / 1.1.x)**
 
-Download `DewClip_1.4.2.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
+Download `DewClip_1.5.0.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
 
 **How in-app updates work**
 

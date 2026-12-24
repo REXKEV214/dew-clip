@@ -127,9 +127,11 @@ pub(crate) fn prepare_list_item(item: &mut ClipboardEntry, data_dir: &std::path:
     item.html_content = None;
     item.ocr_text = None;
     if crate::database::is_text_type(&item.content_type) {
-        if let Some((end, _)) = item.content.char_indices().nth(2000) {
-            item.content.truncate(end);
-            item.content.push_str("... [Truncated for speed]");
+        if item.content.len() > 2000 {
+            if let Some((end, _)) = item.content.char_indices().nth(2000) {
+                item.content.truncate(end);
+                item.content.push_str("... [Truncated for speed]");
+            }
         }
         if item.preview.is_empty() {
             item.preview = crate::services::clipboard::build_entry_preview(

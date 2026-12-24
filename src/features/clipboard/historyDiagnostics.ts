@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { TYPE_FILTERS } from "../../shared/lib/clipboardTypes";
 import { cardInHistoryViewport, countCardsInHistoryViewport, historyListPadding, historyViewport } from "./historyViewport";
 
 type Scenario = "top" | "middle" | "empty" | "idle" | "long" | "rapid" | "silent";
@@ -11,7 +10,6 @@ const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(r
 
 const listArea = () => document.querySelector<HTMLElement>(".list-area");
 const scroller = () => listArea()?.querySelector<HTMLElement>(".clipboard-list");
-const tabs = () => document.querySelectorAll<HTMLButtonElement>(".type-tabs [role='tab']");
 
 function measure() {
   const area = listArea();
@@ -105,7 +103,7 @@ async function prepare(scenario: Scenario) {
     Number(listArea()?.dataset.historyItems) > 0,
   "Seed the isolated database and clear the search field before soaking");
   if (scenario === "empty") {
-    const video = tabs()[TYPE_FILTERS.indexOf("video")];
+    const video = document.querySelector<HTMLButtonElement>('.type-tabs [data-type="video"]');
     if (!video) throw new Error("The video tab is unavailable");
     video.click();
     await waitFor(() => listArea()?.dataset.historyReady === "true" &&

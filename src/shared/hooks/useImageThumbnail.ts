@@ -15,7 +15,7 @@ interface ThumbnailRequest {
   entry?: EntryKey;
 }
 
-export function thumbnailQueue(limit: number, load: (request: ThumbnailRequest) => Promise<string>) {
+export function thumbnailQueue(limit: number, load: (request: ThumbnailRequest) => Promise<string>, capacity = MAX_RESOLVED) {
   const resolved = new Map<string, { src: string; checkedAt: number }>();
   const pending = new Map<string, {
     request: ThumbnailRequest;
@@ -32,11 +32,10 @@ export function thumbnailQueue(limit: number, load: (request: ThumbnailRequest) 
       job.started = true;
       active += 1;
       void load(job.request).then((src) => {
-        if (job.revision === cacheRevision) {
-          setBounded(resolved, key, { src, checkedAt: performance.now() }, MAX_RESOLVED);
-        }
+        if (job.revision !== cacheRevision) return;
+        setBounded(resolved, key, { src, checkedAt: performance.now() }, capacity);
         job.listeners.forEach((receive) => receive(src));
-      }).finally(() => {
+      }).catch(console.error).finally(() => {
         pending.delete(key);
         active -= 1;
         startQueued();
@@ -50,7 +49,7 @@ export function thumbnailQueue(limit: number, load: (request: ThumbnailRequest) 
     subscribe(key: string, request: ThumbnailRequest, rendered: string | undefined, receive: (src: string) => void, maxAge = Infinity) {
       const cached = resolved.get(key);
       if (cached !== undefined) {
-        setBounded(resolved, key, cached, MAX_RESOLVED);
+        setBounded(resolved, key, cached, capacity);
         if (cached.src !== rendered) receive(cached.src);
         if (performance.now() - cached.checkedAt < maxAge) return;
       }
@@ -79,10 +78,23 @@ const videos = thumbnailQueue(1, ({ path, entry }) =>
   invoke<string>("get_video_thumbnail", { path, entry }).then((thumbPath) => convertFileSrc(thumbPath)).catch(() => "")
 );
 
+const iconUrl = (path: string | null) => path ? convertFileSrc(path) : "";
+const icons = {
+  app: thumbnailQueue(2, ({ path }) =>
+    invoke<string | null>("get_executable_icon", { executablePath: path }).then(iconUrl), 200),
+  file: thumbnailQueue(2, ({ path }) =>
+    invoke<string | null>("get_file_icon", { filePath: path }).then(iconUrl), 300),
+};
+
+export const useNativeIcon = (kind: keyof typeof icons, path?: string) =>
+  useThumbnail(icons[kind], isTauriRuntime() ? path?.trim() || null : null, undefined, null, undefined, EXTERNAL_MAX_AGE_MS);
+
 export const invalidateThumbnailCache = () => {
   cacheRevision += 1;
   images.clear();
   videos.clear();
+  icons.app.clear();
+  icons.file.clear();
 };
 
 export const originalImageSrc = (content: string, isExternal?: boolean) =>

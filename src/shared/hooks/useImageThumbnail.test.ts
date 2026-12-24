@@ -3,7 +3,19 @@ import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { readFile } from "node:fs/promises";
 import { expect, test } from "vitest";
-import { thumbnailQueue, useThumbnail } from "./useImageThumbnail";
+import { invalidateThumbnailCache, thumbnailQueue, useThumbnail } from "./useImageThumbnail";
+
+test("a completed file read from before cache invalidation cannot update a card", async () => {
+  const path = "src/assets/logo.png";
+  const queue = thumbnailQueue(1, async (request) => (await readFile(request.path)).toString("base64"));
+  const updates: string[] = [];
+  queue.subscribe(path, { path }, undefined, (value) => updates.push(value));
+  invalidateThumbnailCache();
+  const current = await new Promise<string>((resolve) => queue.subscribe("logo", { path }, undefined, resolve));
+  expect(current).toEqual((await readFile(path)).toString("base64"));
+  expect(updates).toEqual([]);
+  expect(queue.peek(path)).toBeUndefined();
+});
 
 test("a mounted card reuses the rendered thumbnail and an intervening completion is delivered once", async () => {
   const path = "src/assets/logo.png";

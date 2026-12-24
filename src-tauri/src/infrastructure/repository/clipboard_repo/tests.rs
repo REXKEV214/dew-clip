@@ -406,6 +406,39 @@ fn search_matches_every_word_across_fields_and_pins_before_limiting() {
 }
 
 #[test]
+fn indexed_search_and_pagination_preserve_document_text_and_order() {
+    use crate::infrastructure::repository::history_search_index::fill_batch;
+    let repo = search_repository("");
+    let document = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../README.zh-CN.md"));
+    let paragraphs: Vec<_> = document.lines().filter(|line| !line.trim().is_empty()).collect();
+    {
+        let conn = repo.conn.lock().unwrap();
+        let mut insert = conn.prepare(
+            "INSERT INTO clipboard_history (id,content_type,content,source_app,preview,timestamp,sort_at)
+             VALUES (?1,'text',?2,'DewClip',?2,?1,?1)"
+        ).unwrap();
+        for (index, text) in paragraphs.iter().enumerate() {
+            insert.execute(params![index + 1, text]).unwrap();
+        }
+    }
+    let queries = ["常用", "剪贴板", "记录", "macOS", "剪贴板 DewClip", "图"];
+    let results = || queries.map(|term| search_ids(&repo, term, 1000, false, false));
+    let original = results();
+    assert!(original.iter().all(|hits| !hits.is_empty()));
+    fill_batch(&repo.conn.lock().unwrap()).unwrap();
+    assert_eq!(results(), original);
+    while fill_batch(&repo.conn.lock().unwrap()).unwrap() != 0 {}
+    assert_eq!(results(), original);
+
+    let mut page_text = Vec::new();
+    for offset in (0..paragraphs.len()).step_by(17) {
+        let rows = repo.history_with_session(vec![], 17, offset as i32, None, ClipboardSortMode::Manual).unwrap();
+        page_text.extend(rows.into_iter().map(|row| row.content));
+    }
+    assert_eq!(page_text, paragraphs.into_iter().rev().collect::<Vec<_>>());
+}
+
+#[test]
 fn trigram_search_tracks_edits_sensitive_tags_and_other_connections() {
     use crate::infrastructure::repository::history_search_index::{candidates, fill_batch};
     let path = std::env::temp_dir().join(format!("dewclip-search-{}.db", uuid::Uuid::new_v4()));
@@ -418,7 +451,8 @@ fn trigram_search_tracks_edits_sensitive_tags_and_other_connections() {
         assert!(candidates(&conn, &["original"]).unwrap().is_none());
         while fill_batch(&conn).unwrap() != 0 {}
         assert_eq!(candidates(&conn, &["original"]).unwrap().unwrap().len(), 2);
-        assert!(candidates(&conn, &["中文"]).unwrap().is_none());
+        assert_eq!(candidates(&conn, &["中文"]).unwrap().unwrap(), [1]);
+        assert!(candidates(&conn, &["中"]).unwrap().is_none());
         conn.execute("UPDATE clipboard_history SET content='Updated Original ÜBER 中文' WHERE id=1", []).unwrap();
         assert!(candidates(&conn, &["updated"]).unwrap().unwrap().contains(&1));
         conn.execute("INSERT INTO entry_tags VALUES(2,'sensitive')", []).unwrap();
@@ -427,6 +461,7 @@ fn trigram_search_tracks_edits_sensitive_tags_and_other_connections() {
     }
     assert_eq!(search_ids(&repo, "über 中文", 80, false, false), [1]);
     assert_eq!(search_ids(&repo, "中文", 80, false, false), [1]);
+    assert!(search_ids(&repo, "中文本", 80, false, false).is_empty());
     assert_eq!(search_ids(&repo, "original", 80, false, false), [2, 1]);
     let other = Connection::open(&path).unwrap();
     assert_eq!(other.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'history_trigrams%'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
@@ -659,6 +694,10 @@ fn mixed_pages_skip_unreadable_rows_without_repeating_visible_rows() {
     ).unwrap().into_iter().map(|entry| entry.id).collect::<Vec<_>>();
     let all = fetch(0, 1100);
     assert_eq!(all.len(), 1050);
+    let database = repo.history_with_session(vec![], 1100, 0, None, ClipboardSortMode::Manual).unwrap();
+    let deep = repo.history_with_session(vec![], 10, 1000, None, ClipboardSortMode::Manual).unwrap();
+    assert_eq!(deep.iter().map(|row| row.id).collect::<Vec<_>>(),
+               database[1000..1010].iter().map(|row| row.id).collect::<Vec<_>>());
     assert!(fetch(0, 1001).len() > 1000);
     assert_eq!(fetch(1000, 6), all[1000..1006]);
     assert!(all.contains(&-1));
@@ -724,9 +763,14 @@ fn next_history_offset_tracks_the_loaded_rows_after_insert_and_delete() {
 fn default_history_queries_use_the_display_order_index() {
     let repo = search_repository("");
     let conn = repo.history_connection().unwrap();
+    let protected = SqliteClipboardRepository::has_protected_history_sql();
+    let mut query = conn.prepare(&format!("EXPLAIN QUERY PLAN {protected}")).unwrap();
+    let steps = query.query_map([], |row| row.get::<_, String>(3)).unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert!(steps.iter().any(|step| step.contains("idx_history_encoded")), "{steps:?}");
     for mode in [ClipboardSortMode::Manual, ClipboardSortMode::Activity] {
         for (kind, index) in [(None, "idx_history_display_order"), (Some("text"), "idx_history_type_display_order"), (Some("image"), "idx_history_type_display_order")] {
-            let sql = SqliteClipboardRepository::history_page_sql(kind, mode);
+            let sql = SqliteClipboardRepository::history_page_sql(kind, mode, false);
             let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
             let plan = stmt.query_map(
                 rusqlite::named_params! { ":kind": kind, ":since": Option::<i64>::None, ":limit": 81, ":offset": 0 },

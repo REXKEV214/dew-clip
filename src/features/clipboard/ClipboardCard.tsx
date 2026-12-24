@@ -1,15 +1,13 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { ArrowUpToLine, Check, FileText, ImageOff, Pencil, Play, Trash2 } from "lucide-react";
+import { ArrowUpToLine, Check, FileText, ImageOff, Languages, Pencil, Play, ScanText, Trash2 } from "lucide-react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { fileName, findMatchedFilePath, hasMatch, splitMatches, type TextPart } from "./searchHighlight";
 import { HighlightedParts } from "./HighlightedParts";
 import { formatAge } from "../../shared/lib/formatAge";
-import { getSourceAppIcon, peekSourceAppIcon } from "../../shared/lib/sourceAppIcon";
-import { getFileIcon, peekFileIcon } from "../../shared/lib/fileIcon";
 import { setBounded } from "../../shared/lib/boundedCache";
-import { useImageThumbnail, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
+import { useImageThumbnail, useNativeIcon, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { cardImageBox, type ImageSize } from "./cardImage";
 import { subscribeClock } from "./useNow";
 
@@ -35,64 +33,10 @@ interface ClipboardCardProps {
   searchTerm: string;
 }
 
-/** 粘贴为文字: the character 文 drawn as lines, matching the lucide icons beside it. */
-const WenIcon = () => (
-  <svg
-    width={12}
-    height={12}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={2}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M12 2.5v3.5" />
-    <path d="M3.5 7h17" />
-    <path d="M17 7c-1.6 6-6.4 11.4-13 14" />
-    <path d="M7 7c1.6 6 6.4 11.4 13 14" />
-  </svg>
-);
-
-/** 翻译: 文 at the top left, A at the bottom right, as translation apps draw it. */
-const TranslateIcon = () => (
-  <svg
-    width={12}
-    height={12}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={2}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M7 2v2" />
-    <path d="M2 5h10" />
-    <path d="M9.6 5C8.8 8.4 6.4 11.4 2.5 13" />
-    <path d="M4.4 5c.8 3.4 3.2 6.4 7.1 8" />
-    <path d="m13 22 4.5-11 4.5 11" />
-    <path d="M14.6 18h5.8" />
-  </svg>
-);
-
 const SourceIcon = ({ path }: { path?: string }) => {
-  const [icon, setIcon] = useState(() => peekSourceAppIcon(path) ?? null);
-  useEffect(() => {
-    let alive = true;
-    if (path) {
-      void getSourceAppIcon(path).then((loaded) => {
-        if (alive) setIcon(loaded);
-      });
-    }
-    return () => {
-      alive = false;
-    };
-  }, [path]);
+  const icon = useNativeIcon("app", path);
   return icon ? <img className="card-app-icon" src={icon} alt="" draggable={false} /> : null;
 };
-
 /** Per entry, so a card scrolled back into view has its height right away. */
 const imageSizes = new Map<string, ImageSize>();
 const IMAGE_SIZE_LIMIT = 500;
@@ -174,16 +118,7 @@ const VideoPreview = ({ file, item }: { file: FileMatch; item: ClipboardEntry })
 
 const FilePreview = ({ file, count, t }: { file: FileMatch; count: number; t: Translate }) => {
   const { path } = file;
-  const [icon, setIcon] = useState(() => peekFileIcon(path) ?? null);
-  useEffect(() => {
-    let alive = true;
-    void getFileIcon(path).then((loaded) => {
-      if (alive) setIcon(loaded);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [path]);
+  const icon = useNativeIcon("file", path);
   return (
     <div className="card-file">
       {icon ? <img className="card-file-icon" src={icon} alt="" draggable={false} /> : <FileText size={26} />}
@@ -317,7 +252,6 @@ const ClipboardCard = ({
   );
   const file = useMemo(() => paths && findMatchedFilePath(paths, searchTerm), [paths, searchTerm]);
   const appParts = useMemo(() => searchTerm.trim() ? splitMatches(item.source_app, searchTerm) : null, [item.source_app, searchTerm]);
-  // Images found by the text in them get the rim too, without any lit words.
   const searchHit = Boolean(match || file?.parts || (appParts && hasMatch(appParts))) || (searchTerm.trim() !== "" && item.ocr_match === true);
   const body = file && paths
     ? item.content_type === "video"
@@ -333,6 +267,7 @@ const ClipboardCard = ({
   return (
     <div
       id={`clipboard-item-${item.id}`}
+      data-kind={item.content_type}
       className={`card${selected ? " is-selected" : ""}${batchChecked ? " is-checked" : ""}${searchHit ? " is-search-hit" : ""}`}
       onClick={() => (batchMode ? onToggleBatch(item) : onPaste(item))}
       onContextMenu={(event) => {
@@ -343,8 +278,11 @@ const ClipboardCard = ({
       <div className="card-main">
         <div className="card-meta">
           <span className="card-app">
-            <SourceIcon key={item.source_app_path} path={item.source_app_path} />
+            <SourceIcon path={item.source_app_path} />
             <span className="card-app-name">{appParts ? <HighlightedParts parts={appParts} /> : item.source_app}</span>
+            {item.is_pinned && <span className="card-pin-badge" title={t("pin_top")} aria-label={t("pin_top")}>
+              <ArrowUpToLine size={12} />
+            </span>}
           </span>
           {!batchMode && (
             <span className="card-actions">
@@ -356,7 +294,7 @@ const ClipboardCard = ({
                   aria-label={t("translate")}
                   onClick={action(onTranslate)}
                 >
-                  <TranslateIcon />
+                  <Languages size={14} />
                 </button>
               )}
               {item.content_type === "image" && (
@@ -367,12 +305,12 @@ const ClipboardCard = ({
                   aria-label={t("paste_as_text")}
                   onClick={action(onPasteAsText)}
                 >
-                  <WenIcon />
+                  <ScanText size={14} />
                 </button>
               )}
               {isEditableEntry(item.content_type) && (
                 <button type="button" className="card-action" title={t("edit")} aria-label={t("edit")} onClick={action(onEdit)}>
-                  <Pencil size={12} />
+                  <Pencil size={13} />
                 </button>
               )}
               <button
@@ -383,17 +321,11 @@ const ClipboardCard = ({
                 aria-pressed={item.is_pinned}
                 onClick={action(onTogglePin)}
               >
-                <ArrowUpToLine size={12} />
+                <ArrowUpToLine size={14} />
               </button>
               <button type="button" className="card-action is-danger" title={t("delete")} aria-label={t("delete")} onClick={action(onDelete)}>
-                <Trash2 size={12} />
+                <Trash2 size={13} />
               </button>
-            </span>
-          )}
-          {/* Batch mode hides the actions: this shows which ticked entries are pinned. */}
-          {batchMode && item.is_pinned && (
-            <span className="card-pin-badge" title={t("pin_top")} aria-label={t("pin_top")}>
-              <ArrowUpToLine size={11} />
             </span>
           )}
           <CardAge timestamp={item.created_at || item.timestamp} />
@@ -401,7 +333,6 @@ const ClipboardCard = ({
             <kbd className="card-shortcut" aria-hidden="true">⌘{shortcutNumber}</kbd>
           )}
         </div>
-        <div className="card-rule" />
         {body}
       </div>
       {batchMode && (

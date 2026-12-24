@@ -2,7 +2,7 @@ import { useCallback, useRef } from "react";
 import { useLiveSearchController } from "../../shared/hooks/useLiveSearch";
 import type { SearchBoxHandle } from "./SearchBox";
 
-const SEARCH_DELAY_MS = 150;
+const SEARCH_DELAY_MS = 75;
 
 export const useHistorySearchDraft = () => {
   const liveSearch = useLiveSearchController(SEARCH_DELAY_MS);

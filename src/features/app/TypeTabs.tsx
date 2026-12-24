@@ -8,10 +8,20 @@ interface TypeTabsProps {
 }
 
 const TypeTabs = ({ t, value, onChange }: TypeTabsProps) => (
-  <div className="type-tabs" role="tablist">
+  <div className="type-tabs" role="tablist" aria-label={t("history_types")}>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={value === null}
+      className={`type-tab${value === null ? " is-active" : ""}`}
+      onClick={() => onChange(null)}
+    >
+      {t("type_all")}
+    </button>
     {TYPE_FILTERS.map((type) => (
       <button
         key={type}
+        data-type={type}
         type="button"
         role="tab"
         aria-selected={value === type}

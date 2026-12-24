@@ -15,7 +15,7 @@ export const isEntry = (entry: ClipboardEntry, key: EntryKey) =>
 export const TYPE_FILTERS = ["text", "image", "video", "file", "url", "code"] as const;
 export type TypeFilter = (typeof TYPE_FILTERS)[number];
 
-/** Clicking the tab that is on turns the filter off: there is no 全部 tab. */
+/** 再点已选类型会返回全部记录。 */
 export const toggleTypeFilter = (current: TypeFilter | null, clicked: TypeFilter): TypeFilter | null =>
   current === clicked ? null : clicked;
 

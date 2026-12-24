@@ -1,5 +1,4 @@
 import { lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -9,6 +8,7 @@ import { useCardContextMenu } from "./features/app/useCardContextMenu";
 import { useFavoriteDialog } from "./features/app/useFavoriteDialog";
 import { useHistorySearchDraft } from "./features/app/useHistorySearchDraft";
 import { useWindowPin } from "./features/app/useWindowPin";
+import { useWindowPresentation } from "./features/app/useWindowPresentation";
 import TypeTabs from "./features/app/TypeTabs";
 import FixedPositionBanner from "./features/app/FixedPositionBanner";
 import RecordingPauseBanner, { useRecordingPause } from "./features/app/RecordingPauseBanner";
@@ -66,11 +66,6 @@ const QueuePanel = lazy(() => import("./features/queue/QueuePanel"));
 const PreviewPanel = lazy(() => import("./features/preview/PreviewPanel"));
 const SettingsPage = lazy(() => import("./features/settings/components/SettingsPage"));
 
-/** How much the CSS tint shows on systems with frosted glass only. */
-const FROSTED_TINT_MAX = 0.72;
-/** Longer than the side panel's animation, so its in-between widths aren't saved. */
-const WINDOW_SIZE_SAVE_DELAY_MS = 500;
-
 const App = () => {
   useFocusCoordinator();
   useContextMenuBlock();
@@ -103,7 +98,6 @@ const App = () => {
   const [batchItems, setBatchItems] = useState<ClipboardEntry[]>([]);
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [previewEntry, setPreviewEntry] = useState<PreviewEntry | null>(null);
-  const [hasNativeGlass, setHasNativeGlass] = useState(true);
   const [translationConfig, setTranslationConfig] = useState<TranslationConfig | null>(null);
   const canTranslate = translationConfig?.available ?? false;
 
@@ -151,6 +145,10 @@ const App = () => {
     resetSearch();
     clearSelection();
   }, [clearSelection, resetSearch]);
+  const showAll = useCallback(() => {
+    clearSearch();
+    setTypeFilter(null);
+  }, [clearSearch]);
 
   const { paste, pasteImageText, copyOnly, failed } = usePasteActions({
     t,
@@ -466,28 +464,7 @@ const App = () => {
     requestBatchDelete,
   });
 
-  // The list keeps its own width while the side panel opens or shrinks away.
-  const sidePanelResizingWindow = panel.listWidth !== null;
-  useEffect(() => {
-    if (!isTauriRuntime() || !ready) return;
-    let timer: number | null = null;
-    const onResize = () => {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (sidePanelResizingWindow) return;
-        const width = String(Math.round(window.innerWidth));
-        const height = String(Math.round(window.innerHeight));
-        invoke("save_setting", { key: "app.window_logical_width", value: width }).catch(console.error);
-        invoke("save_setting", { key: "app.window_logical_height", value: height }).catch(console.error);
-      }, WINDOW_SIZE_SAVE_DELAY_MS);
-    };
-    window.addEventListener("resize", onResize);
-    return () => {
-      if (timer !== null) window.clearTimeout(timer);
-      window.removeEventListener("resize", onResize);
-    };
-  }, [ready, sidePanelResizingWindow]);
-
+  const shellStyle = useWindowPresentation(ready, panel.listWidth !== null, Number(values["app.glass_level"] ?? 35));
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const shows = createPanelShows((show, reset) => {
@@ -532,7 +509,6 @@ const App = () => {
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    invoke<boolean>("supports_liquid_glass").then(setHasNativeGlass).catch(() => setHasNativeGlass(true));
     let alive = true;
     invoke<TranslationConfig>("get_translation_config").then((config) => {
       if (alive) setTranslationConfig(config);
@@ -541,18 +517,6 @@ const App = () => {
     });
     return () => { alive = false; };
   }, []);
-
-  const [glassLevelLive, setGlassLevelLive] = useState<number | null>(null);
-  const glassLevel = glassLevelLive ?? Number(values["app.glass_level"] ?? 35);
-
-  // macOS 26+ tints the native glass; before that this layer does.
-  const shellStyle = useMemo(
-    () =>
-      ({
-        "--frosted-tint": hasNativeGlass ? 0 : (glassLevel / 100) * FROSTED_TINT_MAX,
-      }) as CSSProperties,
-    [glassLevel, hasNativeGlass]
-  );
 
   const clearHistory = () => {
     openConfirm({
@@ -687,7 +651,6 @@ const App = () => {
             pushToast={pushToast}
             onSetFixedPosition={beginFixedPosition}
             onResetSettings={resetSettings}
-            onGlassLevel={setGlassLevelLive}
           />
         ) : (
           <>
@@ -717,6 +680,7 @@ const App = () => {
                 items={items}
                 loaded={loaded}
                 searching={search.length > 0 || typeFilter !== null}
+                onShowAll={showAll}
                 hasMore={hasMore}
                 loading={loading}
                 show={historyShow}

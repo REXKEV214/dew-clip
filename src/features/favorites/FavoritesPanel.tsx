@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Ref, WheelEvent } from "react";
 import { Reorder, useDragControls } from "framer-motion";
+import { ReorderList } from "../../shared/components/ReorderList";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { FileText, GripVertical, Pencil, Play, Plus, Search, Trash2, X } from "lucide-react";
@@ -775,8 +776,7 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
             )}
           </div>
         ) : (
-          <Reorder.Group
-            axis="y"
+          <ReorderList
             values={visible}
             onReorder={(reordered) => {
               // While an editor is open the list may show a row outside the
@@ -811,7 +811,7 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
                 }}
               />
             ))}
-          </Reorder.Group>
+          </ReorderList>
         )}
       </div>
     </div>

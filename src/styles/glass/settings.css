@@ -10,15 +10,11 @@
   gap: 8px;
 }
 
-.settings-page.is-advanced {
-  overflow: hidden;
-}
-
 .settings-section {
   flex: none;
   border-radius: var(--radius-card);
-  background: var(--glass-fill);
-  box-shadow: var(--glass-highlight), 0 0 0 0.5px var(--glass-line), var(--glass-shadow);
+  background: var(--content-fill);
+  box-shadow: 0 0 0 0.5px var(--row-line);
 }
 
 .settings-section-header {
@@ -27,24 +23,30 @@
   padding: 0 12px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   color: var(--text-secondary);
   border-radius: var(--radius-card);
 }
 
+.settings-section-header .section-icon {
+  color: var(--accent-ink);
+}
+
 .settings-section-header h3 {
+  margin-right: auto;
   font-size: 13.5px;
   font-weight: 650;
   color: var(--text-primary);
 }
 
 .settings-section-header:hover {
-  background: var(--section-hover);
+  background: var(--hover-fill);
 }
 
 .settings-section-body {
-  padding: 0 12px 4px;
-  border-top: 0.5px solid var(--glass-line);
+  margin: 0 12px;
+  padding-bottom: 4px;
+  border-top: 0.5px solid var(--row-line);
 }
 
 .setting-row {
@@ -199,7 +201,7 @@
 }
 
 .switch input:checked + .switch-track {
-  background: linear-gradient(180deg, var(--accent-control-light), var(--accent-control-mid));
+  background: var(--accent);
 }
 
 .switch input:checked + .switch-track .switch-thumb {

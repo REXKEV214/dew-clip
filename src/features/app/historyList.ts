@@ -73,6 +73,7 @@ export const restoreDeletedEntry = (
 
 /** Keep mounted cards' row objects when a bulk change didn't touch them. */
 export const reuseRows = (previous: ClipboardEntry[], next: ClipboardEntry[]): ClipboardEntry[] => {
+  if (!previous.length || !next.length) return next;
   const byId = new Map(previous.map((row) => [row.id, row]));
   return next.map((row) => {
     const old = byId.get(row.id);
@@ -96,8 +97,11 @@ export const removeEntries = (list: ClipboardEntry[], ids: Iterable<number>): Cl
 
 /** The next page, minus rows already shown. */
 export const appendPage = (list: ClipboardEntry[], page: ClipboardEntry[]): ClipboardEntry[] => {
-  const known = new Set(list.map((item) => item.id));
-  return [...list, ...page.filter((item) => !known.has(item.id))];
+  if (!page.length) return list;
+  // 翻页时只为新页分配集合，避免每次为所有已显示记录重复分配内存。
+  const incoming = new Set(page.map((item) => item.id));
+  for (const item of list) incoming.delete(item.id);
+  return list.concat(page.filter((item) => incoming.has(item.id)));
 };
 
 /** A refresh reloads everything shown, however long, not just the first page. */

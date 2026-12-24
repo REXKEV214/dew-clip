@@ -6,7 +6,7 @@
   padding: 8px;
   border-radius: var(--radius-card);
   background: var(--batch-preview-fill);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--glass-line);
+  box-shadow: 0 0 0 0.5px var(--row-line);
 }
 
 /* A blue hairline: these are what will be pasted, not more 粘贴框. */
@@ -17,7 +17,7 @@
   padding: 6px 6px 6px 2px;
   border-radius: var(--radius-small);
   background: var(--glass-fill);
-  box-shadow: var(--glass-highlight), 0 0 0 0.75px rgba(var(--accent-rgb), 0.55);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.3);
 }
 
 .batch-content {
