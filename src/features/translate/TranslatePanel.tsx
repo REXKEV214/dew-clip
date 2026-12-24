@@ -10,9 +10,10 @@ import { withNativeDialog } from "../../shared/lib/focus";
 import { translationErrorMessage, type TranslationConfig } from "./config";
 import { detectDirection, type TranslateDirection, type TranslateLanguage } from "./direction";
 import type { UnsavedChangesHandle } from "../app/useWindowClose";
+import type { PasteCallbacks } from "../app/usePasteActions";
 import { JoinLinesButton, useJoinLines } from "../edit/JoinLinesButton";
 
-interface TranslatePanelProps {
+interface TranslatePanelProps extends PasteCallbacks {
   ref?: Ref<UnsavedChangesHandle>;
   t: Translate;
   entry: ClipboardEntry;
@@ -20,7 +21,6 @@ interface TranslatePanelProps {
   deleteAfterPaste: boolean;
   moveToTopAfterPaste: boolean;
   pushToast: (message: string, duration?: number) => void;
-  onPasteFailed: (error: unknown) => void;
   onClose: () => void;
 }
 
@@ -113,7 +113,7 @@ export default function TranslatePanel(props: TranslatePanelProps) {
 }
 
 export function TranslateForm({
-  ref, t, entry, deleteAfterPaste, moveToTopAfterPaste, pushToast, onPasteFailed, onClose, initialSource, translation,
+  ref, t, entry, deleteAfterPaste, moveToTopAfterPaste, pushToast, afterPaste, onPasteFailed, onClose, initialSource, translation,
 }: Omit<TranslatePanelProps, "config"> & { initialSource: string | null; translation: ReturnType<typeof useTranslation> }) {
   const { providerBadge, direction, result, setResult, busy, error, run, translated } = translation;
   const lines = useJoinLines(initialSource);
@@ -124,6 +124,7 @@ export function TranslateForm({
 
   const pasteText = (text: string) =>
     invoke("paste_text", textPasteRequest(text, { entry, deleteAfterPaste, moveToTopAfterPaste }))
+      .then(afterPaste)
       .catch(onPasteFailed)
       .finally(onClose);
 

@@ -82,7 +82,7 @@ beforeEach(async () => {
   function Panel() {
     const library = useFavoriteLibrary(true);
     return <FavoritesPanel library={library} hidden={false} t={t} requestRemoval={() => {}} onPasteFailed={() => {}}
-      pushToast={message => toasts.push(message)} />;
+      afterPaste={() => {}} pushToast={message => toasts.push(message)} />;
   }
   act(() => root.render(<Panel />));
   await settle();

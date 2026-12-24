@@ -10,10 +10,10 @@ import { showNativeMenu, type NativeMenuItem } from "../../shared/lib/nativeMenu
 import { startWindowDrag } from "../../shared/lib/windowDrag";
 import { DEFAULT_CONNECTOR, CONNECTORS, type ConnectorId } from "./joinBatch";
 import { selectionCountText } from "./batchSelection";
-import { batchStopMessage, type BatchPasteResult } from "../app/pasteNotices";
-import { copyOnlyFailureMessage } from "../app/usePasteActions";
+import { batchPasteCompleted, batchStopMessage, type BatchPasteResult } from "../app/pasteNotices";
+import { copyOnlyFailureMessage, type PasteCallbacks } from "../app/usePasteActions";
 
-interface BatchPanelProps {
+interface BatchPanelProps extends PasteCallbacks {
   t: Translate;
   items: ClipboardEntry[];
   /** Every entry the list shows is ticked. */
@@ -30,7 +30,6 @@ interface BatchPanelProps {
   onRemove: (item: ClipboardEntry) => void;
   deleteAfterPaste: boolean;
   moveToTopAfterPaste: boolean;
-  onPasteFailed: (error: unknown, retry?: (missing: string[]) => void) => void;
   onNotice: (message: string) => void;
   onStartSequential: (entries: EntryKey[]) => Promise<void>;
   onClose: () => void;
@@ -132,6 +131,7 @@ const BatchPanel = ({
   onRemove,
   deleteAfterPaste,
   moveToTopAfterPaste,
+  afterPaste,
   onPasteFailed,
   onNotice,
   onStartSequential,
@@ -191,6 +191,7 @@ const BatchPanel = ({
       });
       const stopped = batchStopMessage(result, t);
       if (stopped) return onNotice(stopped);
+      if (batchPasteCompleted(result)) afterPaste();
       onClose();
     } catch (error) {
       if (action === "copy") onNotice(copyOnlyFailureMessage(error, t));

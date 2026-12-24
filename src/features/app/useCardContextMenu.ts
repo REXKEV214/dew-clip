@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { withNativeDialog } from "../../shared/lib/focus";
 import { fileName } from "../clipboard/searchHighlight";
-import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
+import { entryKey, entrySource, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import type { PasteActionFormat } from "./usePasteActions";
@@ -42,6 +42,17 @@ export const cardActions = (item: ClipboardEntry, { t, edit, translate, togglePi
   return actions;
 };
 
+export function ignoreAppAction(
+  item: ClipboardEntry, t: Translate, addIgnoredApp: CardContextMenuOptions["addIgnoredApp"],
+): NativeMenuItem {
+  const { name, path } = entrySource(item, t);
+  return {
+    text: t("stop_recording_this_app"),
+    enabled: Boolean(path),
+    action: path ? () => addIgnoredApp(name, path, t("ignored_apps_added")) : undefined,
+  };
+}
+
 export const useCardContextMenu = ({
   t, pushToast, undoMenuItems, paste, pasteImageText, edit, translate, togglePin, remove,
   startBatch, addFavorite, addIgnoredApp, sequentialActive, sequentialFailed,
@@ -52,7 +63,7 @@ export const useCardContextMenu = ({
       const card = document.getElementById(`clipboard-item-${item.id}`);
       const anchor = card?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 0);
       invoke("share_content", {
-        id: item.id,
+        ...entryKey(item),
         content: item.content,
         contentType: item.content_type,
         anchor: { x: anchor.left, y: anchor.top, width: anchor.width, height: anchor.height },
@@ -137,17 +148,11 @@ export const useCardContextMenu = ({
       }
       if (files.length) files.push({ separator: true });
       const share: NativeMenuItem = { text: t("share"), action: () => shareEntry(item) };
-      const path = item.source_app_path?.trim();
-      const ignoreApp: NativeMenuItem = {
-        text: t("stop_recording_this_app"),
-        enabled: Boolean(path),
-        action: path ? () => addIgnoredApp(item.source_app, path, t("ignored_apps_added")) : undefined,
-      };
       void showNativeMenu([
         ...undoMenuItems(), open,
         { separator: true }, ...pasteItems,
         { separator: true }, favorite, ...cardActions(item, { t, edit, translate, togglePin, remove }),
-        { separator: true }, ...files, ignoreApp, share,
+        { separator: true }, ...files, ignoreAppAction(item, t, addIgnoredApp), share,
       ], at);
     },
     [addFavorite, addIgnoredApp, edit, paste, pasteImageText, pushToast, remove, sequentialActive,

@@ -138,7 +138,7 @@ function documentLibrary() {
     const { pushToast, openConfirm, closeConfirm } = useOverlays(t);
     const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
     return open && <FavoritesPanel hidden={false} t={t} library={library}
-      requestRemoval={requestRemoval} onPasteFailed={console.error} pushToast={pushToast} />;
+      requestRemoval={requestRemoval} afterPaste={() => {}} onPasteFailed={console.error} pushToast={pushToast} />;
   }
   return {
     setSource: (path: string) => { source = path; },
@@ -189,14 +189,15 @@ function Panels() {
   main = useFavoriteSearch({ ...options, search, history: [] }, panels);
   const { pushToast, openConfirm, closeConfirm, confirmDialog, toasts } = useOverlays(t);
   const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
-  actions = useFavoriteActions({ t, pushToast, requestRemoval, editItem: main.edit, onPasteFailed: console.error });
   const selection = useHistorySelection(main.rows, search, main.ready, false);
   preview = useEntryPreview({ items: main.rows, search, model: selection, favoritesRef, panels, enabled: true, sequentialActive: false });
   const { failed } = usePasteActions({
     t, pushToast, openConfirm, closeConfirm, hiddenAt: useRef(null),
     deleteAfterPaste: false, moveToTopAfterPaste: false, afterPaste: liveSearch.clear,
   });
-  previewActions = usePreviewActions({ preview, panels, t, pushToast, onPasteFailed: failed });
+  const pasteCallbacks = { afterPaste: liveSearch.clear, onPasteFailed: failed };
+  actions = useFavoriteActions({ t, pushToast, requestRemoval, editItem: main.edit, ...pasteCallbacks });
+  previewActions = usePreviewActions({ preview, panels, t, pushToast, ...pasteCallbacks });
   return <>
     <HistorySearchBox t={t} liveSearch={liveSearch} settled onClear={liveSearch.clear} />
     {main.matches?.top.map((item, index) => (
@@ -208,7 +209,7 @@ function Panels() {
     {panels.favoritesMounted && (
       <FavoritesPanel ref={favoritesRef} hidden={panels.panel.kind !== "favorites"} t={t}
         library={main.library} request={main.request} onPreviewChange={preview.fromFavorites ? preview.setFavorite : undefined}
-        onPreviewMissing={preview.missing} requestRemoval={requestRemoval} onPasteFailed={console.error} pushToast={pushToast} />
+        onPreviewMissing={preview.missing} requestRemoval={requestRemoval} {...pasteCallbacks} pushToast={pushToast} />
     )}
     {preview.entry && <PreviewPanel key={preview.entry.id} t={t} ref={preview.panelRef}
       entry={preview.entry} query={preview.query} onSelection={previewActions.onSelection} />}
@@ -227,6 +228,13 @@ const showPanels = () => {
   typeMain(options.search);
 };
 const click = (selector: string) => act(() => host.querySelector<HTMLElement>(selector)!.click());
+
+test.each([false, true])("failed favorite actions preserve the main search (copy only: %s)", async copyOnly => {
+  showPanels();
+  await act(async () => actions.pasteItem(translated, false, copyOnly));
+  expect(host.querySelector<HTMLInputElement>(".searchbox-input")!.value).toBe(options.search);
+  expect(host.querySelector("output")!.textContent).toContain(t(copyOnly ? "copy_only_failed" : "copy_failed"));
+});
 
 test("the shared favorite removal action requires confirmation and can be cancelled", () => {
   showPanels();
@@ -325,6 +333,7 @@ test("a failed selection paste keeps the same preview and restores it only after
     expect(previewActions.consumeRestore()).toBe(collapsed);
     expect(previewActions.consumeRestore()).toBe(false);
     expect(host.querySelector(".preview-panel")).toBe(panel);
+    expect(host.querySelector<HTMLInputElement>(".searchbox-input")!.value).toBe(options.search);
     expect(host.querySelector("output")!.textContent).toContain(t("copy_failed"));
     expect(window.getSelection()!.toString()).toBe(range.toString());
   }

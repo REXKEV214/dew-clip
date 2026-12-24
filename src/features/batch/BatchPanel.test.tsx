@@ -23,7 +23,7 @@ test("Paste One by One submits the selected identities in their displayed order"
       t={t} items={selection} allVisibleSelected={false} canSelectAll={false} hasMore={false} deleting={false}
       onToggleSelectAll={() => {}} onDeleteSelected={() => {}} onReorder={() => {}} onRemove={() => {}}
       deleteAfterPaste={false} moveToTopAfterPaste={false} onPasteFailed={(error) => errors.push(error)}
-      onNotice={(message) => errors.push(message)}
+      afterPaste={() => errors.push("Unexpected paste")} onNotice={(message) => errors.push(message)}
       onStartSequential={async (entries) => { submitted = entries; }} onClose={() => {}}
     />
   ));
@@ -59,7 +59,7 @@ test("Copy as One requires a text-only selection and keeps the panel open on fai
         t={t} items={items} allVisibleSelected={false} canSelectAll={false} hasMore={false} deleting={false}
         onToggleSelectAll={() => {}} onDeleteSelected={() => {}} onReorder={() => {}} onRemove={() => {}}
         deleteAfterPaste moveToTopAfterPaste onPasteFailed={(error) => { throw error; }}
-        onNotice={(message) => notices.push(message)}
+        afterPaste={() => notices.push("Unexpected paste")} onNotice={(message) => notices.push(message)}
         onStartSequential={async () => {}} onClose={() => { closed = true; }}
       />
     ));

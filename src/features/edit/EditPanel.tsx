@@ -6,6 +6,7 @@ import { entryKey } from "../../shared/lib/clipboardTypes";
 import { useSubmission } from "../../shared/hooks/useSubmission";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
 import { hasOpenDialog } from "../app/useKeyboard";
+import type { PasteCallbacks } from "../app/usePasteActions";
 import type { UnsavedChangesHandle } from "../app/useWindowClose";
 import { JoinLinesButton, useJoinLines } from "./JoinLinesButton";
 
@@ -13,14 +14,13 @@ export interface EditPanelHandle extends UnsavedChangesHandle {
   deferCollapse: () => boolean;
 }
 
-interface EditPanelProps {
+interface EditPanelProps extends PasteCallbacks {
   ref?: Ref<EditPanelHandle>;
   t: Translate;
   entry: ClipboardEntry;
   deleteAfterPaste: boolean;
   moveToTopAfterPaste: boolean;
   pushToast: (message: string, duration?: number) => void;
-  onPasteFailed: (error: unknown) => void;
   onRestore: () => Promise<void>;
   onClose: () => void;
   isComposing: () => boolean;
@@ -56,7 +56,7 @@ export default function EditPanel(props: EditPanelProps) {
 
 /** 富文本按纯文本编辑，只有保存时才关联原记录。 */
 export function EditForm({
-  ref, t, entry, initialText, deleteAfterPaste, moveToTopAfterPaste, pushToast, onPasteFailed,
+  ref, t, entry, initialText, deleteAfterPaste, moveToTopAfterPaste, pushToast, afterPaste, onPasteFailed,
   onRestore, onClose, isComposing,
 }: EditPanelProps & { initialText: string | null }) {
   const field = useRef<HTMLTextAreaElement>(null);
@@ -119,6 +119,7 @@ export function EditForm({
     } finally {
       pasteInFlight.current = null;
     }
+    afterPaste();
     if (field.current) onClose();
   };
   const pasteOnce = () => void submit(() => paste(false));

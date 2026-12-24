@@ -44,7 +44,7 @@ function Panel({ kind, initial }: { kind: "edit" | "translate"; initial: string 
     t, blocked: hasOpenDialog, hasUnsavedChanges: () => Boolean(edit.current?.hasUnsavedChanges() ||
       translation.current?.hasUnsavedChanges()), hideWindow: close, openConfirm, closeConfirm,
   });
-  const props = { ...settings, entry, onClose: close, onPasteFailed: failed };
+  const props = { ...settings, entry, onClose: close, afterPaste: close, onPasteFailed: failed };
   const translator = useTranslation(t, "apple", "");
   return <>
     {panel.kind === "edit" && <EditForm {...props} ref={edit} initialText={initial} onRestore={restore}

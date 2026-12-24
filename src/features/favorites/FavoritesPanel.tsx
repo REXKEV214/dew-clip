@@ -20,9 +20,10 @@ import { composing, FavoriteFields, useFavoriteFields } from "./FavoriteFields";
 import { FavoriteEditorPreview } from "./FavoriteEditorPreview";
 import { FavoriteContent } from "./FavoriteContent";
 import { useFavoriteActions } from "./useFavoriteActions";
+import type { PasteCallbacks } from "../app/usePasteActions";
 import type { FavoritePanelRequest, useFavoriteLibrary } from "./useFavoriteSearch";
 
-interface FavoritesPanelProps {
+interface FavoritesPanelProps extends PasteCallbacks {
   library: ReturnType<typeof useFavoriteLibrary>;
   request?: FavoritePanelRequest | null;
   hidden: boolean;
@@ -33,7 +34,6 @@ interface FavoritesPanelProps {
   requestRemoval: RequestItemRemoval;
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
-  onPasteFailed: (error: unknown) => void;
   /** Tells the app an editor is open, so the list's keys stay off. */
   onEditingChange?: (editing: boolean) => void;
 }
@@ -297,7 +297,7 @@ export const FavoriteRow = ({
 
 const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
   library, request,
-  t, pushToast, onPasteFailed, onEditingChange, hidden, requestRemoval, onPreviewChange, onPreviewMissing, onClosePreview, onNavigate,
+  t, pushToast, afterPaste, onPasteFailed, onEditingChange, hidden, requestRemoval, onPreviewChange, onPreviewMissing, onClosePreview, onNavigate,
 }, ref) => {
   const { items, setItems, refresh } = library;
   const [adding, setAdding] = useState(false);
@@ -524,7 +524,9 @@ const FavoritesPanel = forwardRef<FavoritesPanelHandle, FavoritesPanelProps>(({
     setAdding(false);
     setEditing(item);
   };
-  const { pasteItem, deleteItem, menuFor } = useFavoriteActions({ t, pushToast, onPasteFailed, requestRemoval, editItem });
+  const { pasteItem, deleteItem, menuFor } = useFavoriteActions({
+    t, pushToast, afterPaste, onPasteFailed, requestRemoval, editItem,
+  });
 
   const handleFavoriteKey = (event: KeyboardEvent) => {
     if (event.defaultPrevented || isEditing || rename || search.isComposing() || query !== search.draft.trim()) return;

@@ -4,25 +4,27 @@ import type { FavoriteItem, Translate } from "../../shared/types";
 import { isEditableEntry } from "../../shared/lib/clipboardTypes";
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import type { RequestItemRemoval } from "../app/useItemRemoval";
-import { copyOnlyFailureMessage } from "../app/usePasteActions";
+import type { PasteCallbacks } from "../app/usePasteActions";
 
-interface FavoriteActions {
+interface FavoriteActions extends PasteCallbacks {
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
-  onPasteFailed: (error: unknown) => void;
   requestRemoval: RequestItemRemoval;
   editItem: (item: FavoriteItem) => void;
 }
 
-export const useFavoriteActions = ({ t, pushToast, onPasteFailed, requestRemoval, editItem }: FavoriteActions) => useMemo(() => {
-  const pasteItem = (item: FavoriteItem, plain = false, copyOnly = false) =>
-    void invoke("paste_favorite", { id: item.id, createdAt: item.created_at, plain, copyOnly })
-      .then(() => { if (copyOnly) pushToast(t("copied_to_clipboard")); })
-      .catch(error => {
-        if (String(error).includes("favorite_changed")) pushToast(t("favorite_item_changed"), 3000);
-        else if (copyOnly) pushToast(copyOnlyFailureMessage(error, t), 3000);
-        else onPasteFailed(error);
-      });
+export const useFavoriteActions = ({
+  t, pushToast, afterPaste, onPasteFailed, requestRemoval, editItem,
+}: FavoriteActions) => useMemo(() => {
+  const pasteItem = (item: FavoriteItem, plain = false, copyOnly = false, confirmedMissing?: string[]): void => {
+    void invoke("paste_favorite", { id: item.id, createdAt: item.created_at, plain, copyOnly, confirmedMissing })
+      .then(() => {
+        if (copyOnly) pushToast(t("copied_to_clipboard"));
+        else afterPaste();
+      })
+      .catch(error => onPasteFailed(error, paths => pasteItem(item, plain, copyOnly, paths),
+        copyOnly ? "copyFavorite" : "pasteFavorite"));
+  };
 
   const deleteItem = (item: FavoriteItem, handoff?: ModalHandoff) => requestRemoval("favorite", () => {
     void invoke("delete_favorite", { id: item.id, createdAt: item.created_at }).catch(error =>
@@ -47,4 +49,4 @@ export const useFavoriteActions = ({ t, pushToast, onPasteFailed, requestRemoval
   };
 
   return { pasteItem, deleteItem, menuFor };
-}, [editItem, onPasteFailed, pushToast, requestRemoval, t]);
+}, [afterPaste, editItem, onPasteFailed, pushToast, requestRemoval, t]);

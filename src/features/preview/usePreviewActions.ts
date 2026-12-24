@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { textPasteRequest } from "../../shared/lib/clipboardText";
 import type { Translate } from "../../shared/types";
-import { copyOnlyFailureMessage } from "../app/usePasteActions";
+import { copyOnlyFailureMessage, type PasteCallbacks } from "../app/usePasteActions";
 import type { useSidePanel } from "../app/useSidePanel";
 import type { useEntryPreview } from "./useEntryPreview";
 
@@ -15,15 +15,14 @@ export function selectionRequest(action: SelectionAction, text: string) {
   }] as const;
 }
 
-interface ActionOptions {
+interface ActionOptions extends PasteCallbacks {
   preview: ReturnType<typeof useEntryPreview>;
   panels: ReturnType<typeof useSidePanel>;
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
-  onPasteFailed: (error: unknown) => void;
 }
 
-export function usePreviewActions({ preview, panels, t, pushToast, onPasteFailed }: ActionOptions) {
+export function usePreviewActions({ preview, panels, t, pushToast, afterPaste, onPasteFailed }: ActionOptions) {
   const pending = useRef<{ collapsed: boolean } | null>(null);
   const restoring = useRef(false);
   const favorite = Boolean(preview.entry?.favorite);
@@ -73,6 +72,7 @@ export function usePreviewActions({ preview, panels, t, pushToast, onPasteFailed
     } finally {
       if (pending.current === paste) pending.current = null;
     }
+    afterPaste();
     if (paste.collapsed) {
       panels.collapsed();
       preview.reset();

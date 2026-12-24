@@ -175,6 +175,7 @@ const App = () => {
     moveToTopAfterPaste,
     afterPaste: clearSearchAndFilters,
   });
+  const pasteCallbacks = { afterPaste: clearSearchAndFilters, onPasteFailed: failed };
   const sequentialFailed = useCallback((error: unknown) => {
     const message = String(error);
     const localized = [
@@ -220,7 +221,7 @@ const App = () => {
     setBatchItems((prev) => refreshSelection(prev, items));
   }, [items]);
 
-  const historyUndo = useHistoryUndo(t, pushToast);
+  const historyUndo = useHistoryUndo(t, pushToast, settled && items.length === 0);
   const { recordDeletion } = historyUndo;
 
   const pasteImageTextEntry = useCallback(
@@ -255,7 +256,7 @@ const App = () => {
   );
 
   const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
-  const { pasteItem, menuFor } = useFavoriteActions({ t, pushToast, onPasteFailed: failed, requestRemoval, editItem: favorites.edit });
+  const { pasteItem, menuFor } = useFavoriteActions({ t, pushToast, ...pasteCallbacks, requestRemoval, editItem: favorites.edit });
 
   const deleteEntry = useCallback((item: ClipboardEntry, handoff?: ModalHandoff, keyboard = false) => {
     requestRemoval(item.is_pinned ? "pinned" : "history", () => {
@@ -381,7 +382,7 @@ const App = () => {
     items: favorites.rows, search, model, panels, favoritesRef, sequentialActive, enabled: !searchBlocked && !batchMode && !searchPending,
   });
   const { entry: previewEntry, reset: resetPreview, close: hidePreview } = preview;
-  const { onSelection, deferCollapse, consumeRestore } = usePreviewActions({ preview, panels, t, pushToast, onPasteFailed: failed });
+  const { onSelection, deferCollapse, consumeRestore } = usePreviewActions({ preview, panels, t, pushToast, ...pasteCallbacks });
   useSearchAfterPanelClose(searchRef, panel.kind, searchBlocked);
   const focusOnShow = useSearchOnShow(searchRef, ready, searchBlocked, resetSelection, hidePreview);
   const windowClose = useWindowClose({
@@ -739,7 +740,7 @@ const App = () => {
               ref={favoritesRef}
               t={t}
               pushToast={pushToast}
-              onPasteFailed={failed}
+              {...pasteCallbacks}
               onEditingChange={setFavoriteEditing}
               onPreviewChange={preview.fromFavorites ? preview.setFavorite : undefined}
               onPreviewMissing={preview.missing}
@@ -758,7 +759,7 @@ const App = () => {
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
               pushToast={pushToast}
-              onPasteFailed={failed}
+              {...pasteCallbacks}
               onClose={closeSidePanel}
             />
           )}
@@ -772,7 +773,7 @@ const App = () => {
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
               pushToast={pushToast}
-              onPasteFailed={failed}
+              {...pasteCallbacks}
               onClose={closeSidePanel}
             />
           )}
@@ -809,7 +810,7 @@ const App = () => {
               onRemove={toggleBatch}
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
-              onPasteFailed={failed}
+              {...pasteCallbacks}
               onNotice={showPasteNotice}
               onStartSequential={startSequentialFromBatch}
               onClose={closeSidePanel}

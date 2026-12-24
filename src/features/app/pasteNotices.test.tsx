@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 import { sequentialMissingMessage } from "../../capsule/noticeMessages";
 import { translations, type TranslationKey } from "../../locales";
 import { ConfirmDialog, ToastContainer } from "../../shared/components/Overlays";
-import { batchStopMessage, missingFilesConfirmation, pastePermissionError, targetPermissionNotice } from "./pasteNotices";
+import { batchPasteCompleted, batchStopMessage, missingFilesConfirmation, pastePermissionError, targetPermissionNotice } from "./pasteNotices";
 import { useOverlays } from "./useOverlays";
 import { usePasteActions } from "./usePasteActions";
 
@@ -51,11 +51,36 @@ test("an unknown target stops before any paste and a completed batch has no stop
   expect(batchStopMessage({ sent: 5, total: 5, stopReason: null }, en)).toBeNull();
 });
 
+test("only a nonempty, fully delivered batch can clear the search and filters", () => {
+  expect(batchPasteCompleted({ sent: 3, total: 3, stopReason: null })).toBe(true);
+  expect(batchPasteCompleted({ sent: 0, total: 0, stopReason: null })).toBe(false);
+  expect(batchPasteCompleted({ sent: 1, total: 3, stopReason: null })).toBe(false);
+  expect(batchPasteCompleted({ sent: 1, total: 3, stopReason: "paste_target_denied" })).toBe(false);
+  expect(batchPasteCompleted({ sent: 1, total: 1, stopReason: "paste_keystroke_failed" })).toBe(false);
+});
+
 test("the panel resolves both missing-file messages through its usual translator", () => {
   expect(sequentialMissingMessage(1, zh)).toBe("缺少 1 个文件，已粘贴其余文件");
   expect(sequentialMissingMessage(2, zh)).toBe("缺少 2 个文件，已粘贴其余文件");
   expect(sequentialMissingMessage(1, en)).toBe("1 file missing. Pasted the rest.");
   expect(sequentialMissingMessage(2, en)).toBe("2 files missing. Pasted the rest.");
+});
+
+test("favorite file confirmations name the requested action and retry with exactly the missing paths", () => {
+  const paths = ["/work/报价.pdf", "/work/说明.xlsx"];
+  const error = "[validation] files_partially_missing " + JSON.stringify(paths);
+  for (const t of [zh, en]) {
+    for (const action of ["pasteFavorite", "copyFavorite"] as const) {
+      const retries: string[][] = [];
+      const dialog = missingFilesConfirmation(error, t, missing => retries.push(missing), action)!;
+      expect(dialog.message).toContain("报价.pdf\n说明.xlsx");
+      expect(dialog.message).not.toContain("history");
+      expect(dialog.confirmLabel).toBe(t(action === "copyFavorite" ? "copy_remaining_files" : "paste_remaining_files"));
+      expect(retries).toHaveLength(0);
+      dialog.onConfirm();
+      expect(retries).toEqual([paths]);
+    }
+  }
 });
 
 test("a partial file paste needs confirmation and retries only with the displayed selection", () => {

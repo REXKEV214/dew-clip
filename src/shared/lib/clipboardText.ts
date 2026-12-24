@@ -4,6 +4,12 @@ import { entryKey, type EntryKey } from "./clipboardTypes";
 
 export const CONTENT_UNAVAILABLE = "content_unavailable";
 
+// prepare_list_item 只返回前 2000 个 Unicode 字符，正文也可能恰好以这段标记结尾。
+const truncation = "... [Truncated for speed]";
+export function isListTextTruncated(content: string) {
+  return content.endsWith(truncation) && Array.from(content.slice(0, -truncation.length)).length === 2000;
+}
+
 export async function readClipboardText(source: EntryKey) {
   try {
     return await invoke<string>("get_clipboard_content", { ...source });

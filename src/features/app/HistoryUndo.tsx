@@ -24,7 +24,7 @@ export function undoMenuItems(
   return [{ text: t("history_undo_delete"), action: () => undo(pending.undoId) }, { separator: true }];
 }
 
-export function useHistoryUndo(t: Translate, pushToast: (message: string) => void) {
+export function useHistoryUndo(t: Translate, pushToast: (message: string) => void, historyEmpty: boolean) {
   const [pending, setPending] = useState<PendingHistoryDeletion | null>(null);
   const [notice, setNotice] = useState<PendingHistoryDeletion | null>(null);
   const revision = useRef(0);
@@ -37,6 +37,7 @@ export function useHistoryUndo(t: Translate, pushToast: (message: string) => voi
   }, []);
 
   const reload = useCallback(async () => {
+    if (!isTauriRuntime()) return;
     const request = ++revision.current;
     try {
       const latest = await invoke<PendingHistoryDeletion | null>("get_pending_history_deletion");
@@ -47,7 +48,7 @@ export function useHistoryUndo(t: Translate, pushToast: (message: string) => voi
   }, []);
 
   useEffect(() => {
-    if (isTauriRuntime()) void reload();
+    void reload();
   }, [reload]);
 
   useEffect(() => {
@@ -101,7 +102,8 @@ export function useHistoryUndo(t: Translate, pushToast: (message: string) => voi
   }, [pending, undo]);
 
   const menuItems = useCallback(() => undoMenuItems(t, pending, undo), [pending, t, undo]);
-  return { notice, recordDeletion, undo, undoLatest, menuItems };
+  // 空列表没有卡片右键菜单，重启后也要保留鼠标撤销入口。
+  return { notice: historyEmpty ? pending : notice, recordDeletion, undo, undoLatest, menuItems };
 }
 
 export default function HistoryUndo({ t, deletion, onUndo }: {

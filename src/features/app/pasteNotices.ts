@@ -8,6 +8,10 @@ export interface BatchPasteResult {
     "accessibility_permission_required" | "paste_target_denied" | "file_missing" | "paste_keystroke_failed" | "clipboard_write_failed" | null;
 }
 
+export function batchPasteCompleted({ sent, total, stopReason }: BatchPasteResult) {
+  return stopReason === null && total > 0 && sent === total;
+}
+
 export function targetPermissionNotice(t: Translate, name: string, copied = false) {
   const key = copied ? "paste_target_copied" : "paste_target_denied";
   return name ? t(key + "_app").replace("{app}", () => name) : t(key);
@@ -31,9 +35,15 @@ export function batchStopMessage({ sent, stopReason, blockedApp }: BatchPasteRes
 }
 
 const PARTIAL_FILES = "[validation] files_partially_missing ";
+const remainingHints = {
+  paste: "paste_remaining_hint",
+  pasteFavorite: "paste_favorite_remaining_hint",
+  copyFavorite: "copy_remaining_hint",
+};
+export type MissingFilesAction = keyof typeof remainingHints;
 
 export function missingFilesConfirmation(
-  error: unknown, t: Translate, retry: (missing: string[]) => void
+  error: unknown, t: Translate, retry: (missing: string[]) => void, action: MissingFilesAction = "paste",
 ): Omit<ConfirmDialogState, "show"> | null {
   const detail = String(error);
   if (!detail.startsWith(PARTIAL_FILES)) return null;
@@ -45,8 +55,8 @@ export function missingFilesConfirmation(
   if (paths.length > names.length) names.push("…");
   return {
     title: t(paths.length === 1 ? "paste_missing_file_one" : "paste_missing_files").replace("{count}", String(paths.length)),
-    message: names.join("\n") + "\n\n" + t("paste_remaining_hint"),
-    confirmLabel: t("paste_remaining_files"),
+    message: names.join("\n") + "\n\n" + t(remainingHints[action]),
+    confirmLabel: t(action === "copyFavorite" ? "copy_remaining_files" : "paste_remaining_files"),
     onConfirm: () => retry(paths),
   };
 }

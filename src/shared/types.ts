@@ -6,7 +6,7 @@ export interface ClipboardEntry {
   html_content?: string;
   source_app: string;
   source_app_path?: string;
-  /** Display only. Actions and previews still refer to the stored entry. */
+  /** 卡片和忽略应用操作使用这次复制的来源，正文仍取自原记录。 */
   matched_copy?: {
     source_app: string;
     source_app_path?: string | null;

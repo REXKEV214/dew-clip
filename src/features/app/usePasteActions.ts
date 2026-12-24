@@ -7,7 +7,7 @@ import { CONTENT_UNAVAILABLE } from "../../shared/lib/clipboardText";
 import { pasteJoinedLines } from "../edit/joinLinesPaste";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
 import { sequentialMissingMessage } from "../../capsule/noticeMessages";
-import { missingFilesConfirmation, pastePermissionError, targetPermissionNotice } from "./pasteNotices";
+import { missingFilesConfirmation, pastePermissionError, targetPermissionNotice, type MissingFilesAction } from "./pasteNotices";
 
 /** Files and media are read by id on the backend; sending their content is waste. */
 const contentFor = (entry: ClipboardEntry) => (isTextEntry(entry.content_type) ? entry.content : "");
@@ -50,6 +50,11 @@ export const stoppedPasteMessage = (error: unknown): string | null => {
   return copyContentMessage(text) ?? (code ? STOPPED_PASTE_MESSAGES[code] : null);
 };
 
+export interface PasteCallbacks {
+  afterPaste: () => void;
+  onPasteFailed: (error: unknown, retry?: (missing: string[]) => void, action?: MissingFilesAction) => void;
+}
+
 interface PasteOptions {
   t: Translate;
   pushToast: (message: string, duration?: number) => void;
@@ -87,16 +92,18 @@ export const usePasteActions = ({
     };
   }, [pushToast, showPasteNotice, t]);
 
-  const failed = useCallback(
-    (error: unknown, retry?: (missing: string[]) => void) => {
+  const failed = useCallback<PasteCallbacks["onPasteFailed"]>(
+    (error, retry, action = "paste") => {
       if (retry) {
         const dialog = missingFilesConfirmation(error, t, (paths) => {
           closeConfirm();
           retry(paths);
-        });
+        }, action);
         if (dialog) return openConfirm(dialog);
       }
       const text = String(error);
+      if (action !== "paste" && text.includes("favorite_changed")) return pushToast(t("favorite_item_changed"), 3000);
+      if (action === "copyFavorite") return pushToast(copyOnlyFailureMessage(error, t), 3000);
       const permission = pastePermissionError(text, t);
       if (permission) return showPasteNotice(permission);
       // 顺序粘贴的快捷键和面板共用后端事件。
@@ -149,7 +156,7 @@ export const usePasteActions = ({
   const pasteImageText = useCallback(
     async (entry: ClipboardEntry) => {
       try {
-      await invoke("paste_image_text", { ...entryKey(entry), ...afterUse(entry) });
+        await invoke("paste_image_text", { ...entryKey(entry), ...afterUse(entry) });
         afterPaste();
       } catch (error) {
         failed(error);

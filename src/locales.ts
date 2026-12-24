@@ -539,6 +539,9 @@ const zh = {
   paste_missing_files: "找不到 {count} 个文件",
   paste_remaining_hint: "只粘贴其余文件？粘贴后会保留原记录。",
   paste_remaining_files: "只粘贴其余文件",
+  paste_favorite_remaining_hint: "只粘贴其余文件？常用内容会保留。",
+  copy_remaining_hint: "只复制其余文件？",
+  copy_remaining_files: "只复制其余文件",
 
   // Settings: 数据管理
   backup_title: "备份与恢复",
@@ -1127,6 +1130,9 @@ const en: Record<TranslationKey, string> = {
   paste_missing_files: "{count} files are missing",
   paste_remaining_hint: "Paste the remaining files? The original entries will stay in history.",
   paste_remaining_files: "Paste Remaining Files",
+  paste_favorite_remaining_hint: "Paste the remaining files? The favorite will be kept.",
+  copy_remaining_hint: "Copy the remaining files?",
+  copy_remaining_files: "Copy Remaining Files",
 
   backup_title: "Backup and Restore",
   backup_export: "Export Backup…",

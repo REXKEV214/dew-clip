@@ -1,12 +1,47 @@
 // @vitest-environment happy-dom
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
 import HistoryUndo, { canUndoDeletion, undoMenuItems, useHistoryUndo } from "./HistoryUndo";
 import { useOverlays } from "./useOverlays";
 
 const t = (key: string) => translations.zh[key as TranslationKey];
+
+test("without history cards the undo button stays available for the rest of the deadline", () => {
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const Controls = ({ empty }: { empty: boolean }) => {
+    const { recordDeletion, notice } = useHistoryUndo(t, console.error, empty);
+    return <>
+      <button onClick={() => recordDeletion({ undoId: 20, count: 3, expiresAt: Date.now() + 60_000 })}>Clear</button>
+      {notice && <HistoryUndo t={t} deletion={notice} onUndo={console.error} />}
+    </>;
+  };
+  const render = (empty: boolean) => flushSync(() => root.render(<Controls empty={empty} />));
+  const visible = () => !!host.querySelector(".history-undo button");
+  const advance = (ms: number) => flushSync(() => vi.advanceTimersByTime(ms));
+  try {
+    render(true);
+    flushSync(() => host.querySelector("button")!.click());
+    advance(9_999);
+    expect(visible()).toBe(true);
+    render(false);
+    expect(visible()).toBe(true);
+    advance(1);
+    expect(visible()).toBe(false);
+    render(true);
+    expect(visible()).toBe(true);
+    advance(49_999);
+    expect(visible()).toBe(true);
+    advance(1);
+    expect(visible()).toBe(false);
+  } finally {
+    flushSync(() => root.unmount());
+    vi.useRealTimers();
+  }
+});
 
 test("the undo menu follows the deadline even after the notice disappears", () => {
   const now = Date.now();
@@ -30,7 +65,7 @@ test("clicks dismiss ordinary messages without dismissing the undo button for th
   const selected: number[] = [];
   const Controls = () => {
     const { pushToast, toasts } = useOverlays(t);
-    const { recordDeletion, notice } = useHistoryUndo(t, pushToast);
+    const { recordDeletion, notice } = useHistoryUndo(t, pushToast, false);
     return <>
       {[1, 2].map(count => <button key={count} onClick={() => {
         pushToast(t("delete"));

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, test } from "vitest";
 import { translations, type TranslationKey } from "../../locales";
 import type { ClipboardEntry } from "../../shared/types";
+import { ignoreAppAction } from "../app/useCardContextMenu";
 import ClipboardCard from "./ClipboardCard";
 import { setClockVisible } from "./useNow";
 
@@ -87,7 +88,7 @@ test("image excerpts put a highlighted single line under the thumbnail only for 
   }
 });
 
-test("a filtered card shows the selected copy and passes the stored source and timestamp to its menu", () => {
+test("the ignore action follows the displayed copy without borrowing another application's path", () => {
   const host = document.createElement("div");
   const root = createRoot(host);
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -97,10 +98,16 @@ test("a filtered card shows the selected copy and passes the stored source and t
     source_app_path: "/Applications/Safari.app", timestamp: now, created_at: now - 86_400_000, is_pinned: false,
     matched_copy: { source_app: "微信", source_app_path: null, copied_at: now - 7_500_000 },
   };
+  const t = (key: string) => translations.zh[key as TranslationKey];
+  const ignored: string[][] = [];
   const menu: ClipboardEntry[] = [];
   const select = (item: ClipboardEntry) => menu.push(item);
+  const ignore = () => {
+    host.querySelector(".card")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    return ignoreAppAction(menu[menu.length - 1], t, (name, path) => ignored.push([name, path]));
+  };
   const show = (item: ClipboardEntry) => act(() => root.render(
-    <ClipboardCard item={item} t={(key) => translations.zh[key as TranslationKey]} selected batchMode={false}
+    <ClipboardCard item={item} t={t} selected batchMode={false}
       batchChecked={false} searchTerm="Notes" onPaste={select} onToggleBatch={select} onContextMenu={select}
       onEdit={select} onTogglePin={select} onDelete={select} onPasteAsText={select} />
   ));
@@ -108,10 +115,20 @@ test("a filtered card shows the selected copy and passes the stored source and t
     show(entry);
     expect(host.querySelector(".card-app-name")?.textContent).toBe("微信");
     expect(host.querySelector("time")?.textContent).toBe("2 h");
-    host.querySelector(".card")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    const unavailable = ignore();
     expect(menu[0]).toBe(entry);
     expect(menu[0].source_app_path).toBe("/Applications/Safari.app");
     expect(menu[0].timestamp).toBe(now);
+    expect(unavailable.enabled).toBe(false);
+    expect(unavailable.action).toBeUndefined();
+    show({ ...entry, matched_copy: { ...entry.matched_copy!, source_app_path: "/Applications/WeChat.app" } });
+    expect(host.querySelector(".card-app-name")?.textContent).toBe("微信");
+    ignore().action!();
+    expect(ignored).toEqual([["微信", "/Applications/WeChat.app"]]);
+    show({ ...entry, matched_copy: undefined });
+    expect(host.querySelector(".card-app-name")?.textContent).toBe("Safari");
+    ignore().action!();
+    expect(ignored[1]).toEqual(["Safari", "/Applications/Safari.app"]);
     show({ ...entry, matched_copy: { source_app: "微信", copied_at: null } });
     expect(host.querySelector("time")?.textContent).toBe("1 d");
     show({ ...entry, matched_copy: { source_app: "", copied_at: entry.created_at! } });

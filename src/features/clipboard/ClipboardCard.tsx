@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import type { MouseEvent } from "react";
 import { ArrowUpToLine, Check, FileText, ImageOff, Languages, Pencil, Play, ScanText, Trash2 } from "lucide-react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
-import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
+import { entryKey, entrySource, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { fileName, findMatchedFilePath, hasMatch, splitMatches, type TextPart } from "./searchHighlight";
 import { HighlightedParts } from "./HighlightedParts";
 import { formatAge } from "../../shared/lib/formatAge";
@@ -291,8 +291,7 @@ const ClipboardCard = ({
     [item.content, item.content_type]
   );
   const file = useMemo(() => paths && findMatchedFilePath(paths, searchTerm), [paths, searchTerm]);
-  const copy = item.matched_copy;
-  const appName = copy ? copy.source_app || t("history_source_unknown") : item.source_app;
+  const { name: appName, path: appPath } = entrySource(item, t);
   const appParts = useMemo(() => searchTerm.trim() ? splitMatches(appName, searchTerm) : null, [appName, searchTerm]);
   const searchHit = Boolean(match || file?.parts || (appParts && hasMatch(appParts))) || (searchTerm.trim() !== "" && item.ocr_match === true);
   const body = file && paths
@@ -320,7 +319,7 @@ const ClipboardCard = ({
       <div className="card-main">
         <div className="card-meta">
           <span className="card-app">
-            <SourceIcon path={copy ? copy.source_app_path ?? undefined : item.source_app_path} />
+            <SourceIcon path={appPath} />
             <span className="card-app-name">{appParts ? <HighlightedParts parts={appParts} /> : appName}</span>
             {item.is_pinned && <span className="card-pin-badge" title={t("pin_top")} aria-label={t("pin_top")}>
               <ArrowUpToLine size={12} />
@@ -370,7 +369,7 @@ const ClipboardCard = ({
               </button>
             </span>
           )}
-          <CardAge timestamp={copy?.copied_at ?? (item.created_at || item.timestamp)} />
+          <CardAge timestamp={item.matched_copy?.copied_at ?? (item.created_at || item.timestamp)} />
           {shortcutNumber !== undefined && (
             <kbd className="card-shortcut" aria-hidden="true">⌘{shortcutNumber}</kbd>
           )}

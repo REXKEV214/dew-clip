@@ -278,7 +278,7 @@ test("favorite rows require mouse movement after navigation, filtering or changi
     useImperativeHandle(pointer, () => preview);
     return <>
       <FavoritesPanel library={library} hidden={false} t={key => translations.en[key as TranslationKey]} onNavigate={preview.preferSelection}
-        requestRemoval={() => {}} onPasteFailed={() => {}} pushToast={() => {}} />
+        requestRemoval={() => {}} afterPaste={() => {}} onPasteFailed={() => {}} pushToast={() => {}} />
       <FavoriteRows query="" actions={[]} />
     </>;
   }
