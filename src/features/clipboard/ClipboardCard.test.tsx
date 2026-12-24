@@ -7,6 +7,74 @@ import type { ClipboardEntry } from "../../shared/types";
 import ClipboardCard from "./ClipboardCard";
 import { setClockVisible } from "./useNow";
 
+test("text excerpts preserve newlines, change with the term and never replace the entry used for paste", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const entry: ClipboardEntry = {
+    id: 1, content_type: "rich_text", content: "第一段", preview: "会议摘要", source_app: "Safari",
+    timestamp: Date.now(), is_pinned: false, matched_copy: { source_app: "备忘录", copied_at: Date.now() },
+  };
+  const pasted: ClipboardEntry[] = [];
+  const paste = (item: ClipboardEntry) => pasted.push(item);
+  const show = (searchTerm: string, text?: string) => act(() => root.render(
+    <ClipboardCard item={{ ...entry, match_excerpt: text ? { source: "content", text } : undefined }}
+      t={(key) => translations.zh[key as TranslationKey]} selected={false} batchMode={false} batchChecked={false}
+      searchTerm={searchTerm} onPaste={paste} onToggleBatch={paste} onContextMenu={paste}
+      onEdit={paste} onTogglePin={paste} onDelete={paste} onPasteAsText={paste} />
+  ));
+  try {
+    show("发票", "…最后确认\n发票已寄出…");
+    expect(host.querySelector(".card-text")?.textContent).toBe("…最后确认\n发票已寄出…");
+    expect(host.querySelector(".card-text mark")?.textContent).toBe("发票");
+    expect(host.querySelector(".card-app-name")?.textContent).toBe("备忘录");
+    host.querySelector<HTMLElement>(".card")!.click();
+    expect(pasted[0].content).toBe("第一段");
+    show("财务", "…交给财务");
+    expect(host.querySelector(".card-text mark")?.textContent).toBe("财务");
+    show("会议");
+    expect(host.querySelector(".card-text")?.textContent).toBe("会议摘要");
+    show("第一段");
+    expect(host.querySelector(".card-text mark")?.textContent).toBe("第一段");
+  } finally {
+    act(() => root.unmount());
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+  }
+});
+
+test("image excerpts put a highlighted single line under the thumbnail only for an OCR match", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const entry: ClipboardEntry = {
+    id: 2, content_type: "image", content: "image.png", preview: "图片", source_app: "预览",
+    timestamp: Date.now(), is_pinned: false, ocr_match: true,
+    match_excerpt: { source: "ocr", text: "订单号 20261225\r\n发票\n已寄出" },
+  };
+  const actions: ClipboardEntry[] = [];
+  const select = (item: ClipboardEntry) => actions.push(item);
+  const show = (item: ClipboardEntry, searchTerm: string, locale: "zh" | "en") => act(() => root.render(
+    <ClipboardCard item={item} t={(key) => translations[locale][key as TranslationKey]} selected={false}
+      batchMode={false} batchChecked={false} searchTerm={searchTerm} onPaste={select} onToggleBatch={select}
+      onContextMenu={select} onEdit={select} onTogglePin={select} onDelete={select} onPasteAsText={select} />
+  ));
+  try {
+    show(entry, "发票 预览", "zh");
+    expect(host.querySelector(".card-image-frame + .card-ocr")?.textContent).toBe("图中文字：订单号 20261225 发票 已寄出");
+    expect(host.querySelector(".card-ocr mark")?.textContent).toBe("发票");
+    expect(host.querySelector(".card-image")?.getAttribute("src")).toBe(entry.content);
+    show(entry, "发票", "en");
+    expect(host.querySelector(".card-ocr")?.textContent).toMatch(/^Text in image: /);
+    show({ ...entry, match_excerpt: undefined }, "发票", "zh");
+    expect(host.querySelector(".card-ocr")).toBeNull();
+    show(entry, "", "zh");
+    expect(host.querySelector(".card-ocr")).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+  }
+});
+
 test("a filtered card shows the selected copy and passes the stored source and timestamp to its menu", () => {
   const host = document.createElement("div");
   const root = createRoot(host);

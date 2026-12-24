@@ -84,6 +84,24 @@ describe("capsule text", () => {
     expect(capsuleShowsCheck({})).toBe(true);
   });
 
+  it("shows the localized target permission error when a sequential shortcut is blocked", () => {
+    const payload = {
+      kind: "", appName: "", preview: "未获准粘贴到「备忘录」",
+      sequential: { kind: "failed", reason: "target" } as const,
+    };
+    expect(capsuleSubtitle(payload, "zh")).toBe(payload.preview);
+    expect(capsuleShowsCheck(payload)).toBe(false);
+  });
+
+  it("describes automatic paste access without assuming a macOS settings page", () => {
+    const payload = {
+      kind: "", appName: "", preview: "",
+      sequential: { kind: "failed", reason: "permission" } as const,
+    };
+    expect(capsuleSubtitle(payload, "zh")).toBe("请在系统设置中允许 DewClip 自动粘贴");
+    expect(capsuleSubtitle(payload, "en")).toBe("Allow DewClip to paste automatically in System Settings");
+  });
+
   it("omits the next-item subtitle when the item type is unknown and has no preview", () => {
     const payload = { kind: "unknown", preview: "", appName: "", sequential: { kind: "pasted", current: 1, total: 2 } as const };
     expect(capsuleSubtitle(payload, "en")).toBe("");

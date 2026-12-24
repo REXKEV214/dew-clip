@@ -10,7 +10,7 @@ type SequentialNotice =
   | { kind: "done" | "round_done"; total: number }
   | { kind: "skipped"; remaining: number; hotkey: string | null; roundEnded: boolean }
   | { kind: "empty" }
-  | { kind: "failed"; reason: "permission" | "modifiers" | "paste" };
+  | { kind: "failed"; reason: "permission" | "target" | "modifiers" | "paste" };
 
 export interface CapsulePayload {
   kind: string;
@@ -125,6 +125,7 @@ export const capsuleSubtitle = (
         : t.sequential_status_count.replace("{count}", String(notice.remaining));
     }
     case "failed": {
+      if (notice.reason === "target") return payload.preview;
       if (notice.reason === "modifiers") return t.sequential_release_modifiers;
       if (notice.reason === "permission") return t.sequential_permission_hint;
       return "";

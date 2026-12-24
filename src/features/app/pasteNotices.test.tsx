@@ -6,12 +6,29 @@ import { expect, test } from "vitest";
 import { sequentialMissingMessage } from "../../capsule/noticeMessages";
 import { translations, type TranslationKey } from "../../locales";
 import { ConfirmDialog, ToastContainer } from "../../shared/components/Overlays";
-import { batchStopMessage, missingFilesConfirmation } from "./pasteNotices";
+import { batchStopMessage, missingFilesConfirmation, pastePermissionError, targetPermissionNotice } from "./pasteNotices";
 import { useOverlays } from "./useOverlays";
 import { usePasteActions } from "./usePasteActions";
 
 const zh = (key: string) => translations.zh[key as TranslationKey];
 const en = (key: string) => translations.en[key as TranslationKey];
+
+test("denied pastes distinguish a copied item from an untouched batch or queue", () => {
+  for (const t of [zh, en]) {
+    const copied = pastePermissionError("[validation] paste_target_copied Notes $&", t);
+    expect(copied).toContain("Notes $&");
+    expect(copied).toContain("⌘V");
+    expect(pastePermissionError("[validation] paste_target_copied", t)).toBe(t("paste_target_copied"));
+    expect(pastePermissionError("[validation] paste_target_denied", t)).toBe(t("paste_target_denied"));
+    expect(pastePermissionError("[validation] paste_target_changed", t)).toBeNull();
+    const denied = targetPermissionNotice(t, "Notes");
+    expect(denied).toContain("Notes");
+    expect(denied).not.toContain("⌘V");
+    expect(pastePermissionError("[validation] paste_target_denied Notes", t)).toBe(denied);
+    const stopped = { sent: 1, total: 3, stopReason: "paste_target_denied", blockedApp: "Notes" } as const;
+    expect(batchStopMessage(stopped, t)).toBe(denied + " " + t("batch_stopped_one"));
+  }
+});
 
 test.each([
   { sent: 0, chinese: "没有粘贴。", english: "Nothing was pasted." },

@@ -14,6 +14,7 @@ import { useWindowPresentation } from "./features/app/useWindowPresentation";
 import TypeTabs from "./features/app/TypeTabs";
 import FixedPositionBanner from "./features/app/FixedPositionBanner";
 import RecordingPauseBanner, { useRecordingPause } from "./features/app/RecordingPauseBanner";
+import ClipboardAccessBanner from "./features/app/ClipboardAccessBanner";
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
@@ -172,7 +173,7 @@ const App = () => {
     hiddenAt,
     deleteAfterPaste,
     moveToTopAfterPaste,
-    afterPaste: clearSearch,
+    afterPaste: clearSearchAndFilters,
   });
   const sequentialFailed = useCallback((error: unknown) => {
     const message = String(error);
@@ -662,6 +663,7 @@ const App = () => {
             onResume={() => void invoke("resume_recording").catch((error) => pushToast(t("save_failed") + formatError(error, t), 3000))}
           />
         )}
+        <ClipboardAccessBanner show={historyShow} t={t} pushToast={pushToast} />
         <UpdateBanner t={t} status={updateStatus} showSettings={showSettings}
           onView={updates.openDialog} onDismiss={updates.dismiss} />
 

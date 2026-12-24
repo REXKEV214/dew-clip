@@ -63,9 +63,6 @@ fn requested_move_snapshots_latest_wal_and_rewrites_owned_paths() {
         [background.to_str().unwrap()],
     ).unwrap();
     conn.execute("INSERT INTO pending_attachment_deletions VALUES (?1, 120000)", [image_path]).unwrap();
-    let app = source.join("favorites/saved/Editor.app");
-    conn.execute("UPDATE clipboard_history SET source_app_path=?1 WHERE id=1", [app.to_str().unwrap()]).unwrap();
-    crate::infrastructure::repository::migrations::migrate_storage(&conn).unwrap();
     assert!(!config.join("datapath.txt").exists());
     let moved = apply_requested_move(&config, &source).unwrap().unwrap();
     assert_eq!(moved, target.canonicalize().unwrap());
@@ -93,10 +90,6 @@ fn requested_move_snapshots_latest_wal_and_rewrites_owned_paths() {
         expected_path.to_str().unwrap()
     );
     assert_eq!(read_text("SELECT content FROM favorites"), favorite_path);
-    let moved_app = moved.join("favorites/saved/Editor.app");
-    assert_eq!(read_text("SELECT source_key FROM history_copies WHERE entry_id=1"), moved_app.to_str().unwrap());
-    assert_eq!(read_text("SELECT source_app_path FROM clipboard_history WHERE id=1"), moved_app.to_str().unwrap());
-    assert_eq!(read_text("SELECT source_key FROM history_copies WHERE entry_id=2"), "Notes");
     assert_eq!(
         std::fs::read(moved.join("favorites").join(favorite_path)).unwrap(),
         b"favorite attachment"

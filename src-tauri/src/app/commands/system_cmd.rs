@@ -1,6 +1,7 @@
 use crate::app_state::AppDataDir;
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::macos_api::login_item::{self, LoginItemAccess};
+use crate::infrastructure::macos_api::permissions::{self, ClipboardAccess, PermissionPage, PermissionRequest, PermissionStatus};
 use serde_json;
 use tauri::{AppHandle, Manager, State};
 
@@ -213,18 +214,22 @@ pub fn set_data_path(app_handle: AppHandle, new_path: String) -> AppResult<()> {
 }
 
 #[tauri::command(async)]
-pub fn check_macos_permissions() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        return crate::infrastructure::macos_api::permissions::has_accessibility_permission();
-    }
+pub fn check_macos_permissions() -> PermissionStatus {
+    permissions::permission_status()
+}
+
+#[tauri::command(async)]
+pub fn check_clipboard_access(app: AppHandle) -> ClipboardAccess {
+    let access = permissions::clipboard_access();
+    crate::app::tray::update_clipboard_access(&app, access);
+    access
 }
 
 #[tauri::command]
 pub async fn request_macos_permissions(
     app_handle: AppHandle,
-) -> AppResult<crate::infrastructure::macos_api::permissions::PermissionRequest> {
-    super::blocking(move || Ok(crate::infrastructure::macos_api::permissions::request_accessibility_permission(
+) -> AppResult<PermissionRequest> {
+    super::blocking(move || Ok(permissions::request_accessibility_permission(
         &app_handle.config().identifier,
     ))).await
 }
@@ -246,15 +251,35 @@ pub async fn open_macos_accessibility_settings() -> AppResult<()> {
 }
 
 fn open_accessibility_settings() -> AppResult<()> {
+    open_privacy_settings(accessibility_urls(PermissionPage::current()))
+}
+
+fn accessibility_urls(page: PermissionPage) -> &'static [&'static str] {
+    const MODERN: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility";
+    const CLASSIC: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+    const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security";
+    if page == PermissionPage::ProtectionOverride {
+        &[CLASSIC, MODERN, PRIVACY]
+    } else {
+        &[MODERN, CLASSIC, PRIVACY]
+    }
+}
+
+const PASTEBOARD_URLS: &[&str] = &[
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard",
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension",
+];
+
+#[tauri::command]
+pub async fn open_macos_pasteboard_settings() -> AppResult<()> {
+    super::blocking(|| open_privacy_settings(PASTEBOARD_URLS)).await
+}
+
+fn open_privacy_settings(urls: &[&str]) -> AppResult<()> {
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;
-        const URLS: &[&str] = &[
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-            "x-apple.systempreferences:com.apple.preference.security",
-        ];
-        for url in URLS {
+        for url in urls {
             if Command::new("open")
                 .arg(url)
                 .status()
@@ -272,14 +297,28 @@ fn open_accessibility_settings() -> AppResult<()> {
         {
             return Ok(());
         }
-        return Err(AppError::Internal(
-            "请手动打开系统「辅助功能」设置。".to_string(),
-        ));
+        return Err(AppError::Internal("accessibility_settings_failed".into()));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pasteboard_settings_fall_back_to_privacy_and_security() {
+        let [page, privacy] = super::PASTEBOARD_URLS else { panic!("missing privacy settings link") };
+        assert!(privacy.ends_with("PrivacySecurity.extension"));
+        assert_eq!(*page, format!("{privacy}?Privacy_Pasteboard"));
+    }
+
+    #[test]
+    fn protection_override_uses_the_classic_privacy_link_first() {
+        use crate::infrastructure::macos_api::permissions::PermissionPage::*;
+        assert!(super::accessibility_urls(ProtectionOverride)[0].contains("preference.security?Privacy_Accessibility"));
+        for page in [Accessibility, DeviceControl] {
+            assert!(super::accessibility_urls(page)[0].contains("PrivacySecurity.extension?Privacy_Accessibility"));
+        }
+    }
+
     #[test]
     fn launcher_waits_until_the_original_process_has_exited() {
         let folder = std::env::temp_dir().join(format!("dewclip-launch-{}", uuid::Uuid::new_v4()));

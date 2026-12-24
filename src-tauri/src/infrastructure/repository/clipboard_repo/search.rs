@@ -48,7 +48,13 @@ fn search_condition(
             && !term.contains('\0')
             && term.len() < 16000
         {
-            format!("({field}) LIKE ?3 ESCAPE '\\'")
+            let like = format!("({field}) LIKE ?3 ESCAPE '\\'");
+            if matches!(field, "content" | "preview" | DECODED_CONTENT | DECODED_PREVIEW) {
+                // LIKE 在空字符处停止，含空字符的正文和预览还要核对完整字符串。
+                format!("({like} OR (dewclip_has_nul({field}) AND instr(dewclip_lower({field}),{word})>0))")
+            } else {
+                like
+            }
         } else {
             format!("instr(dewclip_lower({field}), {word})>0")
         }
@@ -162,11 +168,11 @@ impl SqliteClipboardRepository {
         for item in session {
             if !matches_type(item, kind)
                 || (query.is_some() && !entry_matches_search(item, &term, tag_only, note_only))
-                || (item.id != 0 && !seen.insert(item.id))
                 || (item.id > 0
                     && exists
                         .query_row([item.id], |r| r.get::<_, bool>(0))
                         .map_err(|e| e.to_string())?)
+                || (item.id != 0 && !seen.insert(item.id))
             {
                 continue;
             }
@@ -223,22 +229,23 @@ impl SqliteClipboardRepository {
         };
         let rows = stmt.query_map(args.as_slice(), read_row).map_err(|e| e.to_string())?;
         // 没有临时记录要合并时，数据库结果已经按本页顺序排好。
-        if matches.is_empty() {
-            return rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string());
-        }
-        for row in rows {
-            matches.push(row.map_err(|e| e.to_string())?);
-        }
-        if filter.is_some() {
-            matches.sort_by_key(|item| std::cmp::Reverse(HistoryFilter::sort_key(item)));
+        let mut page = if matches.is_empty() {
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
         } else {
-            matches.sort_by(|a, b| mode.compare(a, b));
+            for row in rows {
+                matches.push(row.map_err(|e| e.to_string())?);
+            }
+            if filter.is_some() {
+                matches.sort_by_key(|item| std::cmp::Reverse(HistoryFilter::sort_key(item)));
+            } else {
+                matches.sort_by(|a, b| mode.compare(a, b));
+            }
+            matches.into_iter().skip(offset - skip).take(limit as usize).collect()
+        };
+        if !words.is_empty() && !tag_only && !note_only {
+            excerpts::fill(&conn, &mut page, &words, &seen).map_err(|e| e.to_string())?;
         }
-        Ok(matches
-            .into_iter()
-            .skip(offset - skip)
-            .take(limit as usize)
-            .collect())
+        Ok(page)
     }
 }
 

@@ -7,7 +7,7 @@ import { CONTENT_UNAVAILABLE } from "../../shared/lib/clipboardText";
 import { pasteJoinedLines } from "../edit/joinLinesPaste";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
 import { sequentialMissingMessage } from "../../capsule/noticeMessages";
-import { missingFilesConfirmation } from "./pasteNotices";
+import { missingFilesConfirmation, pastePermissionError, targetPermissionNotice } from "./pasteNotices";
 
 /** Files and media are read by id on the backend; sending their content is waste. */
 const contentFor = (entry: ClipboardEntry) => (isTextEntry(entry.content_type) ? entry.content : "");
@@ -79,8 +79,13 @@ export const usePasteActions = ({
     if (!isTauriRuntime()) return;
     const subscription = listen<number>("sequential-files-missing", ({ payload }) =>
       pushToast(sequentialMissingMessage(payload, t), 3000));
-    return () => { void subscription.then((off) => off()); };
-  }, [pushToast, t]);
+    const permission = listen<string>("sequential-permission-denied", ({ payload }) =>
+      showPasteNotice(targetPermissionNotice(t, payload)));
+    return () => {
+      void subscription.then((off) => off());
+      void permission.then((off) => off());
+    };
+  }, [pushToast, showPasteNotice, t]);
 
   const failed = useCallback(
     (error: unknown, retry?: (missing: string[]) => void) => {
@@ -92,7 +97,9 @@ export const usePasteActions = ({
         if (dialog) return openConfirm(dialog);
       }
       const text = String(error);
-      // The backend event opens the permission prompt.
+      const permission = pastePermissionError(text, t);
+      if (permission) return showPasteNotice(permission);
+      // 顺序粘贴的快捷键和面板共用后端事件。
       if (text.includes("accessibility_permission_required")) return;
       if (text.includes("ocr_no_text")) return pushToast(t("ocr_no_text"));
       const stopped = stoppedPasteMessage(text);

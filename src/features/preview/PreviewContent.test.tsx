@@ -63,20 +63,30 @@ test("late image text uses the current query and navigation is disabled for a si
   render("", "更新");
   expect(count()).toBeUndefined();
   const text = t("update_install_reminder");
-  render(text, "辅助功能");
+  render(text, "DewClip.app");
   expect(count()).toBe("1/1");
-  expect(host.querySelector("mark[aria-current]")?.textContent).toBe("辅助功能");
+  expect(host.querySelector("mark[aria-current]")?.textContent).toBe("DewClip.app");
   expect(host.querySelectorAll(".preview-navigation button:disabled")).toHaveLength(2);
   render(text, "应用程序 隐私");
   expect(count()).toBe("1/2");
   act(() => host.querySelector<HTMLButtonElement>(".preview-navigation button:last-child")!.click());
   expect(count()).toBe("2/2");
   expect(host.querySelector("mark[aria-current]")?.textContent).toBe("隐私");
-  render(text, "粘贴");
+  render(text, "粘贴权限");
   expect(count()).toBe("1/1");
   render(text, "不存在的词");
   expect(count()).toBeUndefined();
   expect(host.querySelector("mark")).toBeNull();
+});
+
+test("searching for i in a preview highlights the original dotted I and keeps later positions", () => {
+  const text = "🧾İstanbul 发票 i";
+  render(text, "i");
+  expect(host.querySelector(".preview-text")?.textContent).toBe(text);
+  expect(host.querySelector(".preview-navigation span")?.textContent).toBe("1/2");
+  expect(host.querySelector("mark[aria-current]")?.textContent).toBe("İ");
+  act(() => host.querySelector<HTMLButtonElement>(".preview-navigation button:last-child")!.click());
+  expect(host.querySelector("mark[aria-current]")?.textContent).toBe("i");
 });
 
 test("the match counter distinguishes exactly 500 from a truncated count, and wraps", () => {

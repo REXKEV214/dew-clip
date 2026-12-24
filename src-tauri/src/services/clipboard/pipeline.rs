@@ -266,6 +266,7 @@ impl PipelineStage for DiscoveryStage {
             ocr_match: false,
             session_copied_at: (!ctx.persistent).then_some(ctx.timestamp),
             matched_copy: None,
+            match_excerpt: None,
             use_count: 0,
             is_external,
             pinned_order: 0,

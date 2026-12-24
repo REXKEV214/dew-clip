@@ -262,25 +262,39 @@ test.each([true, false])("browser shortcuts reach the recorder with developer sh
 
 const toggleFilters = () => key("ƒ", { metaKey: true, altKey: true, code: "KeyF" }, document.activeElement!);
 
-test("Tab changes category, Option+Command+F toggles filters and Escape there preserves the main search", () => {
+test("Tab and Shift+Tab change categories without moving focus or changing the search", () => {
   mount();
   edit("Notes");
   advance(160);
   act(() => input().focus());
-  key("ArrowDown", {}, input());
-  expect(picked()).toBe("clipboard-item-2");
-  key("Tab", {}, input());
-  expect(picked()).toBe("clipboard-item-1");
-  expect(document.activeElement).toBe(input());
+  for (const shiftKey of [false, true]) {
+    key("ArrowDown", {}, input());
+    expect(picked()).toBe("clipboard-item-2");
+    expect(key("Tab", { shiftKey }, input()).defaultPrevented).toBe(true);
+    expect(picked()).toBe("clipboard-item-1");
+    expect(document.activeElement).toBe(input());
+    expect(input().value).toBe("Notes");
+  }
+});
+
+test("closing filters by shortcut or Escape restores search focus and preserves the text", () => {
+  mount();
+  edit("Notes");
+  advance(160);
+  act(() => input().focus());
   toggleFilters();
   expect(document.querySelector(".history-filter-panel")).not.toBeNull();
   toggleFilters();
   expect(document.querySelector(".history-filter-panel")).toBeNull();
-  toggleFilters();
+  expect(document.activeElement).toBe(input());
+  expect(input().value).toBe("Notes");
+  const trigger = host.querySelector<HTMLButtonElement>(".history-filter-trigger")!;
+  act(() => { trigger.focus(); trigger.click(); });
   const field = document.querySelector<HTMLInputElement>('[role="combobox"]')!;
   expect(field).not.toBeNull();
   key("Escape", {}, field);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(input());
   expect(input().value).toBe("Notes");
 });
 

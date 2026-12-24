@@ -24,20 +24,34 @@ export function searchParts(text: string, term: string, limit = Infinity) {
   const needle = term.trim();
   if (!needle || !text) return { parts: [{ text, match: false }], count: 0, more: false };
   const parts: TextPart[] = [];
-  const pattern = searchPattern(needle);
+  // 后端将 İ 转成 i 和组合点。展开后，两个位置都对应原文的同一个字符。
+  const fold = text.includes("İ") || needle.includes("İ");
+  const scanned = fold ? text.toLowerCase() : text;
+  const pattern = searchPattern(fold ? needle.toLowerCase() : needle);
+  const offsets: number[] = [];
+  if (scanned.length !== text.length) {
+    for (let index = 0; index < text.length; index++) {
+      offsets.push(index);
+      if (text[index] === "İ") offsets.push(index);
+    }
+  }
   let last = 0;
   let count = 0;
   let more = false;
-  for (const found of text.matchAll(pattern)) {
+  for (const found of scanned.matchAll(pattern)) {
+    const index = found.index ?? 0;
+    const start = offsets[index] ?? index;
+    if (start < last) continue;
     if (count === limit) {
       more = true;
       break;
     }
     count++;
-    const start = found.index ?? 0;
+    const final = index + found[0].length - 1;
+    const end = (offsets[final] ?? final) + 1;
     if (start > last) parts.push({ text: text.slice(last, start), match: false });
-    parts.push({ text: found[0], match: true });
-    last = start + found[0].length;
+    parts.push({ text: text.slice(start, end), match: true });
+    last = end;
   }
   if (last < text.length) parts.push({ text: text.slice(last), match: false });
   return { parts, count, more };

@@ -1,8 +1,10 @@
 use crate::app_state::{PasteQueue, SequentialSessionKind};
+use crate::infrastructure::macos_api::permissions::{self, ClipboardAccess};
 use crate::services::recording_pause::{self, RecordingPauseStatus};
 use crate::services::updater::UpdateState;
 use serde::Deserialize;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -10,6 +12,7 @@ use tauri::{App, AppHandle, Emitter, Manager};
 
 pub const TRAY_ID: &str = "main_tray";
 const ICON: &[u8] = include_bytes!("../../icons/tray-icon.png");
+static CLIPBOARD_DENIED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Deserialize)]
 struct PauseOption {
@@ -35,6 +38,9 @@ struct Labels {
     resume_timed: String,
     paused_tooltip: String,
     recording_state_not_saved: String,
+    clipboard_denied: String,
+    paste_denied: String,
+    paste_denied_app: String,
     sequential_start: String,
     sequential_end: String,
     update_available: String,
@@ -42,6 +48,14 @@ struct Labels {
 }
 
 impl Labels {
+    fn paste_denied(&self, name: &str) -> String {
+        if name.is_empty() {
+            self.paste_denied.clone()
+        } else {
+            self.paste_denied_app.replace("{app}", name)
+        }
+    }
+
     fn resume(&self, minutes: Option<i64>) -> String {
         match minutes {
             Some(minutes) => self.resume_timed.replace("{min}", &minutes.to_string()),
@@ -115,6 +129,17 @@ fn resolve_tray_english(app: &AppHandle) -> tauri::Result<bool> {
     })
 }
 
+pub fn paste_denied_notice(app: &AppHandle, name: &str) -> tauri::Result<String> {
+    Ok(labels(resolve_tray_english(app)?).paste_denied(name))
+}
+
+pub fn update_clipboard_access(app: &AppHandle, access: ClipboardAccess) {
+    let denied = access == ClipboardAccess::Denied;
+    if CLIPBOARD_DENIED.swap(denied, Ordering::Relaxed) != denied {
+        refresh_tray(app);
+    }
+}
+
 fn tray_icon(paused: bool) -> tauri::Result<Image<'static>> {
     let icon = Image::from_bytes(ICON)?;
     if !paused {
@@ -133,6 +158,9 @@ fn rebuild_tray(app: &AppHandle, tray: &TrayIcon) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "show", &labels.open, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", &labels.quit, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?])?;
+    if CLIPBOARD_DENIED.load(Ordering::Relaxed) {
+        menu.append(&MenuItem::with_id(app, "clipboard_access", &labels.clipboard_denied, true, None::<&str>)?)?;
+    }
     if status.paused {
         let remaining = status.minutes_left(recording_pause::wall_clock_ms());
         menu.append(&MenuItem::with_id(
@@ -176,6 +204,7 @@ fn rebuild_tray(app: &AppHandle, tray: &TrayIcon) -> tauri::Result<()> {
 }
 
 pub fn setup_tray(app: &App, hide_tray: bool) -> tauri::Result<()> {
+    CLIPBOARD_DENIED.store(permissions::clipboard_access() == ClipboardAccess::Denied, Ordering::Relaxed);
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
@@ -192,6 +221,14 @@ pub fn setup_tray(app: &App, hide_tray: bool) -> tauri::Result<()> {
                     if crate::app::window_manager::focus_clipboard_window(app.clone()).is_ok() {
                         let _ = app.emit_to("main", "open-settings", ());
                     }
+                    return;
+                }
+                "clipboard_access" => {
+                    tauri::async_runtime::spawn(async {
+                        if let Err(error) = crate::app::commands::open_macos_pasteboard_settings().await {
+                            crate::error!("Opening clipboard settings: {error}");
+                        }
+                    });
                     return;
                 }
                 "show_update" => {
@@ -263,6 +300,18 @@ pub fn refresh_tray(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_settings_and_denied_paste_notices_use_the_tray_language() {
+        let zh = labels(false);
+        let en = labels(true);
+        assert!(zh.clipboard_denied.contains("打开设置"));
+        assert!(en.clipboard_denied.contains("Open Settings"));
+        assert_eq!(zh.paste_denied("备忘录"), "未获准粘贴到「备忘录」");
+        assert_eq!(zh.paste_denied(""), "未获准粘贴到当前应用");
+        assert_eq!(en.paste_denied("Notes"), "No permission to paste into Notes");
+        assert_eq!(en.paste_denied(""), "No permission to paste into this app");
+    }
 
     #[test]
     fn tray_labels_cover_both_languages_and_pause_states() {

@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use urlencoding::decode;
 
 mod search;
+mod excerpts;
 pub(crate) mod deletion;
 pub(crate) mod copies;
 pub(crate) mod filter;
@@ -208,7 +209,7 @@ fn history_columns(id_column: &str, encoded: bool) -> String {
     format!(
         "{id_column} AS id, content_type,
          CASE WHEN octet_length(content) > 2000 AND content_type IN ('text','code','url','rich_text')
-                   AND NOT dewclip_has_nul(content)
+                   AND NOT dewclip_has_nul({content})
               THEN substr({content}, 1, 2001) ELSE {content} END,
          source_app, sort_at, {preview}, is_pinned, tags, use_count,
          is_external, pinned_order, source_app_path, note, created_at, last_used_at,
@@ -221,13 +222,14 @@ fn register_history_functions(conn: &Connection) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     // SQLite 的 substr 遇到空字符会提前结束。直接在 UTF-8 字节中查找零值，避免逐字符扫描长正文。
     conn.create_scalar_function("dewclip_has_nul", 1, flags, |ctx| {
-        Ok(ctx.get_raw(0).as_bytes()?.contains(&0))
+        Ok(ctx.get_raw(0).as_bytes_or_null()?.is_some_and(|bytes| bytes.contains(&0)))
     })?;
     conn.create_scalar_function("dewclip_ocr_hits", 2, flags, |ctx| {
         let words: Arc<Vec<String>> = ctx.get_or_create_aux(1, |value| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
             Ok(serde_json::from_str(value.as_str()?)?)
         })?;
-        let text = ctx.get_raw(0).as_str()?.to_lowercase();
+        let Ok(text) = ctx.get_raw(0).as_str() else { return Ok(None) };
+        let text = text.to_lowercase();
         let hits: Vec<_> = words.iter().filter(|word| text.contains(word.as_str())).collect();
         Ok((!hits.is_empty()).then(|| serde_json::to_string(&hits).unwrap()))
     })?;
@@ -580,6 +582,7 @@ impl SqliteClipboardRepository {
             ocr_match: row.get(17)?,
             session_copied_at: None,
             matched_copy: None,
+            match_excerpt: None,
             file_preview_exists: true,
         })
     }
@@ -1813,6 +1816,7 @@ impl SqliteClipboardRepository {
                 ocr_match: false,
                 session_copied_at: None,
                 matched_copy: None,
+                match_excerpt: None,
                 file_preview_exists: true,
             }))
         } else {
