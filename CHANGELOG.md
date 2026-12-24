@@ -2,14 +2,14 @@
 
 ## 1.6.0 — 2026-12-25
 
-Open the panel and type to search, filter history by app and date, and undo a deletion for one minute. Text-selection tools such as Doubao no longer change your history. Auto-paste follows the new permission on macOS 27, which has not been tested there yet.
+Open the panel and type to search, filter history by app and date, and undo a deletion for one minute. Quick clipboard changes made by text-selection tools such as Doubao are now ignored. Auto-paste follows the new permission on macOS 27, which has not been tested there yet.
 
 ### Find things faster
 
-- **Type to search**: Open the panel and start typing. The search box has the focus each time, and Return pastes the highlighted item. While the box is empty, Space, `⌘A` and `⌘⌫` work on the list.
-- **Filter by app and date**: The filter button beside the search box picks a source app and a date: today, yesterday, last 7 days, last week, last 30 days or a custom range. Content copied from several apps can be found under each of them. Pasting clears the filters together with the search.
-- **Favorites in search results**: Up to three matching favorites appear above history and work with the same keys.
-- **See why an item matched**: When the match is far into a long text or inside an image, the card shows that passage. The preview highlights every match and jumps to the first one. `⌘G` and `⇧⌘G` move between them.
+- **Type to search**: Open the panel and start typing. The search box has the focus each time, and Return pastes the highlighted item. While the box is empty, Space previews, `⌘A` selects everything and `⌘⌫` deletes the item you chose with the arrow keys or the mouse.
+- **Filter by app and date**: The filter button beside the search box picks a source app and a date: today, yesterday, last 7 days, last week, last 30 days or a custom range. From this version on, content copied from several apps can be found under each of them. Pasting clears the search, the app and the date.
+- **Favorites in search results**: Up to three matching favorites appear above history. Select them with the arrow keys and paste with Return.
+- **See why an item matched**: When the match is far into a long text or inside an image, the card shows that passage. The preview highlights the matches and jumps to the first one. `⌘G` and `⇧⌘G` move between them.
 - **More shortcuts**: `⌘Y` previews, `⌘E` edits, `⌘K` opens the action menu, `⌥⌘F` opens the filters and `⇧⌘F` opens Favorites. The preview and the item an action applies to are now always the same.
 
 ### Paste what you need
@@ -17,33 +17,33 @@ Open the panel and type to search, filter history by app and date, and undo a de
 - **Paste part of an item**: Select text in the preview and press `⌘↩` to paste only that part.
 - **Paste without saving**: Edit an item, press `⌘↩` and the changed text is pasted once. The item in history stays as it was.
 - **Join Lines**: Turns text copied from a PDF back into paragraphs. Find it in the editor, the translation panel and the **Paste as** menu.
-- **Paste format by app**: Choose the format DewClip always uses for one app, for example plain text for Notes.
+- **Paste format by app**: Choose a default format for formatted text pasted into one app, for example plain text for Notes.
 - **Copy as One**: Joins the selected texts and puts them on the clipboard. It works without auto-paste permission.
-- **Paste Line by Line**: Queues each line of an item, up to 500 lines, and pastes one line per press of the Sequential Paste shortcut.
-- **Stop collecting**: Finish the items already in the Sequential Paste queue without adding new copies to it.
+- **Paste Line by Line**: Queues the lines of an item, up to 500 without blank ones, and pastes one per press of the Sequential Paste shortcut.
+- **Stop collecting**: While collecting, a new copy made after you have started pasting clears the rest of the Sequential Paste queue. Choose **Stop Collecting and Keep Pasting** to finish the queue first.
 
 ### Undo and safety
 
-- **Undo a deletion for one minute**: After deleting an item, a selection or the whole history, press `⌘Z` or click **Undo** below the list. It also works after reopening DewClip. When the minute is over, the items are deleted for good. Items removed by **Delete After Paste** or automatic cleanup cannot be restored.
-- **Text-selection tools leave history alone**: When tools such as Doubao copy a selected word and put your clipboard back, DewClip records nothing, shows no notice and keeps the original item's source.
+- **Undo a deletion for one minute**: After deleting an item, a selection or the whole history, press `⌘Z`, or click **Undo** below the list while it is shown. It also works after reopening DewClip, except for items that were kept only in memory. Items removed by **Delete After Paste** or automatic cleanup, and deleted favorites, cannot be restored.
+- **Text-selection tools leave history alone**: When tools such as Doubao copy a selected word and quickly put your clipboard back, DewClip records nothing, shows no notice and keeps the original item's source.
 - **A batch paste stops when you switch apps**, and the panel says how many paste commands were sent.
-- **Missing files are listed** before a group of files is pasted. You decide whether to paste the rest.
+- **Missing files are listed** before a group of files is pasted. You decide whether to paste the rest. Sequential Paste skips them and tells you.
 - **Batch paste sends web content that has pictures but no text** as its own step. Earlier versions skipped it, and **Delete After Paste** could still delete the item.
 - **Pausing until you resume** now survives a restart or an update.
 - **Backups contain only the files that exported items use.** Leftover pictures from deleted or protected items stay out of the archive.
-- **With Keep History off**, copied images are deleted from disk when you quit, not at the next launch.
+- **With Keep History off**, copied images are deleted from disk when you quit instead of at the next launch, except one the clipboard still uses.
 
 ### macOS 27
 
-- Instructions for allowing auto-paste follow the new names on macOS 27. On 27.3 and later DewClip checks the permission for the app you paste into. If that app is not allowed, DewClip only copies and tells you to press `⌘V`. **Delete After Paste** does not run in that case.
+- Instructions for allowing auto-paste follow the new names on macOS 27. On 27.3 and later DewClip checks the permission for the app you paste into. If that app is not allowed, DewClip only copies and tells you to press `⌘V`. **Delete After Paste** does not run in that case. A batch paste needs the permission before it starts, and Sequential Paste keeps its queue.
 - DewClip has not been tested on macOS 27. This part follows Apple's public documentation and reports from other developers.
-- If the system does not let DewClip read the clipboard in the background, the panel and the menu bar say so (macOS 15.4 or later).
+- If the system does not let DewClip read the clipboard in the background, or asks each time, the panel says so and how to change it (macOS 15.4 or later).
 
 ### Updating
 
 - DewClip 1.2.0 and later can download this update in the background. Choose **Install and Reopen** when prompted. For a manual update on Apple silicon, download `DewClip_1.6.0.dmg`, quit DewClip and drag the app into Applications.
-- History, favorites, settings and the Accessibility permission are kept. The database stays at schema version 21, and 1.5.0 can still open it.
-- On first launch DewClip adds copy times and sources to existing items for the new filters. Earlier versions kept only the time an item was first saved and its latest source, so items copied several times get part of this information. A few may be missing from, or wrongly included in, a filter that combines an app and a date.
+- History, favorites and settings are kept. So is the Accessibility permission when you update from 1.2.0 or later. The database stays at schema version 21, and 1.5.0 can still open it.
+- On first launch DewClip adds copy times and sources to existing items for the new filters. Earlier versions kept only the time an item was first saved and its latest source, so items copied several times get part of this information. Some may be missing from, or wrongly included in, a filter that combines an app and a date.
 
 ## 1.5.0 — 2026-12-24
 
