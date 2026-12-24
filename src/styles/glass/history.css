@@ -343,10 +343,10 @@
   text-overflow: ellipsis;
 }
 
-/* 从左端截掉过长的前文，给第一个匹配词留出空间。 */
+/* 窄窗口仍给匹配词留出空间，必要时从左侧截断前文。 */
 .card-ocr-before {
   flex: none;
-  max-width: 42%;
+  max-width: calc(100% - 8em);
   direction: rtl;
 }
 

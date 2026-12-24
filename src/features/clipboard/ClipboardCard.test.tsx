@@ -65,6 +65,18 @@ test("image excerpts put a highlighted single line under the thumbnail only for 
     expect(host.querySelector(".card-image")?.getAttribute("src")).toBe(entry.content);
     show(entry, "发票", "en");
     expect(host.querySelector(".card-ocr")?.textContent).toMatch(/^Text in image: /);
+    for (const [prefix, expected] of [
+      ["…已开具的订单号 20261225 ", "…订单号 20261225 "],
+      ["收件人：李明和王阳的公司名称", "…和王阳的公司名称"],
+      ["…客户 123456789012345", "…123456789012345"],
+      ["…客户 👩‍💻12345678901234", "…👩‍💻12345678901234"],
+      ["…客户 👩‍💻123456789012345", "…123456789012345"],
+      ["…客户 e\u0301123456789012345", "…e\u0301123456789012345"],
+    ]) {
+      show({ ...entry, match_excerpt: { source: "ocr", text: prefix + "发票已寄出" } }, "发票", "zh");
+      expect(host.querySelector(".card-ocr-text")?.textContent).toBe(expected + "发票已寄出");
+      expect(host.querySelector(".card-ocr mark")?.textContent).toBe("发票");
+    }
     show({ ...entry, match_excerpt: undefined }, "发票", "zh");
     expect(host.querySelector(".card-ocr")).toBeNull();
     show(entry, "", "zh");

@@ -70,10 +70,10 @@ function SelectionOutput({ model, text, badges, renders, rows, t }: {
 }
 
 const Harness = ({
-  blocked = false, batch = false, settled = true, language = "en", rows = items,
+  ready = true, blocked = false, batch = false, settled = true, language = "en", rows = items,
   unsaved = false, closingBlocked = false, dialogOpen = false, panel = null, profile = false, undoDelete,
 }: {
-  profile?: boolean; blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: PreviewEntry[];
+  ready?: boolean; profile?: boolean; blocked?: boolean; batch?: boolean; settled?: boolean; language?: Locale; rows?: PreviewEntry[];
   unsaved?: boolean; closingBlocked?: boolean; dialogOpen?: boolean; panel?: SidePanelKind | null;
   undoDelete?: () => void;
 }) => {
@@ -95,7 +95,7 @@ const Harness = ({
     items: rows, search: search.search, model, panels, favoritesRef, enabled: !blocked && !batch && !pending, sequentialActive: false,
   });
   useSearchAfterPanelClose(field, panels.panel.kind ?? panel, blocked);
-  const focusOnShow = useSearchOnShow(field, true, blocked, model.resetSelection, preview.close);
+  const focusOnShow = useSearchOnShow(field, ready, blocked, model.resetSelection, preview.close);
   useEffect(() => {
     shows = createPanelShows(noAction, noAction, focusOnShow);
     shows.visibilityChanged(true);
@@ -185,7 +185,11 @@ const Harness = ({
   );
 };
 
-const mount = (options: ComponentProps<typeof Harness> = {}) => act(() => root.render(<Harness {...options} />));
+const mount = (options: ComponentProps<typeof Harness> = {}) => {
+  const firstFrame = !host.hasChildNodes();
+  act(() => root.render(<Harness {...options} />));
+  if (firstFrame) advance(16);
+};
 const input = () => host.querySelector("input")!;
 const applied = () => host.querySelector("output")!.textContent;
 const previewed = () => host.querySelector("p")?.dataset.preview;
@@ -239,7 +243,7 @@ test("Enter on a focused toolbar button keeps the selected clipboard item intact
   mount();
   key("ArrowDown");
   const settings = host.querySelector<HTMLButtonElement>(".settings-button")!;
-  settings.focus();
+  act(() => settings.focus());
   expect(key("Enter", {}, settings).defaultPrevented).toBe(false);
   expect(used).toEqual([]);
   key("Enter", {}, input());
@@ -563,10 +567,27 @@ describe("the WebView keyboard listeners", () => {
     expect(used).toEqual(["paste 1"]);
   });
 
+  test("initial search focus waits for settings", () => {
+    mount({ ready: false });
+    expect(document.activeElement).not.toBe(input());
+    mount();
+    expect(document.activeElement).toBe(input());
+  });
+
+  test("a dialog shown on startup keeps focus when settings finish loading", () => {
+    mount({ ready: false });
+    mount({ dialogOpen: true });
+    expect(document.activeElement).not.toBe(input());
+    advance(32);
+    expect(document.activeElement?.closest('[aria-modal="true"]')).not.toBeNull();
+  });
+
   test("show and the pinned hotkey select the query but ordinary focus changes do not", () => {
     mount();
     edit("搜索");
     advance(150);
+    shows.hidden();
+    act(() => input().blur());
     expect(document.activeElement).not.toBe(input());
     shows.shown();
     advance(32);
@@ -602,6 +623,8 @@ describe("the WebView keyboard listeners", () => {
     mount();
     edit("发票");
     advance(150);
+    act(() => input().blur());
+    if (request === "shown") shows.hidden();
     withoutWindowFocus(() => {
       act(() => shows[request]());
       advance(32);
@@ -670,6 +693,7 @@ describe("the WebView keyboard listeners", () => {
 
   test("typing on the list leaves the printable event available to the focused search", () => {
     mount();
+    act(() => input().blur());
     expect(key("a").defaultPrevented).toBe(false);
     expect(document.activeElement).toBe(input());
     edit("a");
@@ -685,6 +709,7 @@ describe("the WebView keyboard listeners", () => {
     const second = host.querySelector("#clipboard-item-2")!;
     mouse(first, 40, 50);
     mouse(second, 40, 130);
+    shows.hidden();
     shows.shown();
     advance(32);
     mouse(second, 40, 130, "mouseover");
@@ -880,6 +905,7 @@ describe("the WebView keyboard listeners", () => {
   test("Command+F focuses and selects the search term while WebView accelerators stay blocked", () => {
     mount();
     edit("existing");
+    act(() => input().blur());
     for (const name of ["r", "g", "F3"]) {
       expect(key(name, { metaKey: name !== "F3" }).defaultPrevented).toBe(true);
       expect(document.activeElement).not.toBe(input());
@@ -1144,8 +1170,7 @@ test("badges stay hidden outside the main search and disappear when a dialog ope
 describe("live search", () => {
   test("empty focused search has its normal border, no close button and no shortcut hint", () => {
     mount();
-    expect(host.querySelector(".search-shortcut")).not.toBeNull();
-    act(() => input().focus());
+    expect(document.activeElement).toBe(input());
     expect(host.querySelector(".searchbox.is-active")).toBeNull();
     expect(host.querySelector('[aria-label="Close search"]')).toBeNull();
     expect(host.querySelector(".search-shortcut")).toBeNull();

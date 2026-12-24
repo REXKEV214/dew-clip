@@ -71,7 +71,9 @@ export function createPanelShows(
   let panelHidden = false;
   let pageVisible = false;
   let resetPending = false;
-  let searchPending = false;
+  // 从访达启动时，原生窗口可能在网页订阅显示事件之前就出现。
+  let searchPending = true;
+  let focusRequested = false;
   let resetDone = false;
   let show: AbortController | null = null;
   let frame: number | null = null;
@@ -82,7 +84,14 @@ export function createPanelShows(
     frame = null;
     show?.abort();
     show = null;
+    focusRequested = false;
     pause();
+  };
+
+  const requestFocus = (signal: AbortSignal) => {
+    searchPending = false;
+    focusRequested = true;
+    focusSearch?.(signal);
   };
 
   const whenVisible = () => {
@@ -95,8 +104,8 @@ export function createPanelShows(
       resetPending = false;
       if (reset) resetDone = true;
       resume(signal, reset);
-      if (reset || searchPending) focusSearch?.(signal);
-      searchPending = false;
+      // 同次显示的迟到事件仍刷新列表，但不能再次全选用户刚输入的文字。
+      if (searchPending || (reset && !focusRequested)) requestFocus(signal);
     });
   };
 
@@ -118,12 +127,13 @@ export function createPanelShows(
       // 粘贴按键发送失败后恢复的是同一次预览，保留搜索、选中项和侧栏。
       resetPending = !restoringPreview;
       resetDone = restoringPreview;
+      if (restoringPreview) searchPending = false;
       pause();
       whenVisible();
     },
     searchRequested() {
       if (disposed || panelHidden || resetPending) return;
-      if (pageVisible && show) focusSearch?.(show.signal);
+      if (pageVisible && show) requestFocus(show.signal);
       else {
         searchPending = true;
         whenVisible();

@@ -6,6 +6,7 @@ import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboa
 import { fileName, findMatchedFilePath, hasMatch, splitMatches, type TextPart } from "./searchHighlight";
 import { HighlightedParts } from "./HighlightedParts";
 import { formatAge } from "../../shared/lib/formatAge";
+import { displayWidth } from "../../shared/lib/joinWrappedLines";
 import { setBounded } from "../../shared/lib/boundedCache";
 import { useImageThumbnail, useNativeIcon, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { cardImageBox, type ImageSize } from "./cardImage";
@@ -178,8 +179,23 @@ const findTextMatch = (item: ClipboardEntry, term: string): TextMatch | null => 
   return null;
 };
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function imageTextPrefix(text: string) {
+  const characters = graphemes.segment(text);
+  let width = 0;
+  let start = text.length;
+  while (start > 0) {
+    const { index, segment } = characters.containing(start - 1);
+    width += Math.min(2, displayWidth(segment));
+    if (width > 16) return "…" + text.slice(start).trimStart();
+    start = index;
+  }
+  return text;
+}
+
 const ImageTextMatch = ({ parts, t }: TextMatch & { t: Translate }) => {
-  const context = parts.length > 1 && !parts[0].match ? parts[0].text : "";
+  const context = parts.length > 1 && !parts[0].match ? imageTextPrefix(parts[0].text) : "";
   const before = context.trimEnd();
   return (
     <div className="card-ocr">

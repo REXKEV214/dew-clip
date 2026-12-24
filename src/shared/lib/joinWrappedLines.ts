@@ -7,7 +7,7 @@ const bullet = /^(?:[-+*–—]\s|[•‣·・▪▫●○◦◆◇■□▶①-
 const numbered = /^(?:[（(][\d一二三四五六七八九十百]+[）)]|[一二三四五六七八九十百]+[、.．）)]|\d+[、.．）)\s]|[A-Za-z]\)\s)/u;
 const letterMarker = /^[A-Za-z]\./;
 
-function displayWidth(text: string) {
+export function displayWidth(text: string) {
   let width = 0;
   for (const character of text) {
     if (/\p{Mark}/u.test(character)) continue;

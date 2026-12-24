@@ -132,7 +132,12 @@
   font-weight: 500;
 }
 
-.history-date-presets button { background: var(--picker-field); }
+.history-date-presets button {
+  padding: 0 1px;
+  white-space: nowrap;
+  background: var(--picker-field);
+}
+
 .history-date-field button:hover,
 .history-date-presets button:hover { background: var(--hover-fill); }
 
@@ -155,7 +160,8 @@
 }
 
 .history-custom-dates input {
-  display: block;
+  display: flex;
+  align-items: center;
   width: 100%;
   min-width: 0;
   margin-top: 4px;
