@@ -8,6 +8,7 @@ import { useNow } from "../clipboard/useNow";
 interface RecordingPauseStatus {
   paused: boolean;
   resumeAt: number | null;
+  saveFailed: boolean;
 }
 
 export function useRecordingPause() {
@@ -41,16 +42,20 @@ export function recordingPauseMessage(t: Translate, resumeAt: number | null, now
   return t("recording_paused_timed").replace("{min}", String(Math.ceil(remaining / 60_000)));
 }
 
-export default function RecordingPauseBanner({ t, resumeAt, onResume }: {
+export default function RecordingPauseBanner({ t, status, onResume }: {
   t: Translate;
-  resumeAt: number | null;
+  status: RecordingPauseStatus;
   onResume: () => void;
 }) {
   const now = useNow();
+  const { paused, resumeAt, saveFailed } = status;
   return (
     <div className="recording-pause-banner">
-      <span>{recordingPauseMessage(t, resumeAt, now)}</span>
-      <button type="button" onClick={onResume}>{t("recording_resume")}</button>
+      <span>
+        {paused && recordingPauseMessage(t, resumeAt, now)}
+        {saveFailed && (paused ? " " + t("recording_pause_not_saved") : t("recording_resume_not_saved"))}
+      </span>
+      {paused && <button type="button" onClick={onResume}>{t("recording_resume")}</button>}
     </div>
   );
 }

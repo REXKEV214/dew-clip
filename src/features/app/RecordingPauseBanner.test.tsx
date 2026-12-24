@@ -17,13 +17,22 @@ test("the banner exposes a working Resume button", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   let resumed = false;
-  flushSync(() => root.render(<RecordingPauseBanner t={t} resumeAt={null} onResume={() => { resumed = true; }} />));
+  const render = (paused: boolean, saveFailed: boolean) => flushSync(() => root.render(
+    <RecordingPauseBanner t={t} status={{ paused, resumeAt: null, saveFailed }} onResume={() => { resumed = true; }} />
+  ));
+  render(true, false);
   try {
     expect(container.querySelector("span")?.textContent).toBe("Clipboard recording paused");
     const button = container.querySelector("button");
     expect(button?.textContent).toBe("Resume");
     button?.click();
     expect(resumed).toBe(true);
+    render(true, true);
+    expect(container.textContent).toContain(t("recording_pause_not_saved"));
+    expect(container.querySelector("button")).not.toBeNull();
+    render(false, true);
+    expect(container.textContent).toBe(t("recording_resume_not_saved"));
+    expect(container.querySelector("button")).toBeNull();
   } finally {
     flushSync(() => root.unmount());
   }

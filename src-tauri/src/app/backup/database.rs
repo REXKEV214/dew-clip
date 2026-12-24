@@ -246,9 +246,11 @@ pub(super) fn merge_local(stage: &Path, active: &Path) -> Result<()> {
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         if internal(&key) && key != WAKE_HOTKEY_MIGRATED {
+            // 原样保留本机设置，损坏的暂停状态由启动时的暂停逻辑处理。
+            let value = rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(1)?);
             tx.execute(
                 "INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
-                (key, row.get::<_, String>(1)?),
+                (key, value),
             )?;
         }
     }

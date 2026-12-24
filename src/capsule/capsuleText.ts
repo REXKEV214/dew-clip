@@ -1,4 +1,4 @@
-import { noticeMessages } from "./noticeMessages";
+import { noticeMessages, sequentialMissingMessage } from "./noticeMessages";
 import { getHotkeyDisplayTokens } from "../shared/lib/hotkeyDisplay";
 import type { EffectiveTheme } from "../shared/lib/appearance";
 
@@ -19,6 +19,7 @@ export interface CapsulePayload {
   appIcon: string | null;
   imagePath: string | null;
   fileCount: number;
+  missingFiles?: number;
   sequential?: SequentialNotice | null;
   style: "glass" | "island" | "black";
   theme: EffectiveTheme;
@@ -100,11 +101,14 @@ export const capsuleShowsCheck = ({ sequential }: Pick<CapsulePayload, "sequenti
   sequential?.kind !== "failed" && sequential?.kind !== "skipped" && sequential?.kind !== "empty";
 
 export const capsuleSubtitle = (
-  payload: Pick<CapsulePayload, "kind" | "preview" | "appName" | "sequential">,
+  payload: Pick<CapsulePayload, "kind" | "preview" | "appName" | "sequential" | "missingFiles">,
   locale: CapsuleLocale
 ) => {
   const t = noticeMessages[locale];
   const notice = payload.sequential;
+  if (payload.missingFiles) {
+    return sequentialMissingMessage(payload.missingFiles, (key) => t[key]);
+  }
   switch (notice?.kind) {
     case "pasted": {
       const next = payload.preview.trim() || t[`type_${payload.kind}` as keyof typeof t];

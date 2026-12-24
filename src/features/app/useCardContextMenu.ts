@@ -7,6 +7,8 @@ import { entryKey, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { showNativeMenu, type ModalHandoff, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import type { ClipboardEntry, Translate } from "../../shared/types";
 import type { PasteFormat } from "./usePasteActions";
+import { getPasteFormatMenuItems } from "./pasteFormatRules";
+import { linePasteMenuItems } from "../queue/linePasteMenu";
 
 interface CardContextMenuOptions {
   undoMenuItems: () => NativeMenuItem[];
@@ -43,7 +45,7 @@ export const useCardContextMenu = ({
   );
 
   return useCallback(
-    (item: ClipboardEntry) => {
+    async (item: ClipboardEntry) => {
       // 打开: the entry in its default app (set per type in Settings), first for every type.
       const open: NativeMenuItem = {
         text: t("open"),
@@ -68,6 +70,7 @@ export const useCardContextMenu = ({
               { text: t("paste_format_original"), action: () => void paste(item, "original") },
               { text: t("paste_format_plain"), action: () => void paste(item, "plain") },
               { text: t("paste_format_markdown"), action: () => void paste(item, "markdown") },
+              ...await getPasteFormatMenuItems(t, pushToast),
             ],
           },
           favorite("add_favorite_text"),
@@ -111,6 +114,7 @@ export const useCardContextMenu = ({
           },
         });
       }
+      menu.push(...linePasteMenuItems(item, sequentialActive, t, sequentialFailed));
       if (sequentialActive) {
         menu.push({
           text: t("sequential_add_to_queue"),

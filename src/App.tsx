@@ -157,16 +157,22 @@ const App = () => {
     setTypeFilter(null);
   }, [clearSearch, clearFilters]);
 
-  const { paste, pasteImageText, copyOnly, failed } = usePasteActions({
+  const { paste, pasteImageText, copyOnly, failed, showPasteNotice, showPendingPasteNotice } = usePasteActions({
     t,
     pushToast,
+    openConfirm,
+    closeConfirm,
+    hiddenAt,
     deleteAfterPaste,
     moveToTopAfterPaste,
     afterPaste: clearSearch,
   });
   const sequentialFailed = useCallback((error: unknown) => {
     const message = String(error);
-    const localized = ["sequential_inactive", "sequential_queue_changed", "sequential_release_modifiers"]
+    const localized = [
+      "sequential_inactive", "sequential_queue_changed", "sequential_release_modifiers",
+      "sequential_lines_too_few", "sequential_lines_too_many",
+    ]
       .find((key) => message.includes(key));
     if (localized) pushToast(t(localized), 3000);
     else failed(error);
@@ -494,6 +500,7 @@ const App = () => {
         clearFilters();
       }));
       hiddenAt.current = null;
+      showPendingPasteNotice();
       reviseVisibility((revision) => revision + 1);
       setHistoryShow(show);
     }, () => {
@@ -519,7 +526,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch, clearFilters]);
+  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch, clearFilters, showPendingPasteNotice]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -641,10 +648,10 @@ const App = () => {
             .catch(() => pushToast(t("pause_failed"), 3000))}
         />
 
-        {recordingPause?.paused && (
+        {recordingPause && (recordingPause.paused || recordingPause.saveFailed) && (
           <RecordingPauseBanner
             t={t}
-            resumeAt={recordingPause.resumeAt}
+            status={recordingPause}
             onResume={() => void invoke("resume_recording").catch((error) => pushToast(t("save_failed") + formatError(error, t), 3000))}
           />
         )}
@@ -758,11 +765,13 @@ const App = () => {
           {panel.kind === "queue" && sequentialActive && (
             <QueuePanel
               t={t}
+              kind={queue.kind}
               items={queue.items}
               hotkey={sequentialHotkey}
               onReorder={(queueIds) => void invoke("reorder_sequential_queue", { queueIds }).catch(sequentialFailed)}
               onRemove={(queueId) => void invoke("remove_sequential_entry", { queueId }).catch(sequentialFailed)}
               onClear={() => void invoke("clear_sequential_queue").catch(sequentialFailed)}
+              onStopCollecting={() => void invoke("stop_sequential_collection").catch(sequentialFailed)}
               onEnd={stopSequential}
               onPaste={() => void invoke("paste_next_step").catch(sequentialFailed)}
             />
@@ -783,6 +792,7 @@ const App = () => {
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
               onPasteFailed={failed}
+              onNotice={showPasteNotice}
               onStartSequential={startSequentialFromBatch}
               onClose={closeSidePanel}
             />

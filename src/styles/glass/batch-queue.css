@@ -67,6 +67,14 @@
   font-size: 12px;
 }
 
+.queue-actions {
+  flex-wrap: wrap;
+}
+
+.queue-stop-collecting {
+  width: 100%;
+}
+
 .queue-item {
   margin-bottom: 6px;
 }

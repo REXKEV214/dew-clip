@@ -1,5 +1,6 @@
 use crate::app::appearance::AppearancePreference;
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
+use crate::infrastructure::macos_api::clipboard::OneShotClipboard;
 use crate::infrastructure::macos_api::window::WindowPinMode;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -121,16 +122,33 @@ pub enum SequentialSessionKind {
 #[serde(rename_all = "camelCase")]
 pub struct SequentialItem {
     pub queue_id: u64,
-    pub identity: EntryIdentity,
+    pub source: SequentialSource,
     pub content_type: String,
     pub preview: String,
     pub media_path: Option<String>,
     pub timestamp: i64,
 }
 
-pub struct OneShotClipboard {
-    pub before: crate::infrastructure::macos_api::clipboard::PasteboardSnapshot,
-    pub last_write: Option<isize>,
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SequentialSource {
+    History {
+        identity: EntryIdentity,
+    },
+    Line {
+        // 队列每次变动都会发送快照，面板只需要预览。
+        #[serde(skip)]
+        text: std::sync::Arc<str>,
+    },
+}
+
+impl SequentialSource {
+    pub fn identity(&self) -> Option<EntryIdentity> {
+        match self {
+            Self::History { identity } => Some(*identity),
+            Self::Line { .. } => None,
+        }
+    }
 }
 
 #[derive(Default)]

@@ -36,6 +36,16 @@ describe("capsule text", () => {
     expect(capsuleSubtitle({ ...payload, preview: "$& $$" }, "en")).toBe("Next: $& $$");
   });
 
+  it("shows missing file counts even on the final paste", () => {
+    const payload = {
+      kind: "file", preview: "next.txt", appName: "", missingFiles: 2,
+      sequential: { kind: "pasted", current: 1, total: 2 } as const,
+    };
+    expect(capsuleSubtitle(payload, "zh")).toBe("缺少 2 个文件，已粘贴其余文件");
+    expect(capsuleSubtitle({ ...payload, missingFiles: 1, sequential: { kind: "done", total: 2 } }, "en"))
+      .toBe("1 file missing. Pasted the rest.");
+  });
+
   it("asks for the saved shortcut after skipping a deleted item", () => {
     const payload = {
       kind: "", fileCount: 0, preview: "", appName: "",

@@ -30,6 +30,8 @@ const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CGEventSourceStateID = 1;
 #[cfg(target_os = "macos")]
 const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE: CGEventSourceStateID = 0;
 #[cfg(target_os = "macos")]
+const K_CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn dewclip_command_v_key_code() -> i32;
 }
@@ -44,6 +46,7 @@ unsafe extern "C" {
     fn CGPreflightPostEventAccess() -> bool;
     fn CGEventSourceCreate(state_id: CGEventSourceStateID) -> CGEventSourceRef;
     fn CGEventSourceFlagsState(state_id: CGEventSourceStateID) -> CGEventFlags;
+    fn CGEventSourceSecondsSinceLastEventType(state_id: CGEventSourceStateID, event_type: u32) -> f64;
     fn CGEventCreateKeyboardEvent(
         source: CGEventSourceRef,
         virtual_key: CGKeyCode,
@@ -51,6 +54,17 @@ unsafe extern "C" {
     ) -> CGEventRef;
     fn CGEventSetFlags(event: CGEventRef, flags: CGEventFlags);
     fn CGEventPost(tap: CGEventTapLocation, event: CGEventRef);
+}
+
+#[cfg(target_os = "macos")]
+pub fn time_since_left_mouse_up() -> Option<std::time::Duration> {
+    let seconds = unsafe {
+        CGEventSourceSecondsSinceLastEventType(
+            K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE,
+            K_CG_EVENT_LEFT_MOUSE_UP,
+        )
+    };
+    std::time::Duration::try_from_secs_f64(seconds).ok()
 }
 
 #[cfg(target_os = "macos")]

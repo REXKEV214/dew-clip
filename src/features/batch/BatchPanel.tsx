@@ -8,9 +8,10 @@ import { entryKey, isTextEntry, type EntryKey } from "../../shared/lib/clipboard
 import { useImageThumbnail, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { showNativeMenu, type NativeMenuItem } from "../../shared/lib/nativeMenu";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
-import { buildBatchSegments, DEFAULT_CONNECTOR, CONNECTORS, type ConnectorId } from "./joinBatch";
+import { DEFAULT_CONNECTOR, CONNECTORS, type ConnectorId } from "./joinBatch";
 import { selectionCountText } from "./batchSelection";
-import { CONTENT_UNAVAILABLE } from "../app/usePasteActions";
+import { batchStopMessage, type BatchPasteResult } from "../app/pasteNotices";
+import { copyOnlyFailureMessage } from "../app/usePasteActions";
 
 interface BatchPanelProps {
   t: Translate;
@@ -29,7 +30,8 @@ interface BatchPanelProps {
   onRemove: (item: ClipboardEntry) => void;
   deleteAfterPaste: boolean;
   moveToTopAfterPaste: boolean;
-  onPasteFailed: (error: unknown) => void;
+  onPasteFailed: (error: unknown, retry?: (missing: string[]) => void) => void;
+  onNotice: (message: string) => void;
   onStartSequential: (entries: EntryKey[]) => Promise<void>;
   onClose: () => void;
 }
@@ -131,6 +133,7 @@ const BatchPanel = ({
   deleteAfterPaste,
   moveToTopAfterPaste,
   onPasteFailed,
+  onNotice,
   onStartSequential,
   onClose,
 }: BatchPanelProps) => {
@@ -164,32 +167,35 @@ const BatchPanel = ({
     );
   };
 
-  const paste = async () => {
+  const runAction = async (action: "paste" | "copy" | "sequential", confirmedMissing?: string[]) => {
     onPastingChange?.(true);
     setPasting(true);
     try {
-      // The list holds a shortened copy of long entries: without every full
-      // text nothing is pasted (nor deleted after paste).
-      const full = await Promise.all(
-        localOrder.map(async (item) => ({
-          id: item.id,
-          contentType: item.content_type,
-          text: isTextEntry(item.content_type)
-            ? await invoke<string>("get_clipboard_content", { ...entryKey(item) }).catch((error) => {
-                throw new Error(`${CONTENT_UNAVAILABLE}: ${String(error)}`);
-              })
-            : "",
-        }))
-      );
-      await invoke("paste_batch", {
-        segments: buildBatchSegments(full, connector),
-        sources: localOrder.map(entryKey),
-        deleteAfterUse: deleteAfterPaste,
+      const sources = localOrder.map(entryKey);
+      if (action === "sequential") {
+        await onStartSequential(sources);
+        return;
+      }
+      const selection = { sources, connector: CONNECTORS[connector] };
+      if (action === "copy") {
+        await invoke("copy_batch", selection);
+        onClose();
+        onNotice(t("batch_copied"));
+        return;
+      }
+      const result = await invoke<BatchPasteResult>("paste_batch", {
+        ...selection,
+        confirmedMissing,
+        deleteAfterUse: deleteAfterPaste && !confirmedMissing,
         moveToTop: moveToTopAfterPaste,
       });
+      const stopped = batchStopMessage(result, t);
+      if (stopped) return onNotice(stopped);
       onClose();
     } catch (error) {
-      onPasteFailed(error);
+      if (action === "copy") onNotice(copyOnlyFailureMessage(error, t));
+      else if (action === "sequential") onPasteFailed(error);
+      else onPasteFailed(error, (missing) => void runAction("paste", missing));
     } finally {
       onPastingChange?.(false);
       setPasting(false);
@@ -198,18 +204,8 @@ const BatchPanel = ({
 
   const countText = selectionCountText(t, items.length, hasMore, allVisibleSelected);
   const busy = pasting || deleting;
-  const startSequential = async () => {
-    onPastingChange?.(true);
-    setPasting(true);
-    try {
-      await onStartSequential(localOrder.map(entryKey));
-    } catch (error) {
-      onPasteFailed(error);
-    } finally {
-      onPastingChange?.(false);
-      setPasting(false);
-    }
-  };
+  const textOnly = localOrder.every((item) => isTextEntry(item.content_type));
+  const copyHint = textOnly ? undefined : t("batch_copy_text_only");
 
   return (
     <div className="side-panel-body">
@@ -252,14 +248,27 @@ const BatchPanel = ({
         </div>
       </div>
       <div className="panel-actions batch-panel-actions">
-        <button
-          type="button"
-          className="glass-button batch-sequential-button"
-          disabled={localOrder.length === 0 || busy}
-          onClick={() => void startSequential()}
-        >
-          {t("sequential_from_batch")}
-        </button>
+        <div className="batch-secondary-actions">
+          <button
+            type="button"
+            className="glass-button batch-sequential-button"
+            disabled={localOrder.length === 0 || busy}
+            onClick={() => void runAction("sequential")}
+          >
+            {t("sequential_from_batch")}
+          </button>
+          <span title={copyHint}>
+            <button
+              type="button"
+              className="glass-button batch-copy-button"
+              title={copyHint}
+              disabled={!textOnly || localOrder.length === 0 || busy}
+              onClick={() => void runAction("copy")}
+            >
+              {t("batch_copy")}
+            </button>
+          </span>
+        </div>
         <button
           type="button"
           className="glass-button is-danger is-compact batch-delete-button"
@@ -283,7 +292,7 @@ const BatchPanel = ({
           type="button"
           className="glass-button is-primary"
           disabled={localOrder.length === 0 || busy}
-          onClick={() => void paste()}
+          onClick={() => void runAction("paste")}
         >
           {t("batch_paste_action")}
         </button>
