@@ -605,6 +605,24 @@ fn extract_first_image_data_url_from_html_accepts_static_png_data_url() {
 }
 
 #[test]
+fn captured_image_urls_keep_default_paths_and_escape_only_unsafe_characters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("source.png");
+    fs::write(&input, include_bytes!("../../../../icons/tray-icon.png")).unwrap();
+    let html = format!("<img src='{}'>", file_url_for(&input));
+    for (folder, expected) in [
+        ("Library/Application Support/io.github.rexkev214.dewclip", "Library/Application Support/io.github.rexkev214.dewclip"),
+        ("John's SSD/中文 %20#?\"<>&", "John%27s SSD/中文 %2520%23%3F%22%3C%3E%26"),
+    ] {
+        let mut pending = crate::database::PendingAttachments::default();
+        let saved = super::process_local_images_in_html(&html, &tmp.path().join(folder), &mut pending);
+        let path = &pending.paths()[0];
+        assert_eq!(saved, format!("<img src='{}'>", file_url_for(path).replace(folder, expected)));
+        assert!(super::embed_local_images(&saved).contains("data:image/png;"));
+    }
+}
+
+#[test]
 fn local_images_respect_encoded_and_literal_separators_before_url_parameters() {
     let path = create_test_png_file("图片#1.png");
     let url = file_url_for(&path);

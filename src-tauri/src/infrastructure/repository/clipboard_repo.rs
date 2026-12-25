@@ -4,7 +4,7 @@ use crate::database::{
 };
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::infrastructure::encryption;
-use crate::services::clipboard::file_names_match;
+use crate::services::clipboard::{fallback_payload_to_path, file_names_match};
 use rusqlite::{params, OptionalExtension};
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -455,36 +455,6 @@ impl SqliteClipboardRepository {
         None
     }
 
-    fn fallback_payload_to_path(payload: &str) -> Option<PathBuf> {
-        let value = payload.trim();
-        if value.is_empty() || value.starts_with("data:image/") {
-            return None;
-        }
-
-        let path_raw = if value.starts_with("file://") {
-            value.trim_start_matches("file://")
-        } else {
-            value
-        };
-
-        let path_without_drive_prefix =
-            if path_raw.starts_with('/') && path_raw.chars().nth(2) == Some(':') {
-                &path_raw[1..]
-            } else {
-                path_raw
-            };
-
-        let decoded_path = decode(path_without_drive_prefix)
-            .map(|p| p.into_owned())
-            .unwrap_or_else(|_| path_without_drive_prefix.to_string());
-
-        if decoded_path.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(decoded_path))
-        }
-    }
-
     fn collect_attachment_paths_for_cleanup(
         &self,
         content_raw: &str,
@@ -533,7 +503,7 @@ impl SqliteClipboardRepository {
 
         if let Some(html) = html {
             if let Some(payload) = Self::extract_rich_image_fallback_payload(html) {
-                if let Some(path) = Self::fallback_payload_to_path(&payload) {
+                if let Some(path) = fallback_payload_to_path(&payload, &is_file) {
                     if owned(&path) {
                         paths.insert(path);
                     }
@@ -554,7 +524,7 @@ impl SqliteClipboardRepository {
                     .build().convert(html).map_err(|e| e.to_string())?;
                 for source in attributes.lock().unwrap().iter() {
                     if let Some(path) = crate::services::clipboard::resolve_local_image_src_path(source.trim(), &is_file)
-                        .or_else(|| Self::fallback_payload_to_path(source))
+                        .or_else(|| fallback_payload_to_path(source, &is_file))
                     {
                         if owned(&path) {
                             paths.insert(path);

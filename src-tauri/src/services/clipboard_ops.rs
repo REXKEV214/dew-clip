@@ -22,7 +22,6 @@ use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
-use urlencoding::decode;
 
 pub mod batch;
 pub mod paste_format;
@@ -78,21 +77,8 @@ fn resolve_rich_image_fallback_bytes(payload: &str) -> Option<Vec<u8>> {
         return general_purpose::STANDARD.decode(b64_data).ok();
     }
 
-    let path_raw = if value.starts_with("file://") {
-        value.trim_start_matches("file://")
-    } else {
-        value
-    };
-
-    let decoded_path = decode(path_raw)
-        .map(|p| p.into_owned())
-        .unwrap_or_else(|_| path_raw.to_string());
-
-    if decoded_path.is_empty() {
-        return None;
-    }
-
-    std::fs::read(decoded_path).ok()
+    let path = crate::services::clipboard::fallback_payload_to_path(value, std::path::Path::is_file)?;
+    std::fs::read(path).ok()
 }
 
 fn rich_image_mime_from_bytes(bytes: &[u8]) -> &'static str {
@@ -1497,6 +1483,20 @@ mod paste_flow_tests {
 #[cfg(test)]
 mod tests {
     use super::current_entry_file;
+
+    #[test]
+    fn fallback_file_paths_prefer_literal_percent_sequences_then_decode_old_addresses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let literal = tmp.path().join("满%20减.png");
+        let decoded = tmp.path().join("满 减.png");
+        let bytes = include_bytes!("../../icons/tray-icon.png");
+        std::fs::write(&literal, bytes).unwrap();
+        image::RgbImage::new(1, 1).save(&decoded).unwrap();
+        let read = || super::resolve_rich_image_fallback_bytes(literal.to_str().unwrap()).unwrap();
+        assert_eq!(read(), bytes.as_slice());
+        std::fs::remove_file(literal.as_path()).unwrap();
+        assert_eq!(read(), std::fs::read(decoded).unwrap());
+    }
 
     #[test]
     fn a_table_keeps_its_html_and_its_separate_pasteboard_image() {

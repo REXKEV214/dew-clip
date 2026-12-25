@@ -175,18 +175,11 @@ fn repair_attachment_path(content: Option<&mut String>, html: Option<&mut String
         }
     }
     if let Some(html) = html {
-        for (from, to) in super::super::data_directory::path_replacements(old, current) {
-            // 同一篇富文本里也可能有同名前缀的图片。只替换完整路径，保留网址参数和图片标记。
-            let ranges: Vec<_> = html.rmatch_indices(&from).filter_map(|(start, text)| {
-                let end = start + text.len();
-                let suffix = html[end..].trim_start();
-                (suffix.starts_with(['"', '\'', '?', '#', '>']) || suffix.starts_with("-->"))
-                    .then_some(start..end)
-            }).collect();
-            for range in ranges {
-                html.replace_range(range, &to);
-            }
-        }
+        let file_end = |suffix: &str| {
+            let suffix = suffix.trim_start();
+            suffix.starts_with(['"', '\'', '?', '#', '>']) || suffix.starts_with("-->")
+        };
+        *html = super::super::data_directory::rewrite_text(html, old, current, file_end);
     }
 }
 
