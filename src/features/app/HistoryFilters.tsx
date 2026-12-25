@@ -203,7 +203,7 @@ export default function HistoryFilters({ filters, locale, t, children }: FilterP
     <AppModal open={open} onClose={close} ariaLabel={t("history_filters")}
       overlayClassName="history-filter-overlay" panelClassName="history-filter-panel" panelStyle={position}>
       <div className="modal-panel-header">
-        <h2 className="modal-title">{t("history_source")}</h2>
+        <h2 className="modal-title">{t("history_filters")}</h2>
         <button type="button" className="icon-button" aria-label={t("close")} onClick={close}><X size={15} /></button>
       </div>
       <SourcePicker filters={filters} t={t} />

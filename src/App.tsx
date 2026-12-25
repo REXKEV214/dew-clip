@@ -692,7 +692,6 @@ const App = () => {
                   ref={searchRef}
                   t={t}
                   liveSearch={liveSearch}
-                  settled={settled}
                   onClear={clearSearch}
                 />
               </HistoryFilters>

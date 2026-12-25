@@ -157,7 +157,7 @@ export function PreviewContent({ ref, t, entry, query = "", onSelection, text }:
       <div className="panel-title" onMouseDown={startWindowDrag}>
         <h2>{t("preview_title")}</h2>
         {count > 0 && <div className="preview-navigation" onMouseDown={event => event.preventDefault()}>
-          <span aria-live="polite">{index + 1}/{more ? t("preview_at_least").replace("{count}", String(count)) : count}</span>
+          <span aria-live="polite">{index + 1}/{count}{more && "+"}</span>
           <button className="icon-button" disabled={count === 1} aria-label={previous} title={`${previous}  ⇧⌘G`}
             onClick={() => move(-1)}><ChevronUp size={16} /></button>
           <button className="icon-button" disabled={count === 1} aria-label={next} title={`${next}  ⌘G`}

@@ -161,7 +161,6 @@ const Harness = ({
           t={t}
           liveSearch={search}
           onClear={search.clear}
-          settled={settled}
         /></Profiler>
       </HistoryFilters>
       {profile && <>
@@ -1168,16 +1167,22 @@ test("badges stay hidden outside the main search and disappear when a dialog ope
 });
 
 describe("live search", () => {
-  test("empty focused search has its normal border, no close button and no shortcut hint", () => {
+  test("only the clear button appears and it stays in place while the query changes", () => {
     mount();
     expect(document.activeElement).toBe(input());
     expect(host.querySelector(".searchbox.is-active")).toBeNull();
-    expect(host.querySelector('[aria-label="Close search"]')).toBeNull();
+    const buttons = () => host.querySelectorAll(".searchbox button");
+    expect(buttons()).toHaveLength(0);
     expect(host.querySelector(".search-shortcut")).toBeNull();
-    edit("notes");
+    edit("昨天");
+    const clear = host.querySelector(".searchbox-clear");
+    expect(clear?.getAttribute("aria-label")).toBe("Clear search");
+    expect(buttons()).toHaveLength(1);
+    edit("昨天第一次复制");
     advance(150);
     expect(host.querySelector(".searchbox.is-active")).not.toBeNull();
-    expect(host.querySelector('[aria-label="Close search"]')).not.toBeNull();
+    expect(buttons()).toHaveLength(1);
+    expect(buttons()[0]).toBe(clear);
     edit("");
     act(() => input().blur());
     expect(host.querySelector(".search-shortcut")).not.toBeNull();
@@ -1201,15 +1206,12 @@ describe("live search", () => {
     expect(applied()).toBe("");
   });
 
-  test("the button flushes a new term and collapses the settled search", () => {
+  test("submitting the form applies the draft and clearing it keeps input focus", () => {
     mount();
     edit("notes");
-    const submit = host.querySelector<HTMLButtonElement>(".searchbox-button")!;
-    expect(submit.getAttribute("aria-label")).toBe("Search");
-    act(() => submit.form!.requestSubmit(submit));
+    act(() => input().form!.requestSubmit());
     expect(applied()).toBe("notes");
-    expect(submit.getAttribute("aria-label")).toBe("Close search");
-    act(() => submit.click());
+    act(() => host.querySelector<HTMLButtonElement>(".searchbox-clear")!.click());
     expect([input().value, applied()]).toEqual(["", ""]);
     expect(document.activeElement).toBe(input());
   });

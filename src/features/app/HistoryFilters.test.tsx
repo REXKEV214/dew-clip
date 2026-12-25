@@ -25,7 +25,7 @@ function Toolbar() {
   const { selection } = useHistorySelection(history.items, history.query, history.readyForViewport, false);
   return <>
     <HistoryFilters filters={{ ...filters, sources }} t={t} locale="zh">
-      <HistorySearchBox t={t} liveSearch={liveSearch} onClear={liveSearch.clear} settled />
+      <HistorySearchBox t={t} liveSearch={liveSearch} onClear={liveSearch.clear} />
     </HistoryFilters>
     <output>{history.query}</output>
     {filters.isFiltering && <ClipboardList t={t} loaded searching onShowAll={liveSearch.clear}
@@ -68,6 +68,7 @@ test("choose a source by keyboard, apply a date immediately, Escape closes only 
   try {
     const initial = query();
     click(".history-filter-trigger");
+    expect(document.querySelector(".history-filter-panel .modal-title")?.textContent).toBe("筛选记录");
     const field = document.querySelector<HTMLInputElement>('[role="combobox"]')!;
     const options = document.querySelectorAll('[role="option"]');
     expect([...options].map((option) => option.querySelector("span")?.textContent)).toEqual(["备忘录", "微信"]);
@@ -91,6 +92,7 @@ test("choose a source by keyboard, apply a date immediately, Escape closes only 
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.querySelector(".history-filter-trigger")?.getAttribute("aria-pressed")).toBe("true");
     expect([...document.querySelectorAll(".history-chip")].map((chip) => chip.textContent)).toEqual(["微信", "首次记录：上周"]);
+    expect(document.querySelector(".history-chip")?.getAttribute("aria-label")).toBe("移除筛选条件「微信」");
     click(".history-chip");
     expectSearchFocus();
     expect(query()[2].sourceKey).toBeUndefined();

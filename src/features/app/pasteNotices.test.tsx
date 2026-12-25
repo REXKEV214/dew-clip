@@ -21,13 +21,23 @@ test("denied pastes distinguish a copied item from an untouched batch or queue",
     expect(pastePermissionError("[validation] paste_target_copied", t)).toBe(t("paste_target_copied"));
     expect(pastePermissionError("[validation] paste_target_denied", t)).toBe(t("paste_target_denied"));
     expect(pastePermissionError("[validation] paste_target_changed", t)).toBeNull();
-    const denied = targetPermissionNotice(t, "Notes");
-    expect(denied).toContain("Notes");
+    const denied = targetPermissionNotice(t, "备忘录");
+    expect(denied).toContain("备忘录");
     expect(denied).not.toContain("⌘V");
-    expect(pastePermissionError("[validation] paste_target_denied Notes", t)).toBe(denied);
-    const stopped = { sent: 1, total: 3, stopReason: "paste_target_denied", blockedApp: "Notes" } as const;
-    expect(batchStopMessage(stopped, t)).toBe(denied + " " + t("batch_stopped_one"));
+    expect(pastePermissionError("[validation] paste_target_denied 备忘录", t)).toBe(denied);
+    const stopped = { sent: 1, total: 3, stopReason: "paste_target_denied", blockedApp: "备忘录" } as const;
+    expect(batchStopMessage(stopped, t)).toBe(denied + (t === zh ? "" : " ") + t("batch_stopped_one"));
   }
+});
+
+test("a batch adds missing punctuation and reports the commands already sent", () => {
+  const permission = { sent: 0, total: 3, stopReason: "accessibility_permission_required" } as const;
+  expect(batchStopMessage(permission, zh)).toBe("请在系统设置中允许 DewClip 自动粘贴。没有粘贴。");
+  expect(batchStopMessage(permission, en)).toBe("Allow DewClip to paste automatically in System Settings. Nothing was pasted.");
+
+  const failed = { sent: 2, total: 3, stopReason: "paste_keystroke_failed" } as const;
+  expect(batchStopMessage(failed, zh)).toBe("粘贴按键没能发出。已发送 2 次粘贴，其余没有粘贴。");
+  expect(batchStopMessage(failed, en)).toBe("Couldn’t send the paste keystroke. Sent 2 paste commands. The rest were skipped.");
 });
 
 test.each([
@@ -39,7 +49,7 @@ test.each([
   expect(batchStopMessage(switched, zh)).toBe("目标应用已切换，" + chinese);
   expect(batchStopMessage(switched, en)).toBe("The target app changed. " + english);
   const changed = { sent, total: 5, stopReason: "clipboard_changed_during_paste" } as const;
-  expect(batchStopMessage(changed, zh)).toBe(zh(changed.stopReason) + " " + chinese);
+  expect(batchStopMessage(changed, zh)).toBe(zh(changed.stopReason) + chinese);
   expect(batchStopMessage(changed, en)).toBe(en(changed.stopReason) + " " + english);
 });
 

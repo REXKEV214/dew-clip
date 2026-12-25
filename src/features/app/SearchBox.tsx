@@ -1,5 +1,5 @@
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
-import { ChevronLeft, CornerDownLeft, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import type { Translate } from "../../shared/types";
 import { useLiveSearchDraft, type LiveSearchController } from "../../shared/hooks/useLiveSearch";
 
@@ -24,11 +24,10 @@ interface SearchBoxProps {
   onClear: () => void;
   onCompositionStart: () => void;
   onCompositionEnd: (value: string) => void;
-  pending: boolean;
 }
 
 const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
-  t, value, onChange, onSubmit, onClear, onCompositionStart, onCompositionEnd, pending,
+  t, value, onChange, onSubmit, onClear, onCompositionStart, onCompositionEnd,
 }, ref) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [focused, setFocused] = useState(false);
@@ -39,7 +38,6 @@ const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
     focus: selection => focusSearchInput(inputRef.current, selection),
   }), []);
 
-  const canCollapse = active && !pending;
   const clear = () => {
     onClear();
     inputRef.current?.focus();
@@ -50,7 +48,7 @@ const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
       className={`searchbox${active ? " is-active" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (pending) onSubmit(value);
+        onSubmit(value);
       }}
     >
       <span className="searchbox-icon" aria-hidden="true">
@@ -85,19 +83,6 @@ const SearchBox = forwardRef<SearchBoxHandle, SearchBoxProps>(({
           <X size={12} />
         </button>
       )}
-      <button
-        type={canCollapse ? "button" : "submit"}
-        className="searchbox-button"
-        tabIndex={active ? 0 : -1}
-        aria-label={canCollapse ? t("search_close") : label}
-        title={canCollapse ? t("search_close") : undefined}
-        // Keeps the input focused, so the box doesn't start closing mid-click.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={canCollapse ? clear : undefined}
-      >
-        {canCollapse ? <ChevronLeft size={14} /> : <CornerDownLeft size={14} />}
-        {canCollapse ? t("search_close") : label}
-      </button>
       {!active && !focused && <kbd className="search-shortcut" aria-hidden="true">⌘ F</kbd>}
     </form>
   );
@@ -111,9 +96,8 @@ export default SearchBox;
 export const HistorySearchBox = forwardRef<SearchBoxHandle, {
   t: Translate;
   liveSearch: LiveSearchController;
-  settled: boolean;
   onClear: () => void;
-}>(({ t, liveSearch, settled, onClear }, ref) => {
+}>(({ t, liveSearch, onClear }, ref) => {
   const draft = useLiveSearchDraft(liveSearch);
   return (
     <SearchBox
@@ -125,7 +109,6 @@ export const HistorySearchBox = forwardRef<SearchBoxHandle, {
       onClear={onClear}
       onCompositionStart={liveSearch.startComposition}
       onCompositionEnd={liveSearch.endComposition}
-      pending={draft.trim() !== liveSearch.search || !settled}
     />
   );
 });

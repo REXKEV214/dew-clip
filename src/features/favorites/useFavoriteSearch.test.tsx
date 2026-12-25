@@ -199,7 +199,7 @@ function Panels() {
   actions = useFavoriteActions({ t, pushToast, requestRemoval, editItem: main.edit, ...pasteCallbacks });
   previewActions = usePreviewActions({ preview, panels, t, pushToast, ...pasteCallbacks });
   return <>
-    <HistorySearchBox t={t} liveSearch={liveSearch} settled onClear={liveSearch.clear} />
+    <HistorySearchBox t={t} liveSearch={liveSearch} onClear={liveSearch.clear} />
     {main.matches?.top.map((item, index) => (
       <FavoriteSearchResult key={item.id} item={item} t={t} index={index} count={main.matches!.count}
         query={search} noHistory selected={index === 0} shortcutNumber={index + 1}

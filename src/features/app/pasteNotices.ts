@@ -1,3 +1,4 @@
+import { joinSentences } from "../../shared/lib/errorMessage";
 import type { ConfirmDialogState, Translate } from "../../shared/types";
 
 export interface BatchPasteResult {
@@ -29,9 +30,10 @@ export function batchStopMessage({ sent, stopReason, blockedApp }: BatchPasteRes
   const suffix = sent === 0 ? "_none" : sent === 1 ? "_one" : "";
   const message = t(key + suffix).replace("{sent}", String(sent));
   if (stopReason === "paste_target_changed") return message;
-  if (stopReason === "paste_target_denied") return targetPermissionNotice(t, blockedApp ?? "") + " " + message;
-  const reason = stopReason === "accessibility_permission_required" ? "sequential_permission_hint" : stopReason;
-  return t(reason) + " " + message;
+  if (stopReason === "paste_target_denied") return joinSentences(t, targetPermissionNotice(t, blockedApp ?? ""), message);
+  const reason = stopReason === "accessibility_permission_required" ? "sequential_permission_hint"
+    : stopReason === "paste_keystroke_failed" ? "batch_keystroke_failed" : stopReason;
+  return joinSentences(t, t(reason), message);
 }
 
 const PARTIAL_FILES = "[validation] files_partially_missing ";
