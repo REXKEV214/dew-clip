@@ -1052,7 +1052,7 @@ const en: Record<TranslationKey, string> = {
   glass_tinted: "Tinted",
 
   persistent_storage: "Keep History",
-  persistent_hint: "When off, new items are kept only until you quit.",
+  persistent_hint: "When off, new items are normally kept only until you quit.",
   delete_after_paste: "Delete After Paste",
   delete_after_paste_hint: "Normal items are removed after pasting; pinned items stay.",
   move_to_top_after_paste: "Move to Top After Paste",
