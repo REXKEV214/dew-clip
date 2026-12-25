@@ -19,7 +19,7 @@ English · [简体中文](README.zh-CN.md)
 ### History & Search
 - **Automatic multi-type capture**: Records plain text, rich text (including large preview images and RTF), code, links, images (including HEIC), and copied files or videos, showing source app icons and timestamps. Identical copies merge automatically (rich text with different HTML formatting is kept separately), and images copied from Finder keep their original file name and paste as both a file and an image. When DewClip recognizes that a text-selection tool such as Doubao copied the highlighted words and quickly restored your clipboard, it ignores the change: nothing is added to history, no notice appears and the original item keeps its source.
 - **Type to search**: Open the panel and start typing. DewClip searches text, file and video names, source apps and text extracted from images. Separate words with spaces to match all of them across fields. Matches are highlighted and pinned items stay first. When the match is far into a long text or inside an image, the card shows that passage. Up to three matching favorites appear above history. Select them with the arrow keys and paste with Return. They are hidden while you filter by app or date.
-- **Filter by type, source app and date**: Use the type tabs to narrow the results. The filter button beside the search box picks a source app and a date (today, yesterday, last 7 days, last week, last 30 days or a custom range), by **Date copied** or **Date first saved**. From 1.6.0 on, with **Keep History** on, content copied from several apps can be found under each of them; **Date first saved** looks only at the app it was first copied from. If there are no matches, the list offers **Clear filters** or **Show all history**. Finishing a paste or a batch paste clears the search, the app and the date.
+- **Filter by type, source app and date**: Use the type tabs to narrow the results. The filter button beside the search box picks a source app and a date (today, yesterday, last 7 days, last week, last 30 days or a custom range), by **Date copied** or **Date first saved**. From 1.6.0 on, with **Keep History** on, content copied from several apps can be found under each of them; **Date first saved** looks only at the app it was first copied from. If there are no matches, the list offers **Clear filters** or **Show all history**. Finishing a paste or a batch paste clears the search, the app and the date. While the window is pinned they stay, so you can keep pasting from the same results; they clear when you close it.
 - **Instant & sticky side-panel preview**: Hover or select a history card or favorite and tap <kbd>Space</kbd> to keep the preview open (tap <kbd>Space</kbd> again or press <kbd>Esc</kbd> to close), or hold <kbd>Space</kbd> and release to close. Previews show full text, original images with recognized OCR text (for history images), videos, and full file lists with paths for multi-file copies. While you search, the preview highlights up to 500 matches and jumps to the first one. Select part of the text to paste or copy only that part.
 
 ### Fast Paste, Batch & Sequential Paste
@@ -45,7 +45,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Installation
 
-Download `DewClip_1.6.0.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
+Download `DewClip_1.6.1.dmg` (Apple silicon) from [GitHub Releases](https://github.com/REXKEV214/dew-clip/releases/latest).
 
 1. Open the `.dmg` and drag `DewClip.app` into **Applications**.
 2. Launch DewClip from **Applications**.
@@ -122,11 +122,11 @@ DewClip has no accounts, no analytics, and no cloud sync. It only connects to th
 <details>
 <summary><strong>How do I update DewClip?</strong></summary>
 
-**Updating to 1.6.0 from 1.2.0 or later**
+**Updating to 1.6.1 from 1.2.0 or later**
 
-DewClip 1.2.0 and later download the update in the background. Click **Install and Reopen** when prompted. DewClip 1.6.0 uses the same signing certificate and keeps your history, favorites and settings. The database stays at schema version 21, and 1.5.0 can still open it.
+DewClip 1.2.0 and later download the update in the background. Click **Install and Reopen** when prompted. DewClip 1.6.1 uses the same signing certificate and keeps your history, favorites and settings. The database stays at schema version 21, and 1.5.0 can still open it.
 
-- **Sources and dates of older items**: On first launch, 1.6.0 adds copy times and sources to existing items for the new filters. Earlier versions kept only the time an item was first saved and its latest source, so items copied several times get part of this information. Some of them may be missing from, or wrongly included in, a filter that combines an app and a date.
+- **Sources and dates of older items**: The first time you open 1.6.0 or later, DewClip adds copy times and sources to existing items for the new filters. Earlier versions kept only the time an item was first saved and its latest source, so items copied several times get part of this information. Some of them may be missing from, or wrongly included in, a filter that combines an app and a date.
 
 - **Wake shortcut update**: If your saved wake shortcut is the previous default <kbd>⌥</kbd> <kbd>Z</kbd>, updating from 1.2.0 or 1.3.x changes it once to <kbd>⌃</kbd> <kbd>Z</kbd> (skipped if Sequential Paste already uses <kbd>⌃</kbd> <kbd>Z</kbd>; custom shortcuts stay as they are). Because <kbd>⌃</kbd> <kbd>Z</kbd> is registered globally, it intercepts `Ctrl+Z` in apps such as Terminal (job suspension). If you prefer <kbd>⌥</kbd> <kbd>Z</kbd> or another combination, change it in **Settings → General**—DewClip will not change it again.
 - **First-run orphan attachment cleanup**: On its first launch after upgrading (and daily thereafter), DewClip removes files in `attachments/` that are older than 24 hours and no longer referenced by any history entry or favorite.
@@ -134,7 +134,7 @@ DewClip 1.2.0 and later download the update in the background. Click **Install a
 
 **Updating manually (from a DMG, or from 1.0.x / 1.1.x)**
 
-Download `DewClip_1.6.0.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
+Download `DewClip_1.6.1.dmg`, quit DewClip, and drag the new `DewClip.app` into **Applications** to replace the old one (1.0.x and 1.1.x do not have in-app downloads; upgrading from them also requires re-granting Accessibility permission once). If you are upgrading from 1.2.0 or earlier, open DewClip once before restarting your Mac so the **Launch at Login** move completes—otherwise it will not start at that one login. Your clipboard history, favorites, and settings are preserved.
 
 **How in-app updates work**
 
