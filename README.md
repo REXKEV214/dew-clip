@@ -25,7 +25,7 @@ English · [简体中文](README.zh-CN.md) · [User Guide](docs/guide.md) · [Ch
 
 </div>
 
-Press <kbd>⌃</kbd> <kbd>Z</kbd> in any app and start typing. DewClip searches the text, links, code, images, files, and videos you have copied. Text inside images is recognized on your Mac in Simplified Chinese, Traditional Chinese, and English, so you can search screenshots or extract their text with **Paste as Text**. Press <kbd>↩</kbd> to paste back where you were working.
+Press <kbd>⌥</kbd> <kbd>Z</kbd> in any app and start typing. DewClip searches the text, links, code, images, files, and videos you have copied. Text inside images is recognized on your Mac in Simplified Chinese, Traditional Chinese, and English, so you can search screenshots or extract their text with **Paste as Text**. Press <kbd>↩</kbd> to paste back where you were working.
 
 ## Highlights
 
@@ -103,7 +103,7 @@ New releases download in the background from GitHub and are installed only when 
 
 | Action | Shortcut |
 | --- | --- |
-| Open or hide DewClip | <kbd>⌃</kbd> <kbd>Z</kbd> |
+| Open or hide DewClip | <kbd>⌥</kbd> <kbd>Z</kbd> |
 | Paste / paste as plain text | <kbd>↩</kbd> / <kbd>⇧</kbd> <kbd>↩</kbd> |
 | Paste one of the first nine items | <kbd>⌘</kbd> <kbd>1</kbd>–<kbd>⌘</kbd> <kbd>9</kbd> |
 | Preview | <kbd>Space</kbd>, or <kbd>⌘</kbd> <kbd>Y</kbd> while searching |
@@ -112,7 +112,7 @@ New releases download in the background from GitHub and are installed only when 
 | Paste the next item in the queue | <kbd>⌥</kbd> <kbd>V</kbd> |
 | Undo a history deletion (within one minute) | <kbd>⌘</kbd> <kbd>Z</kbd> |
 
-<kbd>⌃</kbd> <kbd>Z</kbd> is registered globally. While DewClip is running, pressing `Ctrl+Z` in Terminal will no longer suspend a foreground program. You can change the shortcut in **Settings → General**. [All shortcuts](docs/guide.md#keyboard-shortcuts)
+<kbd>⌥</kbd> <kbd>Z</kbd> is registered globally, so it no longer toggles word wrap in VS Code while DewClip is running. You can change the shortcut in **Settings → General**. Updating DewClip keeps the shortcut you already have. [All shortcuts](docs/guide.md#keyboard-shortcuts)
 
 ## Help and feedback
 

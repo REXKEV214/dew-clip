@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.2 — 2026-12-25
+
+New installs now open DewClip with `⌥Z` instead of `⌃Z`, leaving `Ctrl+Z` free to suspend programs in Terminal. Updating keeps the shortcut you have. If you are updating from 1.5.0 or earlier, you also get everything in [1.6.0](https://github.com/REXKEV214/dew-clip/releases/tag/v1.6.0): type to search, filter by app and date, undo a deletion for one minute, and more.
+
+### Changed
+
+- **New default shortcut**: New installs and **Restore Defaults** use `⌥Z`. When set to `⌥Z`, it no longer toggles word wrap in VS Code while DewClip is running. You can change it in **Settings → General**.
+- **Your shortcut stays when you update**: This includes `⌃Z` from 1.4.0 to 1.6.1 and `⌥Z` from 1.3.x or earlier.
+
+### Updating
+
+- DewClip 1.2.0 and later can download this update in the background. Choose **Install and Reopen** when prompted. For a manual update on Apple silicon, download `DewClip_1.6.2.dmg`, quit DewClip and drag the app into Applications.
+- History, favorites and settings are kept. So is the Accessibility permission when you update from 1.2.0 or later.
+
 ## 1.6.1 — 2026-12-25
 
 Pasting from a pinned window no longer clears the search and filters, so you can paste several results in a row. If you are updating from 1.5.0 or earlier, you also get everything in [1.6.0](https://github.com/REXKEV214/dew-clip/releases/tag/v1.6.0): type to search, filter by app and date, undo a deletion for one minute, and more.
