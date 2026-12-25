@@ -426,8 +426,8 @@ pub(crate) const LEGACY_AUTOSTART_PENDING_KEY: &str = "app.autostart_pending";
 /// Retains the user's choice while login item cleanup is pending.
 pub const AUTOSTART_OFF_PENDING_KEY: &str = "app.autostart_off_pending";
 
-pub const DEFAULT_WAKE_HOTKEY: &str = "Ctrl+Z";
-pub(crate) const WAKE_HOTKEY_MIGRATED: &str = "app.wake_hotkey_migrated";
+pub const DEFAULT_WAKE_HOTKEY: &str = "Alt+Z";
+const WAKE_HOTKEY_MIGRATED: &str = "app.wake_hotkey_migrated";
 pub(crate) const RECORDING_PAUSE_KEY: &str = "app.recording_pause";
 pub(crate) const PASTE_FORMAT_RULES_KEY: &str = "app.paste_format_rules";
 
@@ -475,20 +475,11 @@ pub fn seed_defaults(conn: &Connection) -> Result<()> {
             [*key, *value],
         )?;
     }
-    let first_migration = conn.execute(
+    // 保留此标记，以免降级到 1.4.0 至 1.6.1 时把 Alt+Z 改成 Ctrl+Z。
+    conn.execute(
         "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, 'true')",
         [WAKE_HOTKEY_MIGRATED],
-    )? != 0;
-    if first_migration {
-        use crate::app::commands::hotkey_cmd::parse_shortcut;
-        let sequential = SqliteSettingsRepository::get_raw(conn, "app.sequential_hotkey")?;
-        if sequential.as_deref().and_then(parse_shortcut) != parse_shortcut(DEFAULT_WAKE_HOTKEY) {
-            conn.execute(
-                "UPDATE settings SET value = ?1 WHERE key = 'app.hotkey' AND value = 'Alt+Z'",
-                [DEFAULT_WAKE_HOTKEY],
-            )?;
-        }
-    }
+    )?;
     Ok(())
 }
 
