@@ -12,26 +12,27 @@ fn setup_test_db() -> Connection {
 }
 
 #[test]
-fn existing_shortcuts_migrate_once_without_overwriting_custom_or_conflicting_bindings() {
-    for (wake, sequential, expected) in [
-        ("Alt+Z", "Alt+V", "Ctrl+Z"),
-        ("Command+Y", "Alt+V", "Command+Y"),
-        ("Option+Z", "Alt+V", "Option+Z"),
-        ("", "Alt+V", ""),
-        ("Alt+Z", "Ctrl+Z", "Alt+Z"),
-        ("Alt+Z", "Control+KeyZ", "Alt+Z"),
-    ] {
-        let conn = setup_test_db();
-        conn.execute("DELETE FROM settings WHERE key = ?1", [WAKE_HOTKEY_MIGRATED]).unwrap();
-        conn.execute("UPDATE settings SET value = ?1 WHERE key = 'app.hotkey'", [wake]).unwrap();
-        conn.execute("UPDATE settings SET value = ?1 WHERE key = 'app.sequential_hotkey'", [sequential]).unwrap();
-        seed_defaults(&conn).unwrap();
-        let read_wake = || SqliteSettingsRepository::get_raw(&conn, "app.hotkey").unwrap().unwrap();
-        assert_eq!(read_wake(), expected);
-        conn.execute("UPDATE settings SET value = 'Alt+V' WHERE key = 'app.sequential_hotkey'", []).unwrap();
-        conn.execute("UPDATE settings SET value = 'Alt+Z' WHERE key = 'app.hotkey'", []).unwrap();
-        seed_defaults(&conn).unwrap();
-        assert_eq!(read_wake(), "Alt+Z");
+fn new_database_seeds_default_wake_shortcut_and_downgrade_marker() {
+    let conn = setup_test_db();
+    let setting = |key| SqliteSettingsRepository::get_raw(&conn, key).unwrap();
+    assert_eq!(setting("app.hotkey").as_deref(), Some("Alt+Z"));
+    assert_eq!(setting("app.wake_hotkey_migrated").as_deref(), Some("true"));
+}
+
+#[test]
+fn upgrade_adds_downgrade_marker_without_overwriting_saved_wake_shortcuts() {
+    for wake in ["Ctrl+Z", "Alt+Z", "Command+Y", ""] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clipboard.db");
+        let conn = Connection::open(&path).unwrap();
+        crate::infrastructure::repository::migrations::run_migrations(&conn).unwrap();
+        conn.execute("INSERT INTO settings VALUES ('app.hotkey', ?1)", [wake]).unwrap();
+        drop(conn);
+
+        let conn = init_db(path.to_str().unwrap()).unwrap();
+        let setting = |key| SqliteSettingsRepository::get_raw(&conn, key).unwrap();
+        assert_eq!(setting("app.hotkey").as_deref(), Some(wake));
+        assert_eq!(setting("app.wake_hotkey_migrated").as_deref(), Some("true"));
     }
 }
 

@@ -1,7 +1,5 @@
 use super::{failure, Result, ARCHIVE_ROOT, DB};
-use crate::database::{
-    has_sensitive_tag, is_managed_setting, is_sensitive_key, WAKE_HOTKEY_MIGRATED,
-};
+use crate::database::{has_sensitive_tag, is_managed_setting, is_sensitive_key};
 use crate::infrastructure::{
     encryption,
     repository::{clipboard_repo::SqliteClipboardRepository, migrations},
@@ -308,7 +306,7 @@ pub(super) fn merge_local(stage: &Path, active: &Path) -> Result<()> {
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
-        if internal(&key) && key != WAKE_HOTKEY_MIGRATED {
+        if internal(&key) {
             // 原样保留本机设置，损坏的暂停状态由启动时的暂停逻辑处理。
             let value = rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(1)?);
             tx.execute(

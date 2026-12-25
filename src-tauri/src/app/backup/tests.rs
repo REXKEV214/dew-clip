@@ -57,7 +57,7 @@ fn seed(root: &Path) -> Connection {
         VALUES ('file','documents/file.txt',1,1,1);
         INSERT INTO favorite_meta VALUES(1,1,'Title','[\"work\"]',1);
         INSERT INTO settings(key,value) VALUES('app.translate_openai_key','private-key'),('app.update_etag','old-machine');
-        UPDATE settings SET value='Alt+Z' WHERE key='app.hotkey';").unwrap();
+        UPDATE settings SET value='Ctrl+Z' WHERE key='app.hotkey';").unwrap();
     conn.execute(
         "INSERT INTO favorites(content_type,content,is_encrypted,sort_order,created_at,updated_at)
         VALUES ('file',?,1,2,2,2)",
