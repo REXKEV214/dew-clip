@@ -8,6 +8,32 @@ import { useOverlays } from "./useOverlays";
 
 const t = (key: string) => translations.zh[key as TranslationKey];
 
+test("the undo button, shortcut and menu share one pending request and can retry after failure", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const messages: string[] = [];
+  let controls: ReturnType<typeof useHistoryUndo>;
+  const Controls = () => {
+    controls = useHistoryUndo(t, message => messages.push(message), false);
+    return controls.notice && <HistoryUndo t={t} deletion={controls.notice} onUndo={controls.undo} />;
+  };
+  try {
+    flushSync(() => root.render(<Controls />));
+    flushSync(() => controls.recordDeletion({ undoId: 20, count: 3, expiresAt: Date.now() + 60_000 }));
+    const undo = host.querySelector("button")!;
+    // 没有原生窗口时，命令会异步失败。错误返回前的重复操作只应产生一条提示。
+    undo.click();
+    undo.click();
+    controls!.undoLatest();
+    controls!.menuItems()[0].action!();
+    await expect.poll(() => messages).toEqual([t("history_undo_failed")]);
+    controls!.undoLatest();
+    await expect.poll(() => messages).toEqual([t("history_undo_failed"), t("history_undo_failed")]);
+  } finally {
+    flushSync(() => root.unmount());
+  }
+});
+
 test("without history cards the undo button stays available for the rest of the deadline", () => {
   vi.useFakeTimers();
   const host = document.createElement("div");
