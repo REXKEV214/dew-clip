@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, test } from "vitest";
-import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows } from "./panelShows";
+import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows, createSearchReset } from "./panelShows";
 import { focusSearchInput } from "./SearchBox";
 import { hasOpenDialog } from "./useKeyboard";
 
@@ -93,6 +93,27 @@ test("reopening preserves a recent search and clears it after a long absence", (
   expect(clearSearchAfterLongHide(Date.now() - 60_000, () => form.reset())).toBe(false);
   expect(search.value).toBe("docker prod");
   expect(clearSearchAfterLongHide(Date.now() - 301_000, () => form.reset())).toBe(true);
+  expect(search.value).toBe("");
+});
+
+test("a pinned window keeps the search after pasting and clears it once when it closes", () => {
+  const form = document.createElement("form");
+  const search = form.appendChild(document.createElement("input"));
+  let pinned = true;
+  const reset = createSearchReset(() => pinned, () => form.reset());
+  search.value = "invoice";
+  reset.pasted();
+  reset.pasted();
+  expect(search.value).toBe("invoice");
+  pinned = false;
+  expect(search.value).toBe("invoice");
+  reset.hidden();
+  expect(search.value).toBe("");
+
+  search.value = "receipt";
+  reset.hidden();
+  expect(search.value).toBe("receipt");
+  reset.pasted();
   expect(search.value).toBe("");
 });
 
