@@ -173,6 +173,13 @@ pub fn clipboard_access() -> ClipboardAccess {
 static LAST_REQUEST_BY_APP: LazyLock<Mutex<HashMap<String, NaiveDate>>> =
     LazyLock::new(Default::default);
 
+pub(super) fn application_activated(bundle_id: &str) {
+    // 用户可能刚把目标应用加入「先询问」，允许下次粘贴再次请求。
+    if bundle_id == "com.apple.systempreferences" {
+        LAST_REQUEST_BY_APP.lock().unwrap().clear();
+    }
+}
+
 pub fn paste_route(bundle_id: Option<&str>) -> PasteRoute {
     let page = PermissionPage::current();
     let bundle_id = bundle_id.filter(|id| !id.trim().is_empty());
@@ -191,7 +198,7 @@ pub fn paste_route(bundle_id: Option<&str>) -> PasteRoute {
     checks.all = Some(options.check(options.all, false));
     if let (Some(false), Some(id)) = (checks.all, bundle_id) {
         checks.target = Some(options.check(&CFString::from_str(id), false));
-        if checks.target == Some(false) && checks.request_once_per_day(
+        if checks.target == Some(false) && checks.record_prompt_if_due(
             &mut LAST_REQUEST_BY_APP.lock().unwrap(), id, Local::now().date_naive(),
         ) {
             let id = id.to_owned();
@@ -338,6 +345,34 @@ pub fn send_command_v(key_code: u16, destination: EventDestination) -> bool {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_activating_system_settings_allows_another_prompt_today() {
+        let checks = PasteChecks {
+            page: PermissionPage::ProtectionOverride,
+            legacy_grant: false,
+            all: Some(false),
+            target: Some(false),
+            has_identifier: true,
+        };
+        let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let request = |id| checks.record_prompt_if_due(&mut LAST_REQUEST_BY_APP.lock().unwrap(), id, today);
+        let notes = "com.apple.Notes";
+        let mail = "com.apple.mail";
+        assert!(request(notes));
+        assert!(request(mail));
+        assert!(!request(notes));
+        application_activated("com.apple.Safari");
+        assert!(!request(notes));
+        assert!(!request(mail));
+        application_activated("com.apple.systempreferences");
+        assert!(request(notes));
+        assert!(!request(notes));
+        assert!(request(mail));
+        assert!(!request(mail));
+        application_activated("com.apple.systempreferences");
+        assert!(LAST_REQUEST_BY_APP.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn permission_prompt_matches_a_separately_created_string_key() {

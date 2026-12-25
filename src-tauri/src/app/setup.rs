@@ -40,7 +40,10 @@ fn register_macos_wake_handler(app_handle: AppHandle) {
         }) {
             crate::error!("[appearance] Could not schedule appearance refresh after wake: {error}");
         }
-        crate::services::recording_pause::check_expired_pause(&app_handle);
+        let pause_handle = app_handle.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::services::recording_pause::check_expired_pause(&pause_handle);
+        });
         updater::check_after_wake(app_handle.clone());
         tauri::async_runtime::spawn(crate::services::paste_queue::check_idle_after_wake(app_handle.clone()));
         let app_handle = app_handle.clone();

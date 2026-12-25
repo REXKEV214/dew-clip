@@ -1,7 +1,7 @@
 use crate::app::tray;
 use crate::database::{DbState, RECORDING_PAUSE_KEY};
 use crate::error::{AppError, AppResult};
-use crate::global_state::{MONITOR_PAUSE, PAUSE_USER};
+use crate::global_state::{MonitorPause, MONITOR_PAUSE, PAUSE_USER};
 use crate::infrastructure::repository::settings_repo::{
     SettingsRepository, SqliteSettingsRepository,
 };
@@ -127,7 +127,84 @@ impl UserPauseState {
     }
 }
 
-pub struct RecordingPause(Mutex<UserPauseState>);
+pub struct RecordingPause {
+    state: Mutex<UserPauseState>,
+    // 保存期间也要让菜单和面板读到已经生效的状态。
+    shown: Mutex<RecordingPauseStatus>,
+}
+
+impl RecordingPause {
+    fn new(state: UserPauseState) -> Self {
+        Self {
+            shown: Mutex::new(state.status),
+            state: Mutex::new(state),
+        }
+    }
+
+    fn shown(&self) -> RecordingPauseStatus {
+        *self.shown.lock().unwrap()
+    }
+
+    fn pause(
+        &self,
+        monitor: &Mutex<MonitorPause>,
+        minutes: Option<i64>,
+        repo: &SqliteSettingsRepository,
+        notify: impl Fn(RecordingPauseStatus),
+    ) -> AppResult<u64> {
+        let mut pause = self.state.lock().unwrap();
+        if pause.exiting {
+            return Err(AppError::Validation("pause_failed".into()));
+        }
+        monitor.lock().unwrap().pause(PAUSE_USER);
+        let generation = pause.pause(wall_clock_ms(), minutes);
+        self.show_and_save(&mut pause, repo, notify);
+        Ok(generation)
+    }
+
+    fn check_pause(
+        &self,
+        generation: Option<u64>,
+        force_resume: bool,
+        resume_monitor: impl FnOnce(),
+        repo: &SqliteSettingsRepository,
+        notify: impl Fn(RecordingPauseStatus),
+    ) -> bool {
+        let mut pause = self.state.lock().unwrap();
+        if !pause.can_resume(generation) {
+            return false;
+        }
+        if !force_resume && !pause.is_expired(wall_clock_ms()) {
+            return true;
+        }
+        resume_monitor();
+        pause.resume();
+        self.show_and_save(&mut pause, repo, notify);
+        false
+    }
+
+    fn show_and_save(
+        &self,
+        pause: &mut UserPauseState,
+        repo: &SqliteSettingsRepository,
+        notify: impl Fn(RecordingPauseStatus),
+    ) {
+        let show = |status| {
+            *self.shown.lock().unwrap() = status;
+            notify(status);
+        };
+        show(pause.status);
+        pause.save(repo);
+        if pause.status.save_failed {
+            show(pause.status);
+        }
+    }
+
+    fn begin_exit(&self) {
+        // 等待正在保存的操作结束，之后的定时器和菜单事件不再更改状态。
+        self.state.lock().unwrap().exiting = true;
+    }
+}
 
 pub fn initialize(app: &AppHandle, repo: &SqliteSettingsRepository) {
     let pause = UserPauseState::restore(repo, wall_clock_ms());
@@ -135,54 +212,47 @@ pub fn initialize(app: &AppHandle, repo: &SqliteSettingsRepository) {
         MONITOR_PAUSE.lock().unwrap().pause(PAUSE_USER);
     }
     let timer = pause.status.resume_at.map(|_| pause.generation);
-    app.manage(RecordingPause(Mutex::new(pause)));
+    app.manage(RecordingPause::new(pause));
     if let Some(generation) = timer {
         start_timer(app.clone(), generation);
     }
 }
 
 pub fn begin_exit(app: &AppHandle) {
-    // 等待正在保存的操作结束，之后的定时器和菜单事件不再更改状态。
     if let Some(state) = app.try_state::<RecordingPause>() {
-        state.0.lock().unwrap().exiting = true;
+        state.begin_exit();
     }
 }
 
 #[tauri::command]
 pub fn get_recording_pause_state(state: State<'_, RecordingPause>) -> RecordingPauseStatus {
-    state.0.lock().unwrap().status
+    state.shown()
 }
 
 pub fn wall_clock_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn emit(app: &AppHandle, status: RecordingPauseStatus) {
+fn publish(app: &AppHandle, status: RecordingPauseStatus) {
     if let Err(error) = app.emit("recording-pause-changed", status) {
         crate::error!("Could not publish recording pause state: {error}");
     }
+    tray::refresh_tray(app);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pause_recording(app: AppHandle, duration_minutes: Option<i64>) -> AppResult<()> {
     if !matches!(duration_minutes, None | Some(5 | 15 | 60)) {
         return Err(AppError::Validation(
             "invalid recording pause duration".into(),
         ));
     }
-    let state = app.state::<RecordingPause>();
-    let generation = {
-        let mut pause = state.0.lock().unwrap();
-        if pause.exiting {
-            return Err(AppError::Validation("pause_failed".into()));
-        }
-        MONITOR_PAUSE.lock().unwrap().pause(PAUSE_USER);
-        let generation = pause.pause(wall_clock_ms(), duration_minutes);
-        pause.save(&app.state::<DbState>().settings_repo);
-        emit(&app, pause.status);
-        generation
-    };
-    tray::refresh_tray(&app);
+    let generation = app.state::<RecordingPause>().pause(
+        &MONITOR_PAUSE,
+        duration_minutes,
+        &app.state::<DbState>().settings_repo,
+        |status| publish(&app, status),
+    )?;
 
     if duration_minutes.is_some() {
         start_timer(app, generation);
@@ -195,7 +265,7 @@ fn start_timer(app: AppHandle, generation: u64) {
         loop {
             let delay = app
                 .state::<RecordingPause>()
-                .0
+                .state
                 .lock()
                 .unwrap()
                 .next_check(generation, wall_clock_ms());
@@ -208,7 +278,7 @@ fn start_timer(app: AppHandle, generation: u64) {
     });
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn resume_recording(app: AppHandle) {
     check_pause(&app, None, true);
 }
@@ -221,32 +291,106 @@ fn check_pause(app: &AppHandle, generation: Option<u64>, force_resume: bool) -> 
     let Some(state) = app.try_state::<RecordingPause>() else {
         return false;
     };
-    let mut pause = state.0.lock().unwrap();
-    if !pause.can_resume(generation) {
-        return false;
+    let still_paused = state.check_pause(
+        generation,
+        force_resume,
+        resume_monitor,
+        &app.state::<DbState>().settings_repo,
+        |status| publish(app, status),
+    );
+    if still_paused {
+        tray::refresh_tray(app);
     }
-    if force_resume || pause.is_expired(wall_clock_ms()) {
-        pause.resume();
-        pause.save(&app.state::<DbState>().settings_repo);
-        #[cfg(target_os = "macos")]
-        {
-            let mut monitor = MONITOR_PAUSE.lock().unwrap();
-            monitor.finish_user_pause(crate::infrastructure::macos_api::clipboard::change_count());
-        }
-        #[cfg(not(target_os = "macos"))]
-        MONITOR_PAUSE.lock().unwrap().resume(PAUSE_USER);
-        emit(app, pause.status);
-    }
-    let still_paused = pause.status.paused;
-    drop(pause);
-    tray::refresh_tray(app);
     still_paused
+}
+
+fn resume_monitor() {
+    let mut monitor = MONITOR_PAUSE.lock().unwrap();
+    #[cfg(target_os = "macos")]
+    monitor.finish_user_pause(crate::infrastructure::macos_api::clipboard::change_count());
+    #[cfg(not(target_os = "macos"))]
+    monitor.resume(PAUSE_USER);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    fn database() -> (Arc<Mutex<rusqlite::Connection>>, SqliteSettingsRepository) {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        crate::infrastructure::repository::migrations::run_migrations(&conn.lock().unwrap()).unwrap();
+        let repo = SqliteSettingsRepository::new(conn.clone());
+        (conn, repo)
+    }
+
+    #[test]
+    fn pause_and_resume_are_visible_while_waiting_to_save() {
+        let (conn, repo) = database();
+        let state = RecordingPause::new(UserPauseState::default());
+        let monitor = Mutex::new(MonitorPause::default());
+        let (sent, received) = mpsc::channel();
+        let notify = |status: RecordingPauseStatus| {
+            assert_eq!(monitor.try_lock().unwrap().is_user_paused(), status.paused);
+            sent.send(status).unwrap();
+        };
+
+        for paused in [true, false] {
+            thread::scope(|threads| {
+                let busy = conn.lock().unwrap();
+                threads.spawn(|| {
+                    if paused {
+                        state.pause(&monitor, None, &repo, notify).unwrap();
+                    } else {
+                        let resume = || monitor.lock().unwrap().finish_user_pause(23);
+                        assert!(!state.check_pause(None, true, resume, &repo, notify));
+                    }
+                });
+                let status = received.recv_timeout(Duration::from_secs(3)).unwrap();
+                assert_eq!(status.paused, paused);
+                assert!(state.state.try_lock().is_err());
+                assert_eq!(state.shown().paused, paused);
+                assert_eq!(monitor.try_lock().unwrap().is_user_paused(), paused);
+                drop(busy);
+            });
+            assert_eq!(UserPauseState::restore(&repo, wall_clock_ms()).status.paused, paused);
+        }
+        assert_eq!(monitor.lock().unwrap().discard_through, Some(23));
+        assert_eq!(repo.get(RECORDING_PAUSE_KEY).unwrap().as_deref(), Some(r#""recording""#));
+    }
+
+    #[test]
+    fn exit_waits_for_the_current_save_then_rejects_pause_resume_and_timer() {
+        let (conn, repo) = database();
+        let state = RecordingPause::new(UserPauseState::default());
+        let monitor = Mutex::new(MonitorPause::default());
+        let (sent, received) = mpsc::channel();
+        let notify = |status| sent.send(status).unwrap();
+
+        let generation = thread::scope(|threads| {
+            let busy = conn.lock().unwrap();
+            let saving = threads.spawn(|| state.pause(&monitor, Some(5), &repo, notify).unwrap());
+            let status = received.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert!(status.paused && status.resume_at.is_some());
+            let exit = threads.spawn(|| state.begin_exit());
+            assert!(!exit.is_finished());
+            drop(busy);
+            exit.join().unwrap();
+            saving.join().unwrap()
+        });
+
+        assert!(state.pause(&monitor, None, &repo, notify).is_err());
+        let resume = || monitor.lock().unwrap().finish_user_pause(29);
+        assert!(!state.check_pause(None, true, resume, &repo, notify));
+        assert!(!state.check_pause(Some(generation), false, resume, &repo, notify));
+        assert!(state.state.lock().unwrap().next_check(generation, wall_clock_ms()).is_none());
+        assert!(received.try_recv().is_err());
+        assert!(monitor.lock().unwrap().is_user_paused());
+        let saved = UserPauseState::restore(&repo, wall_clock_ms());
+        assert!(saved.status.paused);
+        assert_eq!(saved.status.resume_at, state.shown().resume_at);
+    }
 
     fn open(path: &std::path::Path) -> SqliteSettingsRepository {
         SqliteSettingsRepository::new(Arc::new(Mutex::new(
