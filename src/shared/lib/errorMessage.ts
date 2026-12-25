@@ -6,6 +6,12 @@
 
 type Translate = (key: string) => string;
 
+export function joinSentences(t: Translate, first: string, second: string): string {
+  const period = t("full_stop");
+  const complete = (text: string) => text.endsWith(period) ? text : text + period;
+  return [complete(first), complete(second)].join(period === "。" ? "" : " ");
+}
+
 const KIND_KEYS: Record<string, string> = {
   db: "error_kind_db",
   io: "error_kind_io",

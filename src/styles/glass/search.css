@@ -112,25 +112,6 @@
   margin-right: 4px;
 }
 
-.searchbox-button {
-  display: none;
-  align-items: center;
-  gap: 2px;
-  padding: 0 7px;
-  height: 25px;
-  border-radius: 7px;
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--accent-ink);
-}
-
-.searchbox.is-active .searchbox-button {
-  display: flex;
-}
-
-.searchbox-button:hover { background: var(--hover-fill); }
-.searchbox-button:active { background: var(--accent-soft); }
-
 .type-tabs {
   display: flex;
   align-items: center;

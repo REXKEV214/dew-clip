@@ -17,8 +17,8 @@ test("the banner exposes a working Resume button", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   let resumed = false;
-  const render = (paused: boolean, saveFailed: boolean) => flushSync(() => root.render(
-    <RecordingPauseBanner t={t} status={{ paused, resumeAt: null, saveFailed }} onResume={() => { resumed = true; }} />
+  const render = (paused: boolean, saveFailed: boolean, translate = t) => flushSync(() => root.render(
+    <RecordingPauseBanner t={translate} status={{ paused, resumeAt: null, saveFailed }} onResume={() => { resumed = true; }} />
   ));
   render(true, false);
   try {
@@ -28,7 +28,9 @@ test("the banner exposes a working Resume button", () => {
     button?.click();
     expect(resumed).toBe(true);
     render(true, true);
-    expect(container.textContent).toContain(t("recording_pause_not_saved"));
+    expect(container.querySelector("span")?.textContent).toBe("Clipboard recording paused. Couldn’t save the pause. Recording may resume after restart.");
+    render(true, true, key => translations.zh[key as TranslationKey]);
+    expect(container.querySelector("span")?.textContent).toBe("已暂停记录剪贴板。无法保存暂停状态，重启后可能继续记录。");
     expect(container.querySelector("button")).not.toBeNull();
     render(false, true);
     expect(container.textContent).toBe(t("recording_resume_not_saved"));

@@ -94,12 +94,12 @@ test("the match counter distinguishes exactly 500 from a truncated count, and wr
   const count = () => host.querySelector(".preview-navigation span")!.textContent;
   expect(count()).toBe("1/500");
   render("🧾发票".repeat(501), "发票");
-  expect(count()).toBe("1/至少 500");
+  expect(count()).toBe("1/500+");
   act(() => host.querySelector<HTMLButtonElement>(".preview-navigation button")!.click());
-  expect(count()).toBe("500/至少 500");
+  expect(count()).toBe("500/500+");
   expect(host.querySelectorAll("mark")).toHaveLength(500);
   act(() => host.querySelector<HTMLButtonElement>(".preview-navigation button:last-child")!.click());
-  expect(count()).toBe("1/至少 500");
+  expect(count()).toBe("1/500+");
 });
 
 test("clips a range across the image heading, preserves highlighted whitespace, and suppresses native copy", () => {
