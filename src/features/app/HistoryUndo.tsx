@@ -28,6 +28,7 @@ export function useHistoryUndo(t: Translate, pushToast: (message: string) => voi
   const [pending, setPending] = useState<PendingHistoryDeletion | null>(null);
   const [notice, setNotice] = useState<PendingHistoryDeletion | null>(null);
   const revision = useRef(0);
+  const undoing = useRef(false);
 
   const recordDeletion = useCallback((deleted: PendingHistoryDeletion | null) => {
     if (!deleted) return;
@@ -76,6 +77,8 @@ export function useHistoryUndo(t: Translate, pushToast: (message: string) => voi
   }, [pending, reload]);
 
   const undo = useCallback(async (undoId?: number) => {
+    if (undoing.current) return;
+    undoing.current = true;
     const request = ++revision.current;
     try {
       const restored = await invoke<{ count: number; next: PendingHistoryDeletion | null }>(
@@ -92,6 +95,8 @@ export function useHistoryUndo(t: Translate, pushToast: (message: string) => voi
       if (request !== revision.current) return;
       if (expired) setNotice(null);
       void reload();
+    } finally {
+      undoing.current = false;
     }
   }, [pushToast, reload, t]);
 
