@@ -208,7 +208,7 @@ pub fn setup_tray(app: &App, hide_tray: bool) -> tauri::Result<()> {
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
-            let result = match event.id.as_ref() {
+            match event.id.as_ref() {
                 "show" => {
                     let _ = crate::app::window_manager::focus_clipboard_window(app.clone());
                     return;
@@ -238,8 +238,8 @@ pub fn setup_tray(app: &App, hide_tray: bool) -> tauri::Result<()> {
                     return;
                 }
                 "resume_recording" => {
-                    recording_pause::resume_recording(app.clone());
-                    return;
+                    let app = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || recording_pause::resume_recording(app));
                 }
                 "start_sequential" => {
                     tauri::async_runtime::spawn(
@@ -260,11 +260,13 @@ pub fn setup_tray(app: &App, hide_tray: bool) -> tauri::Result<()> {
                 }
                 id => {
                     let Some(option) = labels(true).pause_options.iter().find(|option| option.menu_id() == id) else { return };
-                    recording_pause::pause_recording(app.clone(), option.minutes)
+                    let app = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(error) = recording_pause::pause_recording(app, option.minutes) {
+                            crate::error!("Could not pause recording: {error}");
+                        }
+                    });
                 }
-            };
-            if let Err(error) = result {
-                crate::error!("Could not pause recording: {error}");
             }
         })
         .on_tray_icon_event(|tray, event| {

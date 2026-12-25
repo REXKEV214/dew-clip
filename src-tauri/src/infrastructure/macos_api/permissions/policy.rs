@@ -119,8 +119,8 @@ impl PasteChecks {
         }
     }
 
-    // 「先询问」的许可可能次日到期，期间用户可能没有再粘贴过。
-    pub fn request_once_per_day(
+    // 每个应用当天只问一次。跨日或重新打开系统设置后可以再问。
+    pub fn record_prompt_if_due(
         &self,
         requested: &mut HashMap<String, NaiveDate>,
         identifier: &str,
@@ -198,7 +198,7 @@ mod tests {
             checks.target = Some(true);
             assert_eq!(checks.route(), PasteRoute::CopyOnly);
             let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
-            assert!(!checks.request_once_per_day(&mut HashMap::new(), "com.apple.Notes", today));
+            assert!(!checks.record_prompt_if_due(&mut HashMap::new(), "com.apple.Notes", today));
         }
     }
 
@@ -275,10 +275,10 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         let tomorrow = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
         for date in [today, tomorrow] {
-            assert!(checks.request_once_per_day(&mut requested, "com.apple.Notes", date));
-            assert!(checks.request_once_per_day(&mut requested, "com.apple.mail", date));
-            assert!(!checks.request_once_per_day(&mut requested, "com.apple.Notes", date));
-            assert!(!checks.request_once_per_day(&mut requested, "com.apple.mail", date));
+            assert!(checks.record_prompt_if_due(&mut requested, "com.apple.Notes", date));
+            assert!(checks.record_prompt_if_due(&mut requested, "com.apple.mail", date));
+            assert!(!checks.record_prompt_if_due(&mut requested, "com.apple.Notes", date));
+            assert!(!checks.record_prompt_if_due(&mut requested, "com.apple.mail", date));
         }
         assert_eq!(checks.route(), PasteRoute::CopyOnly);
     }
@@ -296,16 +296,16 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
         let tomorrow = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
         let notes = "com.apple.Notes";
-        assert!(!checks.request_once_per_day(&mut requested, notes, today));
+        assert!(!checks.record_prompt_if_due(&mut requested, notes, today));
         checks.target = Some(false);
-        assert!(checks.request_once_per_day(&mut requested, notes, today));
+        assert!(checks.record_prompt_if_due(&mut requested, notes, today));
         checks.target = Some(true);
-        assert!(!checks.request_once_per_day(&mut requested, notes, today));
+        assert!(!checks.record_prompt_if_due(&mut requested, notes, today));
         assert_eq!(checks.route(), PasteRoute::Target);
         checks.target = Some(false);
         assert_eq!(checks.route(), PasteRoute::CopyOnly);
-        assert!(!checks.request_once_per_day(&mut requested, notes, today));
-        assert!(checks.request_once_per_day(&mut requested, notes, tomorrow));
+        assert!(!checks.record_prompt_if_due(&mut requested, notes, today));
+        assert!(checks.record_prompt_if_due(&mut requested, notes, tomorrow));
     }
 
     #[test]
