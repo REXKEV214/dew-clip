@@ -284,6 +284,31 @@ fn session_startup_preserves_an_unmarked_directory() {
 }
 
 #[test]
+fn a_move_to_a_quoted_path_keeps_rich_images_readable() {
+    let folder = Folder::new();
+    let source = folder.default_path();
+    let target = folder.0.join("John's SSD");
+    std::fs::create_dir_all(source.join("attachments")).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let image = source.join("attachments/x.png");
+    std::fs::write(&image, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    let conn = crate::database::init_db(source.join("clipboard.db").to_str().unwrap()).unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview)
+         VALUES ('rich_text','body',?,'Safari',1,'')",
+        [format!("<img src='file://{}'>", image.display())],
+    ).unwrap();
+    drop(conn);
+    request_move(&source, &source, &target).unwrap();
+    let moved = apply_requested_move(&source, &source).unwrap().unwrap();
+    std::fs::remove_file(image).unwrap();
+    let db = crate::database::open_read_only(&moved.join("clipboard.db")).unwrap();
+    let html: String = db.query_row("SELECT html_content FROM clipboard_history", [], |r| r.get(0)).unwrap();
+    assert!(html.contains("John%27s SSD/attachments/x.png"));
+    assert!(crate::services::clipboard::embed_local_images(&html).contains("data:image/png;"));
+}
+
+#[test]
 fn rewrites_encoded_paths_without_rewriting_neighbor_directories() {
     let old = Path::new("/Users/A B/io.github.rexkev214.dewclip");
     let new = Path::new("/Users/A B/custom");
@@ -291,13 +316,23 @@ fn rewrites_encoded_paths_without_rewriting_neighbor_directories() {
         rewrite_text(
             "file:///Users/A%20B/io.github.rexkev214.dewclip/attachments/a.png",
             old,
-            new
+            new,
+            directory_end,
         ),
-        "file:///Users/A%20B/custom/attachments/a.png"
+        "file:///Users/A B/custom/attachments/a.png"
     );
     assert_eq!(
-        rewrite_text("/Users/A B/io.github.rexkev214.dewclip-other/a", old, new),
+        rewrite_text("/Users/A B/io.github.rexkev214.dewclip-other/a", old, new, directory_end),
         "/Users/A B/io.github.rexkev214.dewclip-other/a"
+    );
+    let source = Path::new("/a/data");
+    let target = Path::new("/b/新 目录");
+    for url in ["file:///a/data-other/x", "file:///a/d%61ta-other/x", "file:///else/a/data/x"] {
+        assert_eq!(rewrite_text(url, source, target, directory_end), url);
+    }
+    assert_eq!(
+        rewrite_text("file://%2Fa%2F%64%61%74%61%2Fx", source, target, directory_end),
+        "file:///b/新 目录%2Fx",
     );
 }
 #[cfg(not(feature = "portable"))]

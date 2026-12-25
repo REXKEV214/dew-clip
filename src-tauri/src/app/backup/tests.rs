@@ -469,12 +469,11 @@ fn old_attachment_paths_restore_as_openable_screenshots_and_named_finder_images(
 #[test]
 fn rich_image_urls_survive_special_characters_in_both_data_directories() {
     let tmp = tempfile::tempdir().unwrap();
-    let name = "a b (1)#?";
-    let root = directory(tmp.path(), name);
+    let root = directory(&directory(tmp.path(), "a b (1)"), "资料#1?");
     let attachments = directory(&root, "attachments");
     let conn = crate::database::init_db(root.join(DB).to_str().unwrap()).unwrap();
     let png = include_bytes!("../../../icons/tray-icon.png");
-    let names = ["图片#1.png", "图片#2.png", "x.png"];
+    let names = ["图片#1.png", "图片#2.png", "x.png", "fallback.png"];
     for name in names {
         fs::write(attachments.join(name), png).unwrap();
     }
@@ -483,8 +482,11 @@ fn rich_image_urls_survive_special_characters_in_both_data_directories() {
         dir.display()
     );
     let source = html(&root)
-        .replacen(name, &urlencoding::encode(name), 1)
-        .replacen(name, "a%20b%20(1)%23%3F", 1);
+        .replacen("资料#1?", "资料%231%3F", 1)
+        .replacen("a b (1)/资料#1?", "a%20b%20(1)/%E8%B5%84%E6%96%99%231%3F", 1);
+    let source = crate::services::clipboard::attach_rich_image_fallback(
+        &source, attachments.join("fallback.png").to_str().unwrap(),
+    );
     assert_eq!(crate::services::clipboard::embed_local_images(&source).matches("data:image/png;").count(), 3);
     conn.execute(
         "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview)
@@ -494,14 +496,18 @@ fn rich_image_urls_survive_special_characters_in_both_data_directories() {
     archive::export(&root, &target).unwrap();
     drop(conn);
     fs::remove_dir_all(&root).unwrap();
-    let active = restore_archive_to(directory(tmp.path(), "恢复?2#"), &target);
-    let restored = database::read(&active.join(DB)).unwrap();
-    let body: String = restored.query_row("SELECT html_content FROM clipboard_history", [], |r| r.get(0)).unwrap();
-    assert_eq!(body, html(&active));
-    for name in names {
-        assert_eq!(fs::read(active.join("attachments").join(name)).unwrap(), png.as_slice());
+    for (name, encoded) in [("恢复?2#", "恢复%3F2%23"), ("满%20减", "满%2520减"), ("A&B'x", "A%26B%27x")] {
+        let active = restore_archive_to(directory(tmp.path(), name), &target);
+        let restored = database::read(&active.join(DB)).unwrap();
+        let body: String = restored.query_row("SELECT html_content FROM clipboard_history", [], |r| r.get(0)).unwrap();
+        let (inline, fallback) = crate::services::clipboard::split_rich_html_and_image_fallback(&body);
+        assert_eq!(inline, html(&tmp.path().join(encoded)));
+        assert_eq!(Path::new(&fallback.unwrap()), active.join("attachments/fallback.png"));
+        for file in names {
+            assert_eq!(fs::read(active.join("attachments").join(file)).unwrap(), png.as_slice());
+        }
+        assert_eq!(crate::services::clipboard::embed_local_images(&inline).matches("data:image/png;").count(), 3);
     }
-    assert_eq!(crate::services::clipboard::embed_local_images(&body).matches("data:image/png;").count(), 3);
 }
 
 #[test]
@@ -561,7 +567,7 @@ fn rich_images_direct_favorite_files_and_whole_favorite_folders_survive_restore(
     let restored = database::read(&active.join(DB)).unwrap();
     let field = |sql| restored.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
     let body = field("SELECT html_content FROM clipboard_history WHERE content_type='rich_text'");
-    assert_eq!(body, html(&active, &active));
+    assert_eq!(body, html(&active, &active).replace("local%20image", "local image"));
     assert_eq!(crate::services::clipboard::embed_local_images(&body).matches("data:image/png;").count(), 2);
     assert_eq!(field("SELECT html_content FROM favorites WHERE content_type='rich_text'"), rich(&active));
     assert_eq!(fs::read(active.join("attachments/fallback.png")).unwrap(), png.as_slice());
@@ -582,7 +588,11 @@ fn missing_legacy_and_direct_favorite_files_are_optional_but_owned_attachments_a
     fs::write(old.with_file_name("gone.png"), include_bytes!("../../../icons/tray-icon.png")).unwrap();
     fs::write(directory(&root, "attachments").join("photo.png"), include_bytes!("../../../icons/tray-icon.png")).unwrap();
     let files = format!("{}\n{}.gone\n{}", old.display(), old.display(), root.join("favorites/gone.txt").display());
-    let html = format!("<img src='file://{0}'><img src='file://{0}.gone'>", old.display());
+    let address = old.to_string_lossy().replace("photo.png", "p%68oto.png");
+    let html = format!(
+        "<img src='file://{address}?v=1'><img src='file://{address}.bak'><img src='{0}'><img src='{0}.bak'>",
+        old.display(),
+    );
     conn.execute(
         "INSERT INTO clipboard_history(content_type,content,source_app,timestamp,preview)
          VALUES ('image',?,'Preview',1,''),('file',?,'Finder',2,'')",
@@ -600,6 +610,12 @@ fn missing_legacy_and_direct_favorite_files_are_optional_but_owned_attachments_a
     let files: String = restored.query_row("SELECT content FROM clipboard_history WHERE content_type='file'",
         [], |row| row.get(0)).unwrap();
     assert!(files.lines().any(|name| name == format!("{}.gone", old.display())));
+    let body: String = restored.query_row("SELECT html_content FROM clipboard_history WHERE content_type='rich_text'",
+        [], |row| row.get(0)).unwrap();
+    assert_eq!(body, format!(
+        "<img src='file://{0}?v=1'><img src='file://{address}.bak'><img src='{0}'><img src='{1}.bak'>",
+        active.join("attachments/photo.png").display(), old.display(),
+    ));
     assert!(active.join("attachments/photo.png").is_file());
     assert!(!active.join("attachments/gone.png").exists());
     conn.execute("UPDATE clipboard_history SET content=? WHERE content_type='image'",
