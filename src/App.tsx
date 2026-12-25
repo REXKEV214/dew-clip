@@ -18,7 +18,7 @@ import ClipboardAccessBanner from "./features/app/ClipboardAccessBanner";
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
-import { clearSearchAfterLongHide, createPanelShows, useSearchAfterPanelClose, useSearchOnShow } from "./features/app/panelShows";
+import { clearSearchAfterLongHide, createPanelShows, createSearchReset, useSearchAfterPanelClose, useSearchOnShow } from "./features/app/panelShows";
 import HistoryUndo, { useHistoryUndo, type PendingHistoryDeletion } from "./features/app/HistoryUndo";
 import { useHistorySelection } from "./features/app/useHistorySelection";
 import { useSidePanel } from "./features/app/useSidePanel";
@@ -159,6 +159,7 @@ const App = () => {
     clearSearch();
     clearFilters();
   }, [clearSearch, clearFilters]);
+  const [searchReset] = useState(() => createSearchReset(() => windowPinnedRef.current, clearSearchAndFilters));
 
   const showAll = useCallback(() => {
     clearSearchAndFilters();
@@ -173,9 +174,9 @@ const App = () => {
     hiddenAt,
     deleteAfterPaste,
     moveToTopAfterPaste,
-    afterPaste: clearSearchAndFilters,
+    afterPaste: searchReset.pasted,
   });
-  const pasteCallbacks = { afterPaste: clearSearchAndFilters, onPasteFailed: failed };
+  const pasteCallbacks = { afterPaste: searchReset.pasted, onPasteFailed: failed };
   const sequentialFailed = useCallback((error: unknown) => {
     const message = String(error);
     const localized = [
@@ -484,7 +485,8 @@ const App = () => {
         if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current && !editRef.current) openQueuePanel();
       }
       publishHistoryRef.current = true;
-      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, clearSearchAndFilters));
+      // 固定的窗口可能只是被别的窗口遮住，搜索和筛选照样保留。
+      setLongHidden(clearSearchAfterLongHide(windowPinnedRef.current ? null : hiddenAt.current, clearSearchAndFilters));
       hiddenAt.current = null;
       showPendingPasteNotice();
       reviseVisibility((revision) => revision + 1);
@@ -499,7 +501,10 @@ const App = () => {
     const subscriptions = [
       listen("clipboard-shown", () => shows.shown(consumeRestore())),
       listen("clipboard-search-requested", shows.searchRequested),
-      listen("clipboard-hidden", shows.hidden),
+      listen("clipboard-hidden", () => {
+        shows.hidden();
+        searchReset.hidden();
+      }),
       listen("side-panel-collapsed", () => {
         if (editRef.current?.deferCollapse() || deferCollapse()) return;
         collapsed();
@@ -513,7 +518,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [clearSearchAndFilters, collapsed, consumeRestore, deferCollapse, focusOnShow, openQueuePanel, resetPreview, showPendingPasteNotice]);
+  }, [clearSearchAndFilters, collapsed, consumeRestore, deferCollapse, focusOnShow, openQueuePanel, resetPreview, searchReset, showPendingPasteNotice, windowPinnedRef]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.6.1 — 2026-12-25
+
+Pasting from a pinned window no longer clears the search and filters, so you can paste several results in a row. If you are updating from 1.5.0 or earlier, you also get everything in [1.6.0](https://github.com/REXKEV214/dew-clip/releases/tag/v1.6.0): type to search, filter by app and date, undo a deletion for one minute, and more.
+
+### Changed
+
+- **Search and filters stay while the window is pinned**: After you paste from a pinned window, the search, the app and the date stay until you close it. They also stay when other windows cover it for a while. When the window is not pinned, finishing a paste still clears them.
+
+### Updating
+
+- DewClip 1.2.0 and later can download this update in the background. Choose **Install and Reopen** when prompted. For a manual update on Apple silicon, download `DewClip_1.6.1.dmg`, quit DewClip and drag the app into Applications.
+- History, favorites and settings are kept. So is the Accessibility permission when you update from 1.2.0 or later. The database is the same as in 1.6.0.
+
 ## 1.6.0 — 2026-12-25
 
 Open the panel and type to search, filter history by app and date, and undo a deletion for one minute. When DewClip detects that a text-selection tool such as Doubao copied a word and quickly restored your clipboard, it ignores the change. Auto-paste follows the new permission on macOS 27, but has not been tested on macOS 27 yet.

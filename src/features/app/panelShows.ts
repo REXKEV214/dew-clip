@@ -62,6 +62,21 @@ export function clearSearchAfterLongHide(hiddenAt: number | null, clear: () => v
   return true;
 }
 
+/** 粘贴后清空搜索和筛选。固定的窗口还开着，等它关闭再清空，方便接着粘贴其他结果。 */
+export function createSearchReset(isPinned: () => boolean, clear: () => void) {
+  let clearOnHide = false;
+  return {
+    pasted() {
+      if (isPinned()) clearOnHide = true;
+      else clear();
+    },
+    hidden() {
+      if (clearOnHide) clear();
+      clearOnHide = false;
+    },
+  };
+}
+
 /** The native shown event can precede WebKit's visibility change. */
 export function createPanelShows(
   resume: (show: AbortSignal, reset: boolean) => void,
