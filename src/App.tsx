@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import AppHeader from "./features/app/AppHeader";
 import { HistorySearchBox } from "./features/app/SearchBox";
+import HistoryFilters from "./features/app/HistoryFilters";
+import { useHistoryFilters } from "./features/app/useHistoryFilters";
 import { useCardContextMenu } from "./features/app/useCardContextMenu";
 import { useFavoriteDialog } from "./features/app/useFavoriteDialog";
 import { useHistorySearchDraft } from "./features/app/useHistorySearchDraft";
@@ -12,10 +14,12 @@ import { useWindowPresentation } from "./features/app/useWindowPresentation";
 import TypeTabs from "./features/app/TypeTabs";
 import FixedPositionBanner from "./features/app/FixedPositionBanner";
 import RecordingPauseBanner, { useRecordingPause } from "./features/app/RecordingPauseBanner";
+import ClipboardAccessBanner from "./features/app/ClipboardAccessBanner";
 import { useSettings } from "./features/app/useSettings";
 import { useOverlays } from "./features/app/useOverlays";
 import { useHistory } from "./features/app/useHistory";
-import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows } from "./features/app/panelShows";
+import { clearSearchAfterLongHide, createPanelShows, useSearchAfterPanelClose, useSearchOnShow } from "./features/app/panelShows";
+import HistoryUndo, { useHistoryUndo, type PendingHistoryDeletion } from "./features/app/HistoryUndo";
 import { useHistorySelection } from "./features/app/useHistorySelection";
 import { useSidePanel } from "./features/app/useSidePanel";
 import { usePasteActions } from "./features/app/usePasteActions";
@@ -27,8 +31,12 @@ import { useShortcutBadges } from "./features/app/useShortcutBadges";
 import ClipboardCard from "./features/clipboard/ClipboardCard";
 import ClipboardList, { type CardSelection, type ClipboardListHandle } from "./features/clipboard/ClipboardList";
 import type { FavoritesPanelHandle } from "./features/favorites/FavoritesPanel";
+import { FavoriteSearchResult } from "./features/favorites/FavoriteSearchResult";
+import { useFavoriteActions } from "./features/favorites/useFavoriteActions";
+import { useFavoriteSearch } from "./features/favorites/useFavoriteSearch";
 import AddFavoriteDialog from "./features/favorites/AddFavoriteDialog";
 import type { TranslationConfig } from "./features/translate/config";
+import type { EditPanelHandle } from "./features/edit/EditPanel";
 import { useSequentialQueue } from "./features/queue/useSequentialQueue";
 import {
   allVisibleSelected,
@@ -43,7 +51,9 @@ import {
   type EntryKey,
   type EntryState,
 } from "./features/batch/batchSelection";
-import { panelAfterPreview, useSpacePreview, type PreviewEntry } from "./features/preview/useSpacePreview";
+import { useEntryPreview } from "./features/preview/useEntryPreview";
+import { usePreviewActions } from "./features/preview/usePreviewActions";
+import type { PreviewEntry } from "./features/preview/useSpacePreview";
 import { useIgnoredApps } from "./features/settings/useIgnoredApps";
 import PermissionOnboarding from "./shared/components/PermissionOnboarding";
 import { ConfirmDialog, ToastContainer } from "./shared/components/Overlays";
@@ -56,7 +66,8 @@ import { formatError } from "./shared/lib/errorMessage";
 import { trayTranslations } from "./locales";
 import { useItemRemoval } from "./features/app/useItemRemoval";
 import { mirrorAppearance } from "./shared/lib/appearance";
-import type { ClipboardEntry, SidePanelKind } from "./shared/types";
+import type { ClipboardEntry } from "./shared/types";
+import type { ModalHandoff } from "./shared/lib/nativeMenu";
 
 const FavoritesPanel = lazy(() => import("./features/favorites/FavoritesPanel"));
 const EditPanel = lazy(() => import("./features/edit/EditPanel"));
@@ -86,7 +97,9 @@ const App = () => {
   const showSettingsRef = useRef(showSettings);
   showSettingsRef.current = showSettings;
   const { liveSearch, searchRef, hasSearchText, isSearchPending, flushSearch } = useHistorySearchDraft();
-  const { search, clear: resetSearch } = liveSearch;
+  const { search, clear: clearSearch } = liveSearch;
+  const filters = useHistoryFilters();
+  const { isFiltering, clearFilters } = filters;
   const [typeFilter, setTypeFilter] = useState<TypeFilter | null>(null);
   const { isWindowPinned, windowPinnedRef, pinMode, togglePinned, selectPinMode } = useWindowPin(settings, pushToast);
   const [settingFixedPosition, setSettingFixedPosition] = useState(false);
@@ -97,7 +110,6 @@ const App = () => {
   const [editing, setEditing] = useState<ClipboardEntry | null>(null);
   const [batchItems, setBatchItems] = useState<ClipboardEntry[]>([]);
   const [batchDeleting, setBatchDeleting] = useState(false);
-  const [previewEntry, setPreviewEntry] = useState<PreviewEntry | null>(null);
   const [translationConfig, setTranslationConfig] = useState<TranslationConfig | null>(null);
   const canTranslate = translationConfig?.available ?? false;
 
@@ -112,21 +124,24 @@ const App = () => {
     [],
   );
 
-  const { items, hasMore, loading, loaded, loadFailed, settled, readyForViewport, loadMore, refetch, removeItems, deleteOne } = useHistory(
+  const { query, items, hasMore, loading, loaded, loadFailed, settled, readyForViewport, loadMore, refetch, removeItems, deleteOne } = useHistory(
     search,
     typeFilter,
     canPublishHistory,
     visibilityRevision,
     longHidden,
+    filters.filter,
   );
-  const { panel, requestedKind, open: openPanel, close: closePanel, closePreview } = useSidePanel();
+  const panels = useSidePanel();
+  const { panel, requestedKind, open: openPanel, close: closePanel, collapsed } = panels;
   const batchMode = panel.kind === "batch";
-  const searchPending = isSearchPending(settled);
+  const favorites = useFavoriteSearch({ history: items, search, typeFilter, batchMode, filtersActive: isFiltering }, panels);
+  const listReady = readyForViewport && favorites.ready;
+  const searchPending = isSearchPending(listReady);
   const openQueuePanel = useCallback(() => {
     setShowSettings(false);
     setEditing(null);
     setBatchItems([]);
-    setPreviewEntry(null);
     void openPanel("queue");
   }, [openPanel]);
   const itemsRef = useRef(items);
@@ -134,32 +149,39 @@ const App = () => {
   const batchItemsRef = useRef(batchItems);
   batchItemsRef.current = batchItems;
 
-  const { selection, getSelectedIndex, setSelectedIndex, clearSelection } = useHistorySelection(
-    items, search, typeFilter, Boolean(search) && !searchPending && !batchMode
-  );
+  const model = useHistorySelection(favorites.rows, query, listReady, batchMode);
+  const { selection, getSelectedIndex, resetSelection, markKeyboardRemoval } = model;
 
   const deleteAfterPaste = flag("app.delete_after_paste");
   const moveToTopAfterPaste = flag("app.move_to_top_after_paste", true);
 
-  const clearSearch = useCallback(() => {
-    resetSearch();
-    clearSelection();
-  }, [clearSelection, resetSearch]);
-  const showAll = useCallback(() => {
+  const clearSearchAndFilters = useCallback(() => {
     clearSearch();
-    setTypeFilter(null);
-  }, [clearSearch]);
+    clearFilters();
+  }, [clearSearch, clearFilters]);
 
-  const { paste, pasteImageText, copyOnly, failed } = usePasteActions({
+  const showAll = useCallback(() => {
+    clearSearchAndFilters();
+    setTypeFilter(null);
+  }, [clearSearchAndFilters]);
+
+  const { paste, pasteImageText, copyOnly, failed, showPasteNotice, showPendingPasteNotice } = usePasteActions({
     t,
     pushToast,
+    openConfirm,
+    closeConfirm,
+    hiddenAt,
     deleteAfterPaste,
     moveToTopAfterPaste,
-    afterPaste: clearSearch,
+    afterPaste: clearSearchAndFilters,
   });
+  const pasteCallbacks = { afterPaste: clearSearchAndFilters, onPasteFailed: failed };
   const sequentialFailed = useCallback((error: unknown) => {
     const message = String(error);
-    const localized = ["sequential_inactive", "sequential_queue_changed", "sequential_release_modifiers"]
+    const localized = [
+      "sequential_inactive", "sequential_queue_changed", "sequential_release_modifiers",
+      "sequential_lines_too_few", "sequential_lines_too_many",
+    ]
       .find((key) => message.includes(key));
     if (localized) pushToast(t(localized), 3000);
     else failed(error);
@@ -177,20 +199,18 @@ const App = () => {
   const startBatch = useCallback(
     (item: ClipboardEntry) => {
       setEditing(null);
-      clearSelection();
       setBatchItems([item]);
       void openPanel("batch");
     },
-    [clearSelection, openPanel]
+    [openPanel]
   );
 
   // Cmd+A on the list.
   const startBatchSelectAll = useCallback(() => {
     setEditing(null);
-    clearSelection();
     setBatchItems(selectAllVisible([], itemsRef.current));
     void openPanel("batch");
-  }, [clearSelection, openPanel]);
+  }, [openPanel]);
 
   const toggleSelectAll = useCallback(() => {
     setBatchItems((prev) => toggleSelectAllVisible(prev, itemsRef.current));
@@ -201,9 +221,8 @@ const App = () => {
     setBatchItems((prev) => refreshSelection(prev, items));
   }, [items]);
 
-  const showCardMenu = useCardContextMenu({
-    t, pushToast, paste, startBatch, addFavorite, addIgnoredApp: ignoredApps.add, sequentialActive, sequentialFailed,
-  });
+  const historyUndo = useHistoryUndo(t, pushToast, settled && items.length === 0);
+  const { recordDeletion } = historyUndo;
 
   const pasteImageTextEntry = useCallback(
     (item: ClipboardEntry) => void pasteImageText(item),
@@ -237,17 +256,25 @@ const App = () => {
   );
 
   const requestRemoval = useItemRemoval(t, openConfirm, closeConfirm);
+  const { pasteItem, menuFor } = useFavoriteActions({ t, pushToast, ...pasteCallbacks, requestRemoval, editItem: favorites.edit });
 
-  const deleteEntry = useCallback((item: ClipboardEntry) => {
-    const remove = () => void deleteOne(item).catch(error =>
-      pushToast(String(error).includes("selection_changed") ? t("batch_selection_changed") : t("delete_failed") + String(error), 3000));
-    requestRemoval(item.is_pinned ? "pinned" : "history", remove);
-  }, [requestRemoval, deleteOne, pushToast, t]);
+  const deleteEntry = useCallback((item: ClipboardEntry, handoff?: ModalHandoff, keyboard = false) => {
+    requestRemoval(item.is_pinned ? "pinned" : "history", () => {
+      if (keyboard) markKeyboardRemoval(item);
+      void deleteOne(item).then(recordDeletion).catch(error =>
+        pushToast(String(error).includes("selection_changed") ? t("batch_selection_changed") : t("history_delete_failed"), 3000));
+    }, handoff);
+  }, [requestRemoval, deleteOne, markKeyboardRemoval, recordDeletion, pushToast, t]);
+
+  const showCardMenu = useCardContextMenu({
+    undoMenuItems: historyUndo.menuItems,
+    t, pushToast, paste, startBatch, addFavorite, addIgnoredApp: ignoredApps.add, sequentialActive, sequentialFailed,
+    edit: editEntry, translate: canTranslate ? translateEntry : undefined, togglePin, remove: deleteEntry, pasteImageText,
+  });
 
   const closeSidePanel = useCallback(() => {
     setEditing(null);
     setBatchItems([]);
-    setPreviewEntry(null);
     void closePanel();
   }, [closePanel]);
 
@@ -279,10 +306,10 @@ const App = () => {
       batchDeletingRef.current = true;
       setBatchDeleting(true);
       try {
-        const count = await invoke<number>("delete_clipboard_entries", { items: frozen });
+        const deleted = await invoke<PendingHistoryDeletion | null>("delete_clipboard_entries", { items: frozen });
         removeItems(frozen);
         closeSidePanel();
-        pushToast(t("batch_deleted").replace("{count}", String(count)));
+        recordDeletion(deleted);
       } catch (error) {
         if (String(error).includes("selection_changed")) {
           // Something ticked was deleted, replaced or (un)pinned meanwhile:
@@ -293,7 +320,7 @@ const App = () => {
           if (states) setBatchItems((prev) => applyEntryStates(prev, states));
           pushToast(t("batch_selection_changed"), 3000);
         } else {
-          pushToast(t("delete_failed") + String(error), 3000);
+          pushToast(t("history_delete_failed"), 3000);
         }
         void refetch(true);
       } finally {
@@ -301,7 +328,7 @@ const App = () => {
         setBatchDeleting(false);
       }
     },
-    [closeSidePanel, pushToast, refetch, removeItems, t]
+    [closeSidePanel, pushToast, recordDeletion, refetch, removeItems, t]
   );
 
   const requestBatchDelete = useCallback(() => {
@@ -320,26 +347,6 @@ const App = () => {
       },
     });
   }, [closeConfirm, deleteBatch, openConfirm, t]);
-
-  // A preview temporarily borrows the panel area from favorites or the queue.
-  const panelUnderPreview = useRef<SidePanelKind | null | undefined>(undefined);
-
-  const showPreview = useCallback(
-    (entry: PreviewEntry) => {
-      panelUnderPreview.current = panel.kind;
-      setPreviewEntry(entry);
-      void openPanel("preview");
-    },
-    [openPanel, panel.kind]
-  );
-
-  const hidePreview = useCallback(() => {
-    const previous = panelUnderPreview.current;
-    if (previous === undefined) return;
-    panelUnderPreview.current = undefined;
-    setPreviewEntry(null);
-    closePreview(panelAfterPreview(previous, sequentialActiveRef.current));
-  }, [closePreview]);
 
   const toggleFavorites = useCallback(() => {
     if (panel.kind === "favorites") {
@@ -366,19 +373,18 @@ const App = () => {
   // 常用's editor: Esc closes it before the panel, so unsaved text isn't lost.
   const [favoriteEditing, setFavoriteEditing] = useState(false);
   const favoritesRef = useRef<FavoritesPanelHandle>(null);
-  const editRef = useRef<UnsavedChangesHandle>(null);
+  const editRef = useRef<EditPanelHandle>(null);
   const translateRef = useRef<UnsavedChangesHandle>(null);
   const typingInPanel =
     panel.kind === "edit" || panel.kind === "translate" || (panel.kind === "favorites" && favoriteEditing);
-  const cancelPreview = useSpacePreview({
-    enabled: !showSettings && !settingFixedPosition && !typingInPanel && !batchMode,
-    items,
-    get selectedIndex() { return getSelectedIndex(); },
-    favoriteAtFocus: () => favoritesRef.current?.previewAtFocus(),
-    get open() { return requestedKind.current === "preview"; },
-    onOpen: showPreview,
-    onClose: hidePreview,
+  const searchBlocked = showSettings || settingFixedPosition || typingInPanel;
+  const preview = useEntryPreview({
+    items: favorites.rows, search, model, panels, favoritesRef, sequentialActive, enabled: !searchBlocked && !batchMode && !searchPending,
   });
+  const { entry: previewEntry, reset: resetPreview, close: hidePreview } = preview;
+  const { onSelection, deferCollapse, consumeRestore } = usePreviewActions({ preview, panels, t, pushToast, ...pasteCallbacks });
+  useSearchAfterPanelClose(searchRef, panel.kind, searchBlocked);
+  const focusOnShow = useSearchOnShow(searchRef, ready, searchBlocked, resetSelection, hidePreview);
   const windowClose = useWindowClose({
     t,
     blocked: () => settingFixedPosition || confirmDialog.show || batchDeletingRef.current ||
@@ -389,8 +395,7 @@ const App = () => {
       translateRef.current?.hasUnsavedChanges()
     ),
     hideWindow: async () => {
-      panelUnderPreview.current = undefined;
-      cancelPreview.current();
+      resetPreview();
       await invoke("escape_window_cmd");
     },
     openConfirm,
@@ -400,18 +405,15 @@ const App = () => {
   const dismiss = useCallback((inSearch: boolean) => {
     if (settingFixedPosition) return true;
     if (requestedKind.current === "preview") {
-      cancelPreview.current();
       hidePreview();
       return true;
     }
-    if (panel.kind === "favorites" && (favoriteEditing || !inSearch || !hasSearchText())) {
-      if (!favoritesRef.current?.dismiss()) closeSidePanel();
+    if (panel.kind === "favorites" && (favoriteEditing || !inSearch) && favoritesRef.current?.dismiss()) return true;
+    if (!showSettings && (hasSearchText() || isFiltering)) {
+      clearSearchAndFilters();
       return true;
     }
-    if (!showSettings && panel.kind !== "edit" && panel.kind !== "translate" && hasSearchText()) {
-      clearSearch();
-      return true;
-    }
+    if (panel.kind === "favorites" && inSearch && favoritesRef.current?.dismiss()) return true;
     if (panel.kind) {
       closeSidePanel();
       return true;
@@ -420,36 +422,43 @@ const App = () => {
       leaveSettings();
       return true;
     }
-    if (getSelectedIndex() !== null) {
-      clearSelection();
-      return true;
-    }
     return false;
   }, [
-    cancelPreview, hidePreview, clearSearch, clearSelection, closeSidePanel, hasSearchText, favoriteEditing, leaveSettings, panel.kind,
-    getSelectedIndex, requestedKind, settingFixedPosition, showSettings,
+    hidePreview, clearSearchAndFilters, closeSidePanel, hasSearchText, favoriteEditing, isFiltering, leaveSettings, panel.kind,
+    requestedKind, settingFixedPosition, showSettings,
   ]);
 
   // 编辑, 翻译 and 常用's editor take typing: the list's keys stay off while they are open.
   const listKeys = !showSettings && !batchMode && !typingInPanel;
-  const showShortcutBadges = useShortcutBadges(listKeys && !settingFixedPosition && !confirmDialog.show && !favoriteDialog);
+  const showShortcutBadges = useShortcutBadges(listKeys && !preview.fromFavorites && !settingFixedPosition && !confirmDialog.show && !favoriteDialog);
 
   useKeyboard({
-    items,
+    items: favorites.rows,
     enabled: listKeys,
     openSettings,
+    filters,
+    undoDelete: historyUndo.undoLatest,
     get selectedIndex() { return getSelectedIndex(); },
-    setSelectedIndex,
+    get explicitSelection() { return selection.get()?.explicit; },
+    setSelectedIndex: preview.select,
+    preview,
     typeFilter,
     setTypeFilter,
-    paste: (entry) => void paste(entry),
-    pastePlain: (entry) => void paste(entry, "plain"),
-    copy: (entry) => void copyOnly(entry),
-    remove: deleteEntry,
-    focusSearch: () => {
-      if (!favoritesRef.current?.focusSearchIfWithin()) searchRef.current?.focus();
+    paste: entry => entry.favorite ? pasteItem(entry.favorite) : void paste(entry),
+    pastePlain: entry => entry.favorite ? pasteItem(entry.favorite, true) : void paste(entry, "plain"),
+    copy: entry => entry.favorite ? pasteItem(entry.favorite, false, true) : void copyOnly(entry),
+    remove: entry => deleteEntry(entry, undefined, true),
+    edit: entry => entry.favorite ? favorites.edit(entry.favorite) : editEntry(entry),
+    menu: () => listRef.current?.showSelectedMenu((entry, at) =>
+      entry.favorite ? menuFor(entry.favorite, at) : showCardMenu(entry, at)),
+    openFavorites: () => {
+      if (panel.kind !== "favorites") toggleFavorites();
     },
-    searchPending: () => isSearchPending(settled),
+    focusSearch: (selection) => {
+      if (preview.fromFavorites) hidePreview();
+      if (!favoritesRef.current?.focusSearchIfWithin(selection)) searchRef.current?.focus(selection);
+    },
+    searchPending: () => !canPublishHistory() || isSearchPending(listReady),
     flushSearch,
     isSearchComposing: (inSearch) => inSearch ? liveSearch.isComposing() : favoritesRef.current?.isSearchComposing() === true,
     dismiss,
@@ -458,7 +467,7 @@ const App = () => {
     panel: panel.kind,
     blocked: showSettings || settingFixedPosition,
     batchCount: batchItems.length,
-    canSelectAll: settled,
+    canSelectAll: settled && items.length > 0,
     startBatchSelectAll,
     toggleSelectAll,
     requestBatchDelete,
@@ -470,34 +479,33 @@ const App = () => {
     const shows = createPanelShows((show, reset) => {
       if (reset) {
         const dialogOpen = hasOpenDialog();
-        // A button left focused (the close button, Back) shows a focus ring when the panel reopens.
-        blurPanelButtonOnShow(dialogOpen);
         setTypeFilter(null);
-        clearSelection();
         listRef.current?.resetForShow(show);
-        if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current) openQueuePanel();
+        if (!dialogOpen && sequentialActiveRef.current && !showSettingsRef.current && !editRef.current) openQueuePanel();
       }
       publishHistoryRef.current = true;
-      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, resetSearch));
+      setLongHidden(clearSearchAfterLongHide(hiddenAt.current, clearSearchAndFilters));
       hiddenAt.current = null;
+      showPendingPasteNotice();
       reviseVisibility((revision) => revision + 1);
       setHistoryShow(show);
     }, () => {
       publishHistoryRef.current = false;
       hiddenAt.current ??= Date.now();
-    });
+    }, focusOnShow);
     const onVisibilityChange = () => shows.visibilityChanged(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", onVisibilityChange);
     onVisibilityChange();
     const subscriptions = [
-      listen("clipboard-shown", shows.shown),
+      listen("clipboard-shown", () => shows.shown(consumeRestore())),
+      listen("clipboard-search-requested", shows.searchRequested),
       listen("clipboard-hidden", shows.hidden),
       listen("side-panel-collapsed", () => {
-        panelUnderPreview.current = undefined;
-        cancelPreview.current();
+        if (editRef.current?.deferCollapse() || deferCollapse()) return;
+        collapsed();
+        resetPreview();
         setEditing(null);
         setBatchItems([]);
-        setPreviewEntry(null);
       }),
     ];
     return () => {
@@ -505,7 +513,7 @@ const App = () => {
       shows.dispose();
       subscriptions.forEach((subscription) => void subscription.then((off) => off()));
     };
-  }, [cancelPreview, clearSelection, openQueuePanel, resetSearch]);
+  }, [clearSearchAndFilters, collapsed, consumeRestore, deferCollapse, focusOnShow, openQueuePanel, resetPreview, showPendingPasteNotice]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -526,7 +534,8 @@ const App = () => {
       confirmLabel: t("clear_confirm_ok"),
       onConfirm: () => {
         closeConfirm();
-        invoke("clear_clipboard_history").catch((error) => pushToast(t("clear_failed") + String(error), 3000));
+        invoke<PendingHistoryDeletion | null>("clear_clipboard_history").then(recordDeletion)
+          .catch(() => pushToast(t("clear_failed"), 3000));
       },
     });
   };
@@ -561,16 +570,32 @@ const App = () => {
   const allSelected = useMemo(() => allVisibleSelected(batchItems, items), [batchItems, items]);
 
   // Stable between keystrokes in the search box, so typing doesn't re-render the list.
+  const favoriteCount = favorites.matches?.count ?? 0;
+  const noHistory = settled && items.length === 0;
   const renderItem = useCallback(
-    (item: ClipboardEntry, index: number, selection: CardSelection) => (
+    (item: PreviewEntry, index: number, selection: CardSelection) => item.favorite ? (
+      <FavoriteSearchResult
+        item={item.favorite}
+        t={t}
+        query={search}
+        index={index}
+        count={favoriteCount}
+        noHistory={noHistory}
+        selected={!preview.fromFavorites && item === selection.selectedItem}
+        shortcutNumber={showShortcutBadges && index < 9 ? index + 1 : undefined}
+        onViewAll={favorites.viewAll}
+        onPaste={pasteItem}
+        onMenu={menuFor}
+      />
+    ) : (
       <ClipboardCard
         item={item}
         t={t}
-        selected={item.id === selection.selectedId}
+        selected={!preview.fromFavorites && item === selection.selectedItem}
         batchMode={selection.batchMode}
         batchChecked={selection.batchIds.has(item.id)}
         shortcutNumber={showShortcutBadges && index < 9 ? index + 1 : undefined}
-        onPaste={paste as (entry: ClipboardEntry) => void}
+        onPaste={paste}
         onToggleBatch={toggleBatch}
         onContextMenu={showCardMenu}
         onEdit={editEntry}
@@ -585,8 +610,14 @@ const App = () => {
       canTranslate,
       deleteEntry,
       editEntry,
+      favoriteCount,
+      favorites.viewAll,
+      menuFor,
+      noHistory,
       paste,
+      pasteItem,
       pasteImageTextEntry,
+      preview.fromFavorites,
       search,
       showCardMenu,
       showShortcutBadges,
@@ -626,13 +657,14 @@ const App = () => {
             .catch(() => pushToast(t("pause_failed"), 3000))}
         />
 
-        {recordingPause?.paused && (
+        {recordingPause && (recordingPause.paused || recordingPause.saveFailed) && (
           <RecordingPauseBanner
             t={t}
-            resumeAt={recordingPause.resumeAt}
+            status={recordingPause}
             onResume={() => void invoke("resume_recording").catch((error) => pushToast(t("save_failed") + formatError(error, t), 3000))}
           />
         )}
+        <ClipboardAccessBanner show={historyShow} t={t} pushToast={pushToast} />
         <UpdateBanner t={t} status={updateStatus} showSettings={showSettings}
           onView={updates.openDialog} onDismiss={updates.dismiss} />
 
@@ -655,13 +687,14 @@ const App = () => {
         ) : (
           <>
             <div className="list-toolbar">
-              <HistorySearchBox
-                ref={searchRef}
-                t={t}
-                liveSearch={liveSearch}
-                settled={settled}
-                onClear={clearSearch}
-              />
+              <HistoryFilters filters={filters} t={t} locale={settings.language}>
+                <HistorySearchBox
+                  ref={searchRef}
+                  t={t}
+                  liveSearch={liveSearch}
+                  onClear={clearSearch}
+                />
+              </HistoryFilters>
               <TypeTabs t={t} value={typeFilter} onChange={setTypeFilter} />
             </div>
             {loadFailed && <div role="alert" className="history-load-error">
@@ -677,45 +710,55 @@ const App = () => {
               <ClipboardList
                 ref={listRef}
                 t={t}
-                items={items}
+                items={favorites.rows}
                 loaded={loaded}
                 searching={search.length > 0 || typeFilter !== null}
                 onShowAll={showAll}
+                onClearFilters={isFiltering ? clearFilters : undefined}
                 hasMore={hasMore}
                 loading={loading}
                 show={historyShow}
-                queryReady={readyForViewport && !searchPending}
+                queryReady={listReady && !searchPending}
                 historySelection={selection}
                 selection={cardSelection}
                 onLoadMore={loadMoreItems}
                 renderItem={renderItem}
               />
             </div>
+            {historyUndo.notice && <HistoryUndo t={t} deletion={historyUndo.notice} onUndo={historyUndo.undo} />}
           </>
         )}
       </div>
 
       {panel.kind && (
         <aside className="side-panel">
-          {(panel.kind === "favorites" || (panel.kind === "preview" && panelUnderPreview.current === "favorites")) && (
+          {panels.favoritesMounted && (
             <FavoritesPanel hidden={panel.kind !== "favorites"} requestRemoval={requestRemoval}
+              library={favorites.library}
+              request={favorites.request}
               ref={favoritesRef}
               t={t}
               pushToast={pushToast}
-              onPasteFailed={failed}
+              {...pasteCallbacks}
               onEditingChange={setFavoriteEditing}
+              onPreviewChange={preview.fromFavorites ? preview.setFavorite : undefined}
+              onPreviewMissing={preview.missing}
+              onClosePreview={hidePreview}
+              onNavigate={model.preferSelection}
             />
           )}
           {panel.kind === "edit" && editing && (
             <EditPanel
               ref={editRef}
+              isComposing={windowClose.isComposing}
+              onRestore={panels.restore}
               key={`${editing.id}:${editing.created_at ?? 0}`}
               t={t}
               entry={editing}
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
               pushToast={pushToast}
-              onPasteFailed={failed}
+              {...pasteCallbacks}
               onClose={closeSidePanel}
             />
           )}
@@ -729,21 +772,24 @@ const App = () => {
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
               pushToast={pushToast}
-              onPasteFailed={failed}
+              {...pasteCallbacks}
               onClose={closeSidePanel}
             />
           )}
           {panel.kind === "preview" && previewEntry && (
-            <PreviewPanel key={`${previewEntry.id}:${previewEntry.created_at ?? 0}`} t={t} entry={previewEntry} />
+            <PreviewPanel key={`${previewEntry.favorite ? "favorite" : "history"}:${previewEntry.id}:${previewEntry.created_at ?? 0}`}
+              ref={preview.panelRef} t={t} entry={previewEntry} query={preview.query} onSelection={onSelection} />
           )}
           {panel.kind === "queue" && sequentialActive && (
             <QueuePanel
               t={t}
+              kind={queue.kind}
               items={queue.items}
               hotkey={sequentialHotkey}
               onReorder={(queueIds) => void invoke("reorder_sequential_queue", { queueIds }).catch(sequentialFailed)}
               onRemove={(queueId) => void invoke("remove_sequential_entry", { queueId }).catch(sequentialFailed)}
               onClear={() => void invoke("clear_sequential_queue").catch(sequentialFailed)}
+              onStopCollecting={() => void invoke("stop_sequential_collection").catch(sequentialFailed)}
               onEnd={stopSequential}
               onPaste={() => void invoke("paste_next_step").catch(sequentialFailed)}
             />
@@ -763,7 +809,8 @@ const App = () => {
               onRemove={toggleBatch}
               deleteAfterPaste={deleteAfterPaste}
               moveToTopAfterPaste={moveToTopAfterPaste}
-              onPasteFailed={failed}
+              {...pasteCallbacks}
+              onNotice={showPasteNotice}
               onStartSequential={startSequentialFromBatch}
               onClose={closeSidePanel}
             />

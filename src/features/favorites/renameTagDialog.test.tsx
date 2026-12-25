@@ -35,6 +35,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 const { default: FavoritesPanel } = await import("./FavoritesPanel");
+const { useFavoriteLibrary } = await import("./useFavoriteSearch");
 
 const t = (key: string) => translations.en[key as TranslationKey];
 const favorite = (id: number, tags: string[]): FavoriteItem => ({
@@ -78,10 +79,12 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  act(() => root.render(
-    <FavoritesPanel hidden={false} t={t} requestRemoval={() => {}} onPasteFailed={() => {}}
-      pushToast={message => toasts.push(message)} />
-  ));
+  function Panel() {
+    const library = useFavoriteLibrary(true);
+    return <FavoritesPanel library={library} hidden={false} t={t} requestRemoval={() => {}} onPasteFailed={() => {}}
+      afterPaste={() => {}} pushToast={message => toasts.push(message)} />;
+  }
+  act(() => root.render(<Panel />));
   await settle();
 });
 

@@ -1,9 +1,90 @@
 // @vitest-environment happy-dom
 import { expect, test } from "vitest";
 import { blurPanelButtonOnShow, clearSearchAfterLongHide, createPanelShows } from "./panelShows";
+import { focusSearchInput } from "./SearchBox";
 import { hasOpenDialog } from "./useKeyboard";
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+test("restoring a collapsed preview resumes history without resetting the selection or focusing search", async () => {
+  const resets: boolean[] = [];
+  let focused = 0;
+  const shows = createPanelShows((_, reset) => resets.push(reset), () => {}, () => { focused++; });
+  try {
+    shows.visibilityChanged(true);
+    shows.hidden();
+    shows.shown(true);
+    await nextFrame();
+    expect(resets).toEqual([false]);
+    expect(focused).toBe(0);
+    shows.searchRequested();
+    expect(focused).toBe(1);
+    shows.hidden();
+    shows.shown();
+    await nextFrame();
+    expect(resets).toEqual([false, true]);
+    expect(focused).toBe(2);
+  } finally {
+    shows.dispose();
+  }
+});
+
+test("first visibility focuses search once and a late native show preserves the insertion point", async () => {
+  const input = document.body.appendChild(document.createElement("input"));
+  let focused = 0;
+  const shows = createPanelShows(() => {}, () => {}, () => {
+    focused++;
+    focusSearchInput(input, "all");
+  });
+  try {
+    shows.visibilityChanged(false);
+    await nextFrame();
+    expect(focused).toBe(0);
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(document.activeElement).toBe(input);
+    input.setRangeText("发", 0, 0, "end");
+    shows.shown();
+    await nextFrame();
+    input.setRangeText("票");
+    expect(input.value).toBe("发票");
+    expect(focused).toBe(1);
+  } finally {
+    shows.dispose();
+    input.remove();
+  }
+});
+
+test("ordinary visibility changes keep focus and hiding cancels a queued shortcut", async () => {
+  const resets: boolean[] = [];
+  let focused = 0;
+  const shows = createPanelShows((_, reset) => resets.push(reset), () => {}, () => { focused++; });
+  try {
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(focused).toBe(1);
+    shows.visibilityChanged(false);
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(focused).toBe(1);
+    shows.searchRequested();
+    expect(focused).toBe(2);
+    expect(resets).toEqual([false, false]);
+    shows.visibilityChanged(false);
+    shows.searchRequested();
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(focused).toBe(3);
+    shows.visibilityChanged(false);
+    shows.searchRequested();
+    shows.hidden();
+    shows.visibilityChanged(true);
+    await nextFrame();
+    expect(focused).toBe(3);
+  } finally {
+    shows.dispose();
+  }
+});
 
 test("reopening preserves a recent search and clears it after a long absence", () => {
   const form = document.createElement("form");

@@ -11,6 +11,8 @@ import appLogo from "../../../assets/logo.png";
 import AppSelectorModal from "./AppSelectorModal";
 import TranslationSettings from "./groups/TranslationSettings";
 import { IgnoredApps } from "./groups/IgnoredApps";
+import { PasteFormatRules } from "./groups/PasteFormatRules";
+import { PastePermission } from "./groups/PastePermission";
 import { StorageSettings } from "./groups/StorageSettings";
 import { BackupSettings } from "./groups/BackupSettings";
 import { HotkeyField, Row, Section, Segmented, Toggle } from "./controls";
@@ -24,7 +26,7 @@ import type { TranslationConfig } from "../../translate/config";
 import type { ConfirmDialogState, Locale, WindowPinMode } from "../../../shared/types";
 import { withNativeDialog } from "../../../shared/lib/focus";
 import { formatError } from "../../../shared/lib/errorMessage";
-import { requestMacAccessibility } from "../../../shared/lib/macAccessibility";
+import { readMacPermission, type MacPermission } from "../../../shared/lib/macAccessibility";
 import { GITHUB_URL } from "../../../shared/config";
 import { ACCENTS, ACCENT_NAMES, ACCENT_SETTING_KEY, normalizeAccent } from "../../../shared/lib/accent";
 import { APPEARANCE_SETTING_KEY, normalizeAppearance } from "../../../shared/lib/appearance";
@@ -83,7 +85,7 @@ const SettingsPage = ({
   const [autostart, setAutostart] = useState(false);
   const autostartRead = useRef(0);
   const changingAutostart = useRef(false);
-  const [accessibilityGranted, setAccessibilityGranted] = useState(true);
+  const [permission, setPermission] = useState<MacPermission | null>(null);
   const [dataPath, setDataPath] = useState("");
   const [installedApps, setInstalledApps] = useState<InstalledAppOption[]>([]);
   const [defaultApps, setDefaultApps] = useState<Record<string, string>>({});
@@ -155,7 +157,7 @@ const SettingsPage = ({
 
   useEffect(() => {
     if (!show || show.aborted || !openSections.common) return;
-    return watchPermission(show, () => invoke<boolean>("check_macos_permissions"), setAccessibilityGranted);
+    return watchPermission(show, readMacPermission, setPermission);
   }, [show, openSections.common]);
 
   const hotkey = values["app.hotkey"] ?? "";
@@ -346,19 +348,7 @@ const SettingsPage = ({
             onChange={(enabled) => save("app.update_check_enabled", String(enabled))}
           />
         </Row>
-        {!accessibilityGranted && (
-          <Row label={t("accessibility_permission")} hint={t("accessibility_permission_hint")}>
-            <button
-              type="button"
-              className="glass-button is-compact"
-              onClick={() => {
-                requestMacAccessibility().catch(() => pushToast(t("accessibility_settings_failed"), 4000));
-              }}
-            >
-              {t("accessibility_go_authorize")}
-            </button>
-          </Row>
-        )}
+        {permission && <PastePermission status={permission} t={t} pushToast={pushToast} />}
       </Section>
 
       <Section icon={Palette} title={t("section_interface")} open={!!openSections.interface} onToggle={() => toggleSection("interface")}>
@@ -490,6 +480,7 @@ const SettingsPage = ({
             onChange={(enabled) => save("app.move_to_top_after_paste", String(enabled))}
           />
         </Row>
+        <PasteFormatRules t={t} pushToast={pushToast} />
       </Section>
 
       <Section icon={Languages} title={t("section_translate")} open={!!openSections.translate} onToggle={() => toggleSection("translate")}>

@@ -1,4 +1,4 @@
-import type { ClipboardEntry } from "../types";
+import type { ClipboardEntry, Translate } from "../types";
 
 /** SQLite may give a deleted entry's ID to the next copy. */
 export interface EntryKey {
@@ -7,6 +7,14 @@ export interface EntryKey {
 }
 
 export const entryKey = (entry: ClipboardEntry): EntryKey => ({ id: entry.id, createdAt: entry.created_at ?? 0 });
+
+export function entrySource(entry: ClipboardEntry, t: Translate) {
+  const source = entry.matched_copy ?? entry;
+  return {
+    name: source.source_app || (entry.matched_copy ? t("history_source_unknown") : ""),
+    path: source.source_app_path?.trim() || undefined,
+  };
+}
 
 export const isEntry = (entry: ClipboardEntry, key: EntryKey) =>
   entry.id === key.id && (entry.created_at ?? 0) === key.createdAt;

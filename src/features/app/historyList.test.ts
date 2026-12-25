@@ -3,7 +3,7 @@ import type { ClipboardEntry } from "../../shared/types";
 import { entryKey } from "../../shared/lib/clipboardTypes";
 import { DatabaseSync } from "node:sqlite";
 import { appendPage, compareEntries, insertEntry, promoteEntry, readNextHistoryPage, removedEntries, refreshCount, removeEntries,
-  removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
+  pendingHistoryRows, removeIdentities, restoreDeletedEntry, reuseRows } from "./historyList";
 
 const entry = (id: number, extra: Partial<ClipboardEntry> = {}): ClipboardEntry => ({
   id,
@@ -42,6 +42,39 @@ class Store {
 
 const PAGE = 10;
 
+test("refreshes reuse unchanged excerpts and replace them when a different word or field matched", () => {
+  const old = entry(1, { match_excerpt: { source: "content", text: "…发票已寄出" } });
+  const refresh = (match_excerpt: ClipboardEntry["match_excerpt"]) =>
+    reuseRows([old], [{ ...old, match_excerpt }])[0];
+  expect(refresh({ source: "content", text: "…发票已寄出" })).toBe(old);
+  expect(refresh({ source: "content", text: "…财务确认" }).match_excerpt?.text).toBe("…财务确认");
+  expect(refresh({ source: "ocr", text: "…发票已寄出" })).not.toBe(old);
+  expect(reuseRows([old], [entry(1)])[0].match_excerpt).toBeUndefined();
+});
+
+test("typing keeps the last filtered page until a different source or date is requested", () => {
+  const filter = JSON.stringify({ sourceKey: "Notes", from: 1000 });
+  const rows = [entry(1, { matched_copy: { source_app: "Notes", source_app_path: null, copied_at: 2000 } })];
+  expect(pendingHistoryRows(rows, filter, filter, null)).toBe(rows);
+  expect(pendingHistoryRows(rows, filter, filter, "text")).toEqual(rows);
+  expect(pendingHistoryRows(rows, filter, filter, "image")).toEqual([]);
+  expect(pendingHistoryRows(rows, filter, JSON.stringify({ sourceKey: "Notes", from: 3000 }), null)).toEqual([]);
+  expect(pendingHistoryRows(rows, filter, JSON.stringify({ sourceKey: "Mail", from: 1000 }), null)).toEqual([]);
+  expect(pendingHistoryRows(rows, filter, undefined, null)).toEqual([]);
+  expect(pendingHistoryRows([entry(1)], undefined, filter, null)).toEqual([]);
+});
+
+test("reuse a filtered card only while the displayed source, path and copy time agree", () => {
+  const copy: NonNullable<ClipboardEntry["matched_copy"]> = { source_app: "Notes", source_app_path: null, copied_at: 2000 };
+  const old = entry(1, { matched_copy: copy });
+  const reuse = (change: Partial<typeof copy>) => reuseRows([old], [{ ...old, matched_copy: { ...copy, ...change } }])[0];
+  expect(reuse({})).toBe(old);
+  expect(reuse({ copied_at: 2100 })).not.toBe(old);
+  expect(reuse({ source_app: "备忘录" })).not.toBe(old);
+  expect(reuse({ source_app_path: "/Applications/Notes.app" })).not.toBe(old);
+  expect(reuseRows([old], [entry(1)])[0].matched_copy).toBeUndefined();
+});
+
 /** Loads pages until the end, the way scrolling does: offset = rows shown. */
 const loadAll = (store: Store, shown: ClipboardEntry[]) => {
   let list = shown;
@@ -52,6 +85,28 @@ const loadAll = (store: Store, shown: ClipboardEntry[]) => {
 };
 
 describe("pagination offset", () => {
+  test("a matching copy arriving during a filtered page read reloads its boundary and excludes unrelated copies", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(`CREATE TABLE copies(id INTEGER PRIMARY KEY, app TEXT, copied_at INTEGER);
+        INSERT INTO copies VALUES(1,'Notes',101),(2,'Notes',102),(3,'Notes',103)`);
+      const select = db.prepare("SELECT * FROM copies WHERE app=? ORDER BY copied_at DESC LIMIT ? OFFSET ?");
+      const read = (offset: number, limit: number) => select.all("Notes", limit, offset).map((copy) =>
+        entry(Number(copy.id), { matched_copy: { source_app: String(copy.app), copied_at: Number(copy.copied_at) } }));
+      const initial = read(0, 2);
+      const pending = readNextHistoryPage(initial, 2, async (offset, limit) => {
+        await Promise.resolve();
+        return read(offset, limit);
+      });
+      db.exec("INSERT INTO copies VALUES(4,'Notes',104),(5,'Safari',105)");
+      const page = await pending;
+      expect(ids(page.rows)).toEqual([4, 3, 2, 1]);
+      expect(page.more).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
   test("a committed deletion before the page response and a late event keep both SQLite pages exact", async () => {
     const db = new DatabaseSync(":memory:");
     try {
@@ -79,6 +134,19 @@ describe("pagination offset", () => {
     } finally {
       db.close();
     }
+  });
+
+  test("undo admits subsequent copies of the restored entry and keeps an older deletion hidden", () => {
+    const removed = removedEntries();
+    const old = entryKey(entry(4, { created_at: 10 }));
+    const current = entry(4, { created_at: 20 });
+    removed.remember(old);
+    removed.remember(entryKey(current));
+    removed.forget([entryKey(current)]);
+    const copy = { ...current, sort_at: 30 };
+    expect(removed.has(entryKey(copy))).toBe(false);
+    expect(removed.has(old)).toBe(true);
+    expect(insertEntry([entry(5), current], copy, null, false)).toEqual([copy, entry(5)]);
   });
 
   test("an older session promotion can reuse a more recently deleted positive id", () => {

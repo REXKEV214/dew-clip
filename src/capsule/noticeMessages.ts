@@ -19,10 +19,12 @@ export const noticeMessages = {
     sequential_round_done: "本轮已贴完（{total} 项）",
     sequential_round_again: "再次复制开始新一轮",
     sequential_skipped: "已跳过一项（记录已删除）",
+    sequential_missing_file_one: "缺少 1 个文件，已粘贴其余文件",
+    sequential_missing_files: "缺少 {count} 个文件，已粘贴其余文件",
     sequential_skip_retry: "再按一次 {hotkey}",
     sequential_empty: "队列已空",
     sequential_paste_failed: "顺序粘贴失败",
-    sequential_permission_hint: "请在系统设置中开启辅助功能权限",
+    sequential_permission_hint: "请在系统设置中允许 DewClip 自动粘贴",
     type_rich_text: "富文本",
   },
   en: {
@@ -45,10 +47,15 @@ export const noticeMessages = {
     sequential_round_done: "Round complete ({total})",
     sequential_round_again: "Copy again to start a new round",
     sequential_skipped: "Skipped a deleted item",
+    sequential_missing_file_one: "1 file missing. Pasted the rest.",
+    sequential_missing_files: "{count} files missing. Pasted the rest.",
     sequential_skip_retry: "Press {hotkey} again",
     sequential_empty: "Queue is empty",
     sequential_paste_failed: "Sequential paste failed",
-    sequential_permission_hint: "Allow Accessibility in System Settings",
+    sequential_permission_hint: "Allow DewClip to paste automatically in System Settings",
     type_rich_text: "Rich Text",
   },
 };
+
+export const sequentialMissingMessage = (count: number, t: (key: keyof typeof noticeMessages.zh) => string) =>
+  t(count === 1 ? "sequential_missing_file_one" : "sequential_missing_files").replace("{count}", String(count));

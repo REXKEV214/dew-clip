@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findMatchedFilePath, hasMatch, matchedExcerpt, splitMatches } from "./searchHighlight";
+import { findMatchedFilePath, hasMatch, matchedExcerpt, searchParts, splitMatches } from "./searchHighlight";
 
 describe("splitMatches", () => {
   it("marks every occurrence", () => {
@@ -17,9 +17,31 @@ describe("splitMatches", () => {
     ]);
   });
 
+  it("marks the original dotted I even when lowercasing expands it into two characters", () => {
+    expect(splitMatches("…İstanbul 发票", "i 发票")).toEqual([
+      { text: "…", match: false },
+      { text: "İ", match: true },
+      { text: "stanbul ", match: false },
+      { text: "发票", match: true },
+    ]);
+  });
+
   it("treats the term literally", () => {
     expect(hasMatch(splitMatches("a+b=c", "a+b"))).toBe(true);
     expect(hasMatch(splitMatches("aab", "a+b"))).toBe(false);
+  });
+
+  it("counts the two folded positions of a dotted I only once, including at the limit", () => {
+    const query = "i \u0307";
+    expect(searchParts("İ", query, 1)).toEqual({ parts: [{ text: "İ", match: true }], count: 1, more: false });
+    expect(searchParts("İ i", query, 2)).toEqual({
+      parts: [{ text: "İ", match: true }, { text: " ", match: false }, { text: "i", match: true }],
+      count: 2, more: false,
+    });
+    expect(searchParts("İ i", query, 1)).toEqual({
+      parts: [{ text: "İ", match: true }, { text: " i", match: false }],
+      count: 1, more: true,
+    });
   });
 
   it("leaves text alone without a term or a match", () => {

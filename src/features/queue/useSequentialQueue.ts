@@ -6,7 +6,7 @@ import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
 
 export interface SequentialItem {
   queueId: number;
-  identity: EntryKey;
+  source: { kind: "history"; identity: EntryKey } | { kind: "line" };
   contentType: string;
   preview: string;
   mediaPath: string | null;

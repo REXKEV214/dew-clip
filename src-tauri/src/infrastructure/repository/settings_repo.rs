@@ -1,4 +1,4 @@
-use crate::database::{is_sensitive_key, is_translation_secret};
+use crate::database::{is_sensitive_key, is_translation_secret, PASTE_FORMAT_RULES_KEY, RECORDING_PAUSE_KEY};
 use crate::infrastructure::encryption;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::collections::HashMap;
@@ -20,6 +20,21 @@ pub struct SqliteSettingsRepository {
     conn: Arc<Mutex<Connection>>,
 }
 
+fn setting_value(key: &str, value: Result<String>) -> Result<String> {
+    match value {
+        // 粘贴格式损坏时按没有规则处理，不能影响启动和其他设置。
+        Err(rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::FromSqlConversionFailure(..))
+            if key == PASTE_FORMAT_RULES_KEY => Ok("[]".to_string()),
+        value => value,
+    }
+}
+
+fn setting_pair(row: &rusqlite::Row<'_>) -> Result<(String, String)> {
+    let key: String = row.get(0)?;
+    let value = setting_value(&key, row.get(1))?;
+    Ok((key, value))
+}
+
 impl SqliteSettingsRepository {
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
         Self { conn }
@@ -27,8 +42,9 @@ impl SqliteSettingsRepository {
 
     pub fn app_settings(&self) -> Result<HashMap<String, String>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key GLOB 'app.*'")?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        // 暂停状态单独读取。即使它已无法解码，也要让用户能启动并手动恢复。
+        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key GLOB 'app.*' AND key != ?")?;
+        let rows = stmt.query_map([RECORDING_PAUSE_KEY], setting_pair)?;
         rows.collect()
     }
 
@@ -39,7 +55,7 @@ impl SqliteSettingsRepository {
     }
 
     pub(crate) fn get_stored(conn: &Connection, key: &str) -> Result<Option<String>> {
-        conn.query_row("SELECT value FROM settings WHERE key = ?", [key], |row| row.get(0))
+        conn.query_row("SELECT value FROM settings WHERE key = ?", [key], |row| setting_value(key, row.get(0)))
             .optional()
     }
 
@@ -80,10 +96,8 @@ impl SqliteSettingsRepository {
     }
 
     pub(crate) fn all_from(conn: &Connection) -> Result<HashMap<String, String>> {
-        let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
+        let mut stmt = conn.prepare("SELECT key, value FROM settings WHERE key != ?")?;
+        let rows = stmt.query_map([RECORDING_PAUSE_KEY], setting_pair)?;
 
         let mut settings = HashMap::new();
         for row in rows {
@@ -139,7 +153,7 @@ impl SettingsRepository for SqliteSettingsRepository {
     fn undecryptable_keys(&self) -> Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let rows = stmt.query_map([], setting_pair)?;
         let mut keys = Vec::new();
         for row in rows {
             let (key, value) = row?;

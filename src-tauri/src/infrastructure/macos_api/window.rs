@@ -31,6 +31,9 @@ pub fn start_window_tracking() {
             .and_then(|app| app.downcast::<NSRunningApplication>().ok())
         {
             remember_external_app(&app);
+            if let Some(id) = app.bundleIdentifier() {
+                super::permissions::application_activated(&id.to_string());
+            }
         }
     });
     // The observer lives for the lifetime of the application.

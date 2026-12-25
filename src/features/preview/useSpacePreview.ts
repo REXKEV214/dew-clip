@@ -1,12 +1,12 @@
-import { useEffect, useRef } from "react";
-import type { ClipboardEntry, SidePanelKind } from "../../shared/types";
-import { hasOpenDialog, isField, isInteractiveControl } from "../app/useKeyboard";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import type { ClipboardEntry, FavoriteItem, SidePanelKind } from "../../shared/types";
+import { hasOpenDialog } from "../app/useKeyboard";
 
 /** 松开之前经过此时长即进入按住预览。 */
 const HOLD_MS = 250;
 const CARD_ID_PREFIX = "clipboard-item-";
 
-export type PreviewEntry = ClipboardEntry & { favorite?: boolean };
+export type PreviewEntry = ClipboardEntry & { favorite?: FavoriteItem; favoriteQuery?: string };
 
 export const canPreview = (entry: ClipboardEntry) => entry.content_type !== "file" || Boolean(entry.content.trim());
 
@@ -20,98 +20,91 @@ export const entryIdFromCard = (elementId: string | undefined): number | null =>
   return raw && Number.isInteger(id) ? id : null;
 };
 
+export function usePreviewPointer() {
+  const card = useRef<HTMLElement | null>(null);
+  const preferSelection = useCallback(() => { card.current = null; }, []);
+
+  useEffect(() => {
+    // 窗口出现或列表滚动会补发 mouseover，只有 mousemove 的屏幕坐标变化才改变预览对象。
+    let lastX: number | undefined;
+    let lastY: number | undefined;
+    const move = (event: MouseEvent) => {
+      if (lastX === event.screenX && lastY === event.screenY) return;
+      lastX = event.screenX;
+      lastY = event.screenY;
+      card.current = event.target instanceof Element ? event.target.closest(".card, .favorite-row") : null;
+    };
+    const leave = (event: MouseEvent) => {
+      if (event.relatedTarget instanceof Node && card.current?.contains(event.relatedTarget)) return;
+      preferSelection();
+    };
+    window.addEventListener("mousemove", move, true);
+    window.addEventListener("mouseout", leave, true);
+    window.addEventListener("blur", preferSelection);
+    return () => {
+      window.removeEventListener("mousemove", move, true);
+      window.removeEventListener("mouseout", leave, true);
+      window.removeEventListener("blur", preferSelection);
+    };
+  }, [preferSelection]);
+
+  const hoveredCard = () => card.current?.isConnected ? card.current : null;
+  return { hoveredCard, preferSelection };
+}
+
 interface SpacePreviewOptions {
   enabled: boolean;
-  items: ClipboardEntry[];
-  selectedIndex: number | null;
-  open?: boolean;
-  favoriteAtFocus?: () => PreviewEntry | null | undefined;
   onOpen: (entry: PreviewEntry) => void;
   onClose: () => void;
 }
 
-/** The card under the mouse, or else the one picked with the arrow keys. */
-const pickEntry = ({ items, selectedIndex, favoriteAtFocus }: SpacePreviewOptions) => {
-  const favorite = favoriteAtFocus?.();
-  if (favorite !== undefined) return favorite;
-  const hovered = entryIdFromCard(document.querySelector<HTMLElement>(".card:hover")?.id);
-  if (hovered !== null) return items.find((item) => item.id === hovered) ?? null;
-  return selectedIndex === null ? null : items[selectedIndex] ?? null;
-};
-
 /** 轻按切换固定预览，长按松开后恢复原面板。 */
 export const useSpacePreview = (options: SpacePreviewOptions) => {
   const ref = useRef(options);
-  const cancelRef = useRef<() => void>(() => {});
-  ref.current = options;
+  useLayoutEffect(() => { ref.current = options; });
+  const pressed = useRef<PreviewEntry | null>(null);
+  const timer = useRef<number | null>(null);
+  const cancel = useCallback(() => {
+    pressed.current = null;
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+  }, []);
+
+  const press = useCallback((entry: PreviewEntry) => {
+    if (pressed.current || !canPreview(entry)) return;
+    pressed.current = entry;
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      if (!ref.current.enabled || hasOpenDialog()) { cancel(); return; }
+      ref.current.onOpen(entry);
+    }, HOLD_MS);
+  }, [cancel]);
 
   useEffect(() => {
-    let timer: number | null = null;
-    let pressed: PreviewEntry | null = null;
-    let previewing = false;
-
-    const cancel = () => {
-      pressed = null;
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-      previewing = false;
-    };
-    cancelRef.current = cancel;
-    const release = () => {
-      const wasPreviewing = previewing;
+    const blur = () => {
+      const holding = pressed.current && timer.current === null;
       cancel();
-      if (wasPreviewing) ref.current.onClose();
+      if (holding) ref.current.onClose();
     };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (event.repeat) {
-        if (pressed) event.preventDefault();
-        return;
-      }
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (isInteractiveControl(event.target)) return;
-      if (!ref.current.enabled || isField(event.target) || hasOpenDialog()) return;
-
-      // Space would also scroll the list.
-      if (pressed) return;
-      if (ref.current.open) {
-        event.preventDefault();
-        ref.current.onClose();
-        return;
-      }
-      const entry = pickEntry(ref.current);
-      if (!entry || !canPreview(entry)) return;
-      event.preventDefault();
-      pressed = entry;
-      timer = window.setTimeout(() => {
-        timer = null;
-        if (!ref.current.enabled || hasOpenDialog()) { cancel(); return; }
-        previewing = true;
-        ref.current.onOpen(entry);
-      }, HOLD_MS);
-    };
-
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || !pressed) return;
+      if ((event.code !== "Space" && event.key !== " ") || !pressed.current) return;
+      const entry = pressed.current;
+      const holding = timer.current === null;
+      cancel();
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
-      const tapped = !previewing ? pressed : null;
-      release();
-      if (tapped && ref.current.enabled && !hasOpenDialog()) ref.current.onOpen(tapped);
+      if (holding) ref.current.onClose();
+      else if (ref.current.enabled && !hasOpenDialog()) ref.current.onOpen(entry);
     };
 
-    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
-    // The key-up goes to whatever took the focus.
-    window.addEventListener("blur", release);
+    window.addEventListener("blur", blur);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("blur", release);
-      release();
+      window.removeEventListener("blur", blur);
+      cancel();
     };
-  }, []);
-  return cancelRef;
+  }, [cancel]);
+
+  return { press, cancel };
 };

@@ -898,8 +898,11 @@ pub async fn paste_favorite(
     created_at: Option<i64>,
     plain: Option<bool>,
     copy_only: Option<bool>,
+    confirmed_missing: Option<Vec<String>>,
 ) -> AppResult<()> {
+    use crate::services::clipboard_ops::resolve_paste_application;
     let generation = crate::infrastructure::macos_api::window::panel_generation();
+    let destination = resolve_paste_application();
     let handle = app_handle.clone();
     let favorite = tauri::async_runtime::spawn_blocking(move || encryption::read_with_key(|| {
         let state = handle.state::<DbState>();
@@ -917,10 +920,13 @@ pub async fn paste_favorite(
     crate::services::clipboard_ops::paste_stored_content(
         &app_handle,
         &state,
+        &destination,
         &content,
         &favorite.content_type,
-        if plain == Some(true) { None } else { favorite.html_content.as_deref() },
+        favorite.html_content.as_deref(),
         copy_only == Some(true),
+        plain == Some(true),
+        confirmed_missing.as_deref(),
         generation,
     )
     .await

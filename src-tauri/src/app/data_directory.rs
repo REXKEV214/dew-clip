@@ -389,7 +389,34 @@ fn redirected_directory(default: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn rewrite_text(value: &str, source: &Path, destination: &Path) -> String {
+// 同一个地址可以混用原文和百分号编码，按旧路径的 UTF-8 字节逐个匹配。
+fn after_url_path<'a>(address: &'a str, path: &str) -> Option<&'a str> {
+    let mut offset = 0;
+    for byte in path.bytes() {
+        let raw = *address.as_bytes().get(offset)?;
+        if raw == b'%' && address.get(offset + 1..offset + 3)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok()) == Some(byte)
+        {
+            offset += 3;
+        } else if raw == byte {
+            offset += 1;
+        } else {
+            return None;
+        }
+    }
+    address.get(offset..)
+}
+
+fn directory_end(suffix: &str) -> bool {
+    suffix.starts_with('/') || suffix.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("%2F"))
+}
+
+pub(super) fn rewrite_text(
+    value: &str,
+    source: &Path,
+    destination: &Path,
+    boundary: impl Fn(&str) -> bool,
+) -> String {
     let old = source.to_string_lossy();
     let new = destination.to_string_lossy();
     let encoded = |s: &str| {
@@ -398,21 +425,45 @@ fn rewrite_text(value: &str, source: &Path, destination: &Path) -> String {
             .collect::<Vec<_>>()
             .join("/")
     };
-    let mut result = value.to_owned();
-    for (from, to) in [
+    let paths = [
         (old.to_string(), new.to_string()),
         (encoded(&old), encoded(&new)),
-        (
-            urlencoding::encode(&old).into_owned(),
-            urlencoding::encode(&new).into_owned(),
-        ),
-    ] {
-        if result == from {
-            result = to;
-        } else {
-            result = result.replace(&format!("{from}/"), &format!("{to}/"));
-            result = result.replace(&format!("{from}%2F"), &format!("{to}%2F"));
+        (urlencoding::encode(&old).into_owned(), urlencoding::encode(&new).into_owned()),
+    ];
+    let plain = |text: &str| {
+        let mut result = text.to_owned();
+        for (from, to) in &paths {
+            if result == *from {
+                return to.clone();
+            }
+            let ranges: Vec<_> = result.rmatch_indices(from).filter_map(|(start, matched)| {
+                let end = start + matched.len();
+                boundary(&result[end..]).then_some(start..end)
+            }).collect();
+            for range in ranges {
+                result.replace_range(range, to);
+            }
         }
+        result
+    };
+
+    let Some((before, urls)) = value.split_once("file://") else { return plain(value) };
+    let new = crate::services::clipboard::local_image_url(destination);
+    let mut result = plain(before);
+    for address in urls.split("file://") {
+        let suffix = address.strip_prefix(old.as_ref()).filter(|s| boundary(s))
+            .or_else(|| after_url_path(address, &old).filter(|s| boundary(s)));
+        let rest = if let Some(suffix) = suffix {
+            result.push_str(&new);
+            suffix
+        } else {
+            result.push_str("file://");
+            address
+        };
+        // 地址之外还可能有普通路径，例如同一条富文本里的备用图片。
+        let end = rest.find(['"', '\'', '>', '\n']).unwrap_or(rest.len());
+        result.push_str(&rest[..end]);
+        result.push_str(&plain(&rest[end..]));
     }
     result
 }
@@ -459,10 +510,10 @@ where
         .map_err(|e| error("开始路径迁移", e))?;
     let media_path = |value: &str| {
         ["attachments", "favorites"].iter().fold(value.to_owned(), |value, folder| {
-            rewrite_text(&value, &source.join(folder), &destination.join(folder))
+            rewrite_text(&value, &source.join(folder), &destination.join(folder), directory_end)
         })
     };
-    for table in ["clipboard_history", "favorites"] {
+    for table in ["clipboard_history", "deleted_history", "favorites"] {
         let mut statement = transaction
             .prepare(&format!("PRAGMA table_info({table})"))
             .map_err(|e| error("检查数据字段", e))?;
@@ -552,7 +603,9 @@ where
             .optional()
             .map_err(|e| error("读取背景路径", e))?;
         if let Some(value) = value {
-            let updated = rewrite_value(&value, true, |value| rewrite_text(value, source, destination), decrypt, encrypt)?;
+            let updated = rewrite_value(&value, true, |value| {
+                rewrite_text(value, source, destination, directory_end)
+            }, decrypt, encrypt)?;
             if updated != value {
                 transaction
                     .execute(

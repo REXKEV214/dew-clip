@@ -88,6 +88,7 @@ fn pin_session_entry(
     if entry.created_at == 0 {
         entry.created_at = entry.timestamp;
     }
+    entry.session_copied_at = Some(item.session_copied_at.unwrap_or(item.timestamp));
     entry.sort_at = chrono::Utc::now().timestamp_millis();
     entry.timestamp = entry.sort_at;
     let id = repo.save_with_conn(conn, &entry, Some(data_dir), None)?;
@@ -118,6 +119,9 @@ pub async fn add_manual_item(
         note: String::new(),
         ocr_text: None,
         ocr_match: false,
+        session_copied_at: None,
+        matched_copy: None,
+        match_excerpt: None,
         timestamp,
         created_at: timestamp,
         last_used_at: 0,
@@ -188,7 +192,12 @@ mod tests {
         })).unwrap();
         let conn = Arc::new(Mutex::new(database::init_db(":memory:").unwrap()));
         let repo = SqliteClipboardRepository::new(conn.clone());
+        entry.session_copied_at = Some(86_400_040);
         let stored = pin_session_entry(&repo, &conn.lock().unwrap(), &root, &entry).unwrap();
+        assert_eq!(conn.lock().unwrap().query_row(
+            "SELECT count(*),min(copied_at),max(copied_at) FROM history_copies", [],
+            |row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?,row.get::<_,i64>(2)?)),
+        ).unwrap(), (2,35,86_400_040));
         assert!(stored.id > 0 && stored.is_pinned);
         assert_eq!(stored.created_at, entry.created_at);
         assert_eq!((stored.image_width, stored.image_height), (Some(32), Some(16)));

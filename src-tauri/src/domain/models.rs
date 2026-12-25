@@ -52,6 +52,33 @@ pub struct ClipboardEntry {
     /// Search results only: an image found by the text in it (its card gets the blue rim).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ocr_match: bool,
+    /// 会话中粘贴和刷新预览也会改变显示时间，复制时间须独立保留到置顶或撤销。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_copied_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_copy: Option<MatchedCopy>,
+    /// 只随当前搜索结果发给卡片，不接受前端回传的片段。
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub match_excerpt: Option<MatchExcerpt>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct MatchExcerpt {
+    pub source: &'static str,
+    pub text: String,
+}
+
+impl std::fmt::Debug for MatchExcerpt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatchExcerpt").field("source", &self.source).finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct MatchedCopy {
+    pub source_app: String,
+    pub source_app_path: Option<String>,
+    pub copied_at: Option<i64>,
 }
 
 fn default_true() -> bool {

@@ -524,7 +524,7 @@ fn toggle_window_on_main(app: &AppHandle) {
         // Pinned: the hotkey can't close it either (only Esc does). Bring it
         // forward instead, in case it was behind something.
         if WINDOW_PINNED.load(Ordering::Relaxed) {
-            focus_clipboard_window_on_main(app, &window);
+            focus_clipboard_window_on_main(app, &window, true);
             if panel::responds_to_global_escape(app) {
                 let _ = app.emit("window-pinned-close-blocked", ());
             }
@@ -534,7 +534,7 @@ fn toggle_window_on_main(app: &AppHandle) {
         return;
     }
 
-    focus_clipboard_window_on_main(app, &window);
+    focus_clipboard_window_on_main(app, &window, true);
 }
 
 fn now_ms() -> u64 {
@@ -680,17 +680,21 @@ pub fn focus_clipboard_window(app_handle: AppHandle) -> Result<(), String> {
     };
     let handle = app_handle.clone();
     app_handle
-        .run_on_main_thread(move || focus_clipboard_window_on_main(&handle, &window))
+        .run_on_main_thread(move || focus_clipboard_window_on_main(&handle, &window, false))
         .map_err(|error| error.to_string())
 }
 
-fn focus_clipboard_window_on_main(app: &AppHandle, window: &WebviewWindow) {
+fn focus_clipboard_window_on_main(app: &AppHandle, window: &WebviewWindow, from_shortcut: bool) {
     use crate::infrastructure::macos_api::window as panel;
 
     panel::remember_frontmost_external_app();
     if panel::is_clipboard_panel_visible() {
         LAST_SHOW_TIMESTAMP.store(now_ms(), Ordering::Relaxed);
         let _ = panel::make_clipboard_panel_key(app);
+        // 对话框结束和普通窗口激活只恢复原焦点。
+        if from_shortcut {
+            let _ = app.emit_to("main", "clipboard-search-requested", ());
+        }
         maybe_open_devtools(window);
         return;
     }

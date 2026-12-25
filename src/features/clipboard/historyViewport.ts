@@ -19,7 +19,7 @@ export function cardInHistoryViewport(card: Bounds, viewport: Bounds): boolean {
 
 export function countCardsInHistoryViewport(scroller: HTMLElement, viewport: Bounds) {
   let count = 0;
-  for (const card of scroller.querySelectorAll(".card")) {
+  for (const card of scroller.querySelectorAll(".card, .search-favorite")) {
     if (cardInHistoryViewport(card.getBoundingClientRect(), viewport)) count++;
   }
   return count;

@@ -13,6 +13,24 @@
   color: var(--text-secondary);
 }
 
+.history-undo {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px var(--space-page);
+  border-top: 0.5px solid var(--glass-line);
+  background: var(--content-fill);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.history-undo .link-button {
+  padding: 5px 4px;
+  font-weight: 600;
+}
+
 .clipboard-list {
   height: 100%;
   /* Virtuoso sets touch inline. Let WebKit manage the layer across hides. */
@@ -295,6 +313,41 @@
 .card-image-frame {
   min-height: 48px;
   margin-top: 2px;
+}
+
+.card-ocr,
+.card-ocr-text {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.card-ocr {
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.card-ocr-label {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.card-ocr-text {
+  flex: 1;
+}
+
+.card-ocr-before,
+.card-ocr-match {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 窄窗口仍给匹配词留出空间，必要时从左侧截断前文。 */
+.card-ocr-before {
+  flex: none;
+  max-width: calc(100% - 8em);
+  direction: rtl;
 }
 
 /* Until the size is known. After that cardImageBox sets it inline. */

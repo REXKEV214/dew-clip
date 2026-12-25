@@ -1,10 +1,10 @@
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Virtuoso, type Components, type ListProps, type VirtuosoHandle } from "react-virtuoso";
 import { Clipboard, SearchX } from "lucide-react";
-import type { HistorySelection } from "../app/useHistorySelection";
-import { indexOfEntry } from "../batch/batchSelection";
+import { selectionIndex, selectionKey, type HistorySelection } from "../app/useHistorySelection";
 import type { ReactNode } from "react";
-import type { ClipboardEntry, Translate } from "../../shared/types";
+import type { Translate } from "../../shared/types";
+import type { PreviewEntry } from "../preview/useSpacePreview";
 import { historyViewport, nudgeHistoryPaint, resetHistoryScroll, watchHistoryViewport } from "./historyViewport";
 
 /**
@@ -13,22 +13,26 @@ import { historyViewport, nudgeHistoryPaint, resetHistoryScroll, watchHistoryVie
  */
 const LIST_RENDER_AHEAD = { top: 300, bottom: 600 };
 
+type ShowCardMenu = (item: PreviewEntry, at: { x: number; y: number }) => void;
+
 export interface ClipboardListHandle {
   resetForShow: (show: AbortSignal) => boolean;
+  showSelectedMenu: (show: ShowCardMenu) => void;
 }
 
 export interface CardSelection {
-  selectedId?: number;
+  selectedItem?: PreviewEntry;
   batchMode: boolean;
   batchIds: ReadonlySet<number>;
 }
 
 interface ClipboardListProps {
   t: Translate;
-  items: ClipboardEntry[];
+  items: PreviewEntry[];
   loaded: boolean;
   searching: boolean;
   onShowAll: () => void;
+  onClearFilters?: () => void;
   hasMore: boolean;
   loading: boolean;
   show: AbortSignal | null;
@@ -36,7 +40,7 @@ interface ClipboardListProps {
   historySelection: HistorySelection;
   selection: CardSelection;
   onLoadMore: () => void;
-  renderItem: (item: ClipboardEntry, index: number, selection: CardSelection) => ReactNode;
+  renderItem: (item: PreviewEntry, index: number, selection: CardSelection) => ReactNode;
 }
 
 interface ListContext {
@@ -46,7 +50,7 @@ interface ListContext {
 }
 
 // Defined once: components created during render are remounted on every render.
-const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
+const LIST_COMPONENTS: Components<PreviewEntry, ListContext> = {
   List: forwardRef<HTMLDivElement, ListProps & { context?: ListContext }>(({ context: _context, ...props }, ref) =>
     <div {...props} ref={ref} data-history-list="" />),
   Header: () => <div className="list-start" />,
@@ -55,13 +59,16 @@ const LIST_COMPONENTS: Components<ClipboardEntry, ListContext> = {
 };
 
 // By entry, not index: a new copy shifts every index.
-const itemKey = (_index: number, item: ClipboardEntry) => `${item.id}:${item.created_at ?? 0}`;
+const itemKey = (_index: number, item: PreviewEntry) => {
+  const { source, id, createdAt } = selectionKey(item);
+  return `${source}:${id}:${createdAt}`;
+};
 
 const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
-  ({ t, items, loaded, searching, onShowAll, hasMore, loading, show, queryReady, historySelection, selection, onLoadMore, renderItem }, ref) => {
+  ({ t, items, loaded, searching, onShowAll, onClearFilters, hasMore, loading, show, queryReady, historySelection, selection, onLoadMore, renderItem }, ref) => {
     const selected = useSyncExternalStore(historySelection.subscribe, historySelection.get);
-    const selectedIndex = useMemo(() => indexOfEntry(items, selected), [items, selected]);
-    const selectedId = selection.batchMode || selectedIndex === null ? undefined : items[selectedIndex]?.id;
+    const selectedIndex = useMemo(() => selectionIndex(items, selected), [items, selected]);
+    const selectedItem = selection.batchMode || selectedIndex === null ? undefined : items[selectedIndex];
     const virtuosoRef = useRef<VirtuosoHandle>(null);
     const scrollerRef = useRef<HTMLElement | null>(null);
     const scrolledFor = useRef<AbortSignal | null>(null);
@@ -77,7 +84,23 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
       if (reset) scrolledFor.current = signal;
       return reset;
     }, []);
-    useImperativeHandle(ref, () => ({ resetForShow }), [resetForShow]);
+    const showSelectedMenu = useCallback((showMenu: ShowCardMenu) => {
+      const target = historySelection.get();
+      const index = selectionIndex(items, target);
+      if (index === null) return;
+      const item = items[index];
+      virtuosoRef.current?.scrollIntoView({
+        index, behavior: "auto",
+        done: () => {
+          if (historySelection.get() !== target) return;
+          const card = document.getElementById(item.favorite ? `search-favorite-${item.id}` : `clipboard-item-${item.id}`);
+          if (!card?.classList.contains("is-selected")) return;
+          const bounds = card.getBoundingClientRect();
+          showMenu(item, { x: bounds.right, y: bounds.top });
+        },
+      });
+    }, [historySelection, items]);
+    useImperativeHandle(ref, () => ({ resetForShow, showSelectedMenu }), [resetForShow, showSelectedMenu]);
 
     const hasItems = items.length > 0;
     useLayoutEffect(() => {
@@ -109,7 +132,7 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
       []
     );
     const itemContent = useCallback(
-      (index: number, item: ClipboardEntry, context: ListContext) => (
+      (index: number, item: PreviewEntry, context: ListContext) => (
         <div className="list-row">{renderItem(item, index, context.selection)}</div>
       ),
       [renderItem]
@@ -120,15 +143,17 @@ const ClipboardList = forwardRef<ClipboardListHandle, ClipboardListProps>(
     const rangeChanged = useCallback(({ endIndex }: { endIndex: number }) => {
       if (endIndex >= items.length - 40) endReached();
     }, [endReached, items.length]);
-    const context = useMemo(() => ({ t, loading, selection: { ...selection, selectedId } }), [loading, selectedId, selection, t]);
+    const context = useMemo(() => ({ t, loading, selection: { ...selection, selectedItem } }), [loading, selectedItem, selection, t]);
 
     if (loaded && items.length === 0 && queryReady) {
       return (
         <div className="empty-state" role="status">
-          {searching ? <SearchX size={32} strokeWidth={1.45} /> : <Clipboard size={32} strokeWidth={1.45} />}
-          <p className="empty-title">{searching ? t("empty_search") : t("empty_title")}</p>
-          {searching
-            ? <button className="empty-reset" type="button" onClick={onShowAll}>{t("show_all_history")}</button>
+          {searching || onClearFilters ? <SearchX size={32} strokeWidth={1.45} /> : <Clipboard size={32} strokeWidth={1.45} />}
+          <p className="empty-title">{t(onClearFilters ? "empty_filter" : searching ? "empty_search" : "empty_title")}</p>
+          {searching || onClearFilters
+            ? <button className="empty-reset" type="button" onClick={onClearFilters ?? onShowAll}>
+                {t(onClearFilters ? "clear_filters" : "show_all_history")}
+              </button>
             : <p className="empty-hint">{t("empty_hint")}</p>}
         </div>
       );

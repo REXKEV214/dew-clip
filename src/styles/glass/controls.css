@@ -231,9 +231,21 @@
 
 /* First start: what the app needs from the system. */
 .permission-panel {
-  width: min(344px, 100%);
-  padding: 20px 18px 16px;
+  width: min(372px, 100%);
+  max-height: calc(100vh - 32px);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: 0 0 16px;
   border-radius: 18px;
+}
+
+.permission-body {
+  overflow-y: auto;
+  padding: 20px 18px 0;
+}
+
+.permission-panel .modal-actions {
+  padding: 0 18px;
 }
 
 .permission-badge {
@@ -261,16 +273,8 @@
   color: var(--text-secondary);
 }
 
-.permission-list {
-  margin: 14px 0 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
 .permission-row {
+  margin-top: 14px;
   display: flex;
   align-items: center;
   gap: 10px;

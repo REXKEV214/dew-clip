@@ -179,6 +179,7 @@ struct CapsuleState {
     ready: bool,
     pending: Option<(CapsulePayload, &'static str, u64)>,
     reveal_after_render: Option<Duration>,
+    target_denied: bool,
     /// The panel is on screen (growing, shown or shrinking).
     visible: bool,
     /// Shrinking away; a new copy brings it back out.
@@ -228,6 +229,7 @@ pub struct CapsulePayload {
     /// Thumbnail path of a copied image.
     pub image_path: Option<String>,
     pub file_count: usize,
+    pub missing_files: usize,
     pub sequential: Option<SequentialNotice>,
     // Filled in by `present`.
     pub style: String,
@@ -366,11 +368,31 @@ fn notify_copy(app: &AppHandle, entry: &ClipboardEntry, sequential: Option<Seque
     });
 }
 
-pub fn notify_sequential(app: &AppHandle, notice: SequentialNotice, next: Option<(String, String)>) {
-    if !enabled(app) { return; }
+impl SequentialNotice {
+    fn target_denied(&self) -> bool {
+        matches!(self, Self::Failed { reason: "target" })
+    }
+}
+
+pub fn notify_sequential(app: &AppHandle, notice: SequentialNotice, next: Option<(String, String)>, missing_files: usize) {
+    if !enabled(app) && !notice.target_denied() {
+        use crate::infrastructure::macos_api::window as panel;
+        if missing_files == 0 {
+            return;
+        }
+        let visible = if panel::is_clipboard_panel_available(app) {
+            panel::is_clipboard_panel_visible()
+        } else {
+            app.get_webview_window("main").is_some_and(|window| window.is_visible().unwrap_or(false))
+        };
+        if visible {
+            let _ = app.emit_to("main", "sequential-files-missing", missing_files);
+        }
+        return;
+    }
     let style_setting = app.state::<SettingsState>().capsule_style.lock().unwrap().clone();
     let (kind, preview) = next.unwrap_or_default();
-    let payload = CapsulePayload { kind, preview, sequential: Some(notice), ..Default::default() };
+    let payload = CapsulePayload { kind, preview, missing_files, sequential: Some(notice), ..Default::default() };
     let sequence = COPY_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1;
     present(app, payload, normalize_style(&style_setting), sequence);
 }
@@ -431,7 +453,8 @@ fn present(app: &AppHandle, payload: CapsulePayload, style: &'static str, sequen
     };
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if !enabled(&handle) || sequence != COPY_SEQUENCE.load(Ordering::SeqCst) {
+        let denied = payload.sequential.as_ref().is_some_and(SequentialNotice::target_denied);
+        if (!enabled(&handle) && !denied) || sequence != COPY_SEQUENCE.load(Ordering::SeqCst) {
             return;
         }
         let Some(win) = window(&handle) else {
@@ -458,6 +481,7 @@ fn present(app: &AppHandle, payload: CapsulePayload, style: &'static str, sequen
         let glass_theme = (style == STYLE_GLASS).then_some(theme);
 
         let mut st = state();
+        st.target_denied = denied;
         st.seq += 1;
         let seq = st.seq;
         st.hide_gen += 1;
@@ -511,7 +535,7 @@ pub fn capsule_rendered(window: WebviewWindow, seq: u64) {
     let win = window.clone();
     let _ = window.run_on_main_thread(move || {
         let mut st = state();
-        if st.seq != seq || !enabled(win.app_handle()) { return; }
+        if st.seq != seq || (!st.target_denied && !enabled(win.app_handle())) { return; }
         let (Some(duration), Some(geometry)) = (st.reveal_after_render.take(), st.geometry) else { return };
         st.visible = true;
         let hide_gen = st.hide_gen;
@@ -592,6 +616,9 @@ fn begin_hide(app: AppHandle, hide_gen: u64) {
             st.count = 0;
             drop(st);
             native::order_out(&target);
+            if !enabled(target.app_handle()) {
+                dismiss(target.app_handle());
+            }
         });
     });
 }
@@ -909,6 +936,13 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_blocked_paste_target_needs_a_notice_when_copy_notices_are_off() {
+        assert!(SequentialNotice::Failed { reason: "target" }.target_denied());
+        assert!(!SequentialNotice::Failed { reason: "modifiers" }.target_denied());
+        assert!(!SequentialNotice::Empty.target_denied());
+    }
 
     #[test]
     fn a_new_capsule_only_replays_pending_content_to_its_own_page() {

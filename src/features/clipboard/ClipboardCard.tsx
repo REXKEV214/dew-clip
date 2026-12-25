@@ -2,10 +2,11 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import type { MouseEvent } from "react";
 import { ArrowUpToLine, Check, FileText, ImageOff, Languages, Pencil, Play, ScanText, Trash2 } from "lucide-react";
 import type { ClipboardEntry, Translate } from "../../shared/types";
-import { entryKey, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
+import { entryKey, entrySource, isEditableEntry, isTextEntry } from "../../shared/lib/clipboardTypes";
 import { fileName, findMatchedFilePath, hasMatch, splitMatches, type TextPart } from "./searchHighlight";
 import { HighlightedParts } from "./HighlightedParts";
 import { formatAge } from "../../shared/lib/formatAge";
+import { displayWidth } from "../../shared/lib/joinWrappedLines";
 import { setBounded } from "../../shared/lib/boundedCache";
 import { useImageThumbnail, useNativeIcon, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { cardImageBox, type ImageSize } from "./cardImage";
@@ -162,15 +163,51 @@ function measureHighlights() {
   }
 }
 
-/** Text a search found a word in: the card's own preview, or else the fuller content. */
 const findTextMatch = (item: ClipboardEntry, term: string): TextMatch | null => {
-  if (!term.trim() || !isTextEntry(item.content_type)) return null;
+  if (!term.trim()) return null;
+  const excerpt = item.match_excerpt;
+  if (excerpt?.source === "ocr" && item.content_type === "image") {
+    return { parts: splitMatches(excerpt.text.replace(/[\r\n\u2028\u2029]+/gu, " "), term) };
+  }
+  if (!isTextEntry(item.content_type)) return null;
+  if (excerpt?.source === "content") return { parts: splitMatches(excerpt.text, term) };
   for (const text of [item.preview, item.content]) {
     if (!text) continue;
     const parts = splitMatches(text, term);
     if (hasMatch(parts)) return { parts };
   }
   return null;
+};
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function imageTextPrefix(text: string) {
+  const characters = graphemes.segment(text);
+  let width = 0;
+  let start = text.length;
+  while (start > 0) {
+    const { index, segment } = characters.containing(start - 1);
+    width += Math.min(2, displayWidth(segment));
+    if (width > 16) return "…" + text.slice(start).trimStart();
+    start = index;
+  }
+  return text;
+}
+
+const ImageTextMatch = ({ parts, t }: TextMatch & { t: Translate }) => {
+  const context = parts.length > 1 && !parts[0].match ? imageTextPrefix(parts[0].text) : "";
+  const before = context.trimEnd();
+  return (
+    <div className="card-ocr">
+      <span className="card-ocr-label">{t("search_image_text")}</span>
+      <span className="card-ocr-text">
+        {before && <span className="card-ocr-before"><bdi>{before}</bdi></span>}
+        <span className="card-ocr-match">
+          {context.slice(before.length)}<HighlightedParts parts={context ? parts.slice(1) : parts} />
+        </span>
+      </span>
+    </div>
+  );
 };
 
 /**
@@ -205,7 +242,10 @@ const HighlightedText = ({ match, isCode }: { match: TextMatch; isCode: boolean 
 const CardBody = ({ item, t, match }: { item: ClipboardEntry; t: Translate; match: TextMatch | null }) => {
   switch (item.content_type) {
     case "image":
-      return <ImagePreview item={item} t={t} />;
+      return <>
+        <ImagePreview item={item} t={t} />
+        {match && <ImageTextMatch parts={match.parts} t={t} />}
+      </>;
     default:
       if (match) return <HighlightedText match={match} isCode={item.content_type === "code"} />;
       return (
@@ -251,7 +291,8 @@ const ClipboardCard = ({
     [item.content, item.content_type]
   );
   const file = useMemo(() => paths && findMatchedFilePath(paths, searchTerm), [paths, searchTerm]);
-  const appParts = useMemo(() => searchTerm.trim() ? splitMatches(item.source_app, searchTerm) : null, [item.source_app, searchTerm]);
+  const { name: appName, path: appPath } = entrySource(item, t);
+  const appParts = useMemo(() => searchTerm.trim() ? splitMatches(appName, searchTerm) : null, [appName, searchTerm]);
   const searchHit = Boolean(match || file?.parts || (appParts && hasMatch(appParts))) || (searchTerm.trim() !== "" && item.ocr_match === true);
   const body = file && paths
     ? item.content_type === "video"
@@ -278,8 +319,8 @@ const ClipboardCard = ({
       <div className="card-main">
         <div className="card-meta">
           <span className="card-app">
-            <SourceIcon path={item.source_app_path} />
-            <span className="card-app-name">{appParts ? <HighlightedParts parts={appParts} /> : item.source_app}</span>
+            <SourceIcon path={appPath} />
+            <span className="card-app-name">{appParts ? <HighlightedParts parts={appParts} /> : appName}</span>
             {item.is_pinned && <span className="card-pin-badge" title={t("pin_top")} aria-label={t("pin_top")}>
               <ArrowUpToLine size={12} />
             </span>}
@@ -328,7 +369,7 @@ const ClipboardCard = ({
               </button>
             </span>
           )}
-          <CardAge timestamp={item.created_at || item.timestamp} />
+          <CardAge timestamp={item.matched_copy?.copied_at ?? (item.created_at || item.timestamp)} />
           {shortcutNumber !== undefined && (
             <kbd className="card-shortcut" aria-hidden="true">⌘{shortcutNumber}</kbd>
           )}

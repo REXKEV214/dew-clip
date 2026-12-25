@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { joinSentences } from "../../shared/lib/errorMessage";
 import { isTauriRuntime } from "../../shared/lib/tauriRuntime";
 import type { Translate } from "../../shared/types";
 import { useNow } from "../clipboard/useNow";
@@ -8,6 +9,7 @@ import { useNow } from "../clipboard/useNow";
 interface RecordingPauseStatus {
   paused: boolean;
   resumeAt: number | null;
+  saveFailed: boolean;
 }
 
 export function useRecordingPause() {
@@ -41,16 +43,21 @@ export function recordingPauseMessage(t: Translate, resumeAt: number | null, now
   return t("recording_paused_timed").replace("{min}", String(Math.ceil(remaining / 60_000)));
 }
 
-export default function RecordingPauseBanner({ t, resumeAt, onResume }: {
+export default function RecordingPauseBanner({ t, status, onResume }: {
   t: Translate;
-  resumeAt: number | null;
+  status: RecordingPauseStatus;
   onResume: () => void;
 }) {
   const now = useNow();
+  const { paused, resumeAt, saveFailed } = status;
+  let message = paused ? recordingPauseMessage(t, resumeAt, now) : "";
+  if (saveFailed) {
+    message = paused ? joinSentences(t, message, t("recording_pause_not_saved")) : t("recording_resume_not_saved");
+  }
   return (
     <div className="recording-pause-banner">
-      <span>{recordingPauseMessage(t, resumeAt, now)}</span>
-      <button type="button" onClick={onResume}>{t("recording_resume")}</button>
+      <span>{message}</span>
+      {paused && <button type="button" onClick={onResume}>{t("recording_resume")}</button>}
     </div>
   );
 }

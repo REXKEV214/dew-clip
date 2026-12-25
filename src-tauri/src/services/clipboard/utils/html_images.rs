@@ -86,7 +86,48 @@ fn looks_like_gif_image_src(src: &str) -> bool {
         || lower.contains("image/gif")
 }
 
-fn resolve_local_image_src_path(src: &str) -> Option<std::path::PathBuf> {
+// 默认目录里的地址参与富文本去重，保留空格和中文，只转义会改变地址或 HTML 属性的字符。
+pub(crate) fn local_image_url(path: &Path) -> String {
+    use std::fmt::Write;
+    let mut url = String::from("file://");
+    for ch in path.to_string_lossy().chars() {
+        if "%#?'\"<>&".contains(ch) {
+            write!(url, "%{:02X}", ch as u8).unwrap();
+        } else {
+            url.push(ch);
+        }
+    }
+    url
+}
+
+fn local_path(value: &str) -> &str {
+    let path = value.trim_start_matches("file://");
+    if path.starts_with('/') && path.chars().nth(2) == Some(':') {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
+pub(crate) fn fallback_payload_to_path(
+    payload: &str,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    let path = local_path(payload.trim());
+    if path.is_empty() || path.starts_with("data:image/") {
+        return None;
+    }
+    // 备用图片通常保存普通路径，目录名里的 %20 可能就是这三个字符。
+    if !path.contains('%') || is_file(Path::new(path)) {
+        return Some(path.into());
+    }
+    Some(decode(path).unwrap_or_else(|_| path.into()).into_owned().into())
+}
+
+pub(crate) fn resolve_local_image_src_path(
+    src: &str,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<std::path::PathBuf> {
     let is_local = src.starts_with("file://")
         || (src.len() > 2
             && src.chars().nth(1) == Some(':')
@@ -95,33 +136,17 @@ fn resolve_local_image_src_path(src: &str) -> Option<std::path::PathBuf> {
         return None;
     }
 
-    let path_str = if src.starts_with("file://") {
-        let raw_path = src.trim_start_matches("file://");
-        if raw_path.starts_with('/') && raw_path.chars().nth(2) == Some(':') {
-            &raw_path[1..]
-        } else {
-            raw_path
+    let mut candidate = local_path(src);
+
+    // 文件名可以直接含 ? 和 #。只从原始地址末尾去掉参数，编码的 %23 和 %3F 始终属于路径。
+    loop {
+        let decoded = decode(candidate).unwrap_or_else(|_| candidate.into());
+        let path = Path::new(decoded.as_ref());
+        match candidate.rsplit_once(['?', '#']) {
+            Some((shorter, _)) if !is_file(path) => candidate = shorter,
+            _ => return Some(path.to_owned()),
         }
-    } else {
-        src
-    };
-
-    let decoded_path = decode(path_str)
-        .map(|p| p.into_owned())
-        .unwrap_or(path_str.to_string());
-    let clean_path = decoded_path
-        .split('?')
-        .next()
-        .unwrap_or(&decoded_path)
-        .split('#')
-        .next()
-        .unwrap_or(&decoded_path);
-    let path = std::path::Path::new(clean_path);
-    if !path.exists() {
-        return None;
     }
-
-    Some(path.to_path_buf())
 }
 
 fn gif_data_url_from_bytes(bytes: &[u8]) -> Option<String> {
@@ -159,7 +184,7 @@ fn resolve_image_src_to_data_url(src: &str) -> Option<String> {
         return Some(value.to_string());
     }
 
-    if let Some(path) = resolve_local_image_src_path(value) {
+    if let Some(path) = resolve_local_image_src_path(value, Path::is_file) {
         let bytes = std::fs::read(&path).ok()?;
         return image_data_url_from_bytes(&bytes);
     }
@@ -177,7 +202,7 @@ fn resolve_animated_image_src_to_data_url(src: &str) -> Option<String> {
         return None;
     }
 
-    if let Some(path) = resolve_local_image_src_path(value) {
+    if let Some(path) = resolve_local_image_src_path(value, Path::is_file) {
         let bytes = std::fs::read(&path).ok()?;
         return gif_data_url_from_bytes(&bytes);
     }
@@ -330,7 +355,7 @@ pub(super) fn html_image_sources() -> &'static Regex {
 }
 
 fn local_image_bytes(src: &str) -> Option<(Vec<u8>, std::path::PathBuf)> {
-    let path = resolve_local_image_src_path(src)?;
+    let path = resolve_local_image_src_path(src, Path::is_file)?;
     let file = std::fs::File::open(&path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
@@ -388,7 +413,7 @@ pub fn process_local_images_in_html(
             else {
                 return caps[0].to_string();
             };
-            format!("{}file://{}{}", &caps[1], target.display(), &caps[3])
+            format!("{}{}{}", &caps[1], local_image_url(&target), &caps[3])
         })
         .into_owned()
 }

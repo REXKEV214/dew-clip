@@ -10,6 +10,13 @@ import { setBounded } from "../../shared/lib/boundedCache";
 
 const activityAt = (item: ClipboardEntry) => item.sort_at || item.timestamp;
 
+export function pendingHistoryRows(rows: ClipboardEntry[], previousFilter: string | undefined,
+  filter: string | undefined, type: TypeFilter | null) {
+  // 文字变化时沿用屏幕上的结果。来源或日期变化后，须等后端重新确定命中的复制。
+  if (previousFilter !== filter) return [];
+  return type ? rows.filter((item) => entryMatchesType(item.content_type, type)) : rows;
+}
+
 /** The backend's default (manual) order: pins by their order, then newest activity. */
 export const compareEntries = (a: ClipboardEntry, b: ClipboardEntry) => {
   if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
@@ -56,6 +63,12 @@ export function removedEntries() {
   const key = (entry: EntryKey) => `${entry.id}:${entry.createdAt}`;
   return {
     remember: (entry: EntryKey) => setBounded(entries, key(entry), true, 5000),
+    forget: (restored: EntryKey[]) => {
+      for (const entry of restored) {
+        if (entries.size === 0) break;
+        entries.delete(key(entry));
+      }
+    },
     has: (entry: EntryKey) => entries.has(key(entry)),
   };
 }
@@ -81,6 +94,15 @@ export const reuseRows = (previous: ClipboardEntry[], next: ClipboardEntry[]): C
     const fields = Object.keys(row) as (keyof ClipboardEntry)[];
     if (fields.length !== Object.keys(old).length) return row;
     return fields.every((field) => {
+      if (field === "match_excerpt") {
+        return old.match_excerpt?.source === row.match_excerpt?.source &&
+          old.match_excerpt?.text === row.match_excerpt?.text;
+      }
+      if (field === "matched_copy") {
+        return old.matched_copy?.source_app === row.matched_copy?.source_app &&
+          old.matched_copy?.source_app_path === row.matched_copy?.source_app_path &&
+          old.matched_copy?.copied_at === row.matched_copy?.copied_at;
+      }
       const before = old[field];
       const after = row[field];
       return before === after || (Array.isArray(before) && Array.isArray(after) &&

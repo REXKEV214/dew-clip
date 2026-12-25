@@ -44,6 +44,7 @@
   -webkit-user-select: text;
   user-select: text;
   overflow-wrap: anywhere;
+  padding-bottom: 48px;
 }
 .preview-files { padding-inline-start: 1.4em; }
 .preview-files li { margin-bottom: 0.6em; }
@@ -58,6 +59,48 @@
 .preview-text.is-code {
   font-family: var(--font-mono);
   font-size: 14px;
+}
+
+.preview-panel { position: relative; }
+.preview-panel .panel-scroll { overflow-anchor: none; }
+
+.preview-navigation {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.preview-navigation span { margin-right: 5px; }
+.preview-navigation button { width: 26px; height: 26px; }
+.preview-navigation button:disabled { background: none; opacity: 0.38; }
+
+.preview-text .search-hit[aria-current] {
+  color: white;
+  background: var(--accent-strong);
+  box-shadow: 0 0 0 1px var(--accent-strong);
+}
+
+.preview-block {
+  display: block;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 7800px;
+}
+
+.preview-actions {
+  position: absolute;
+  bottom: var(--space-page);
+  right: var(--space-page);
+  display: flex;
+  gap: 7px;
+  padding: 6px;
+  border-radius: var(--radius-card);
+  background: var(--popover-fill);
+  box-shadow: var(--glass-shadow-raised), 0 0 0 0.5px var(--glass-line);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 
 .preview-message {
@@ -116,8 +159,19 @@
   align-items: center;
 }
 
-.batch-sequential-button {
+.batch-secondary-actions {
   grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: inherit;
+}
+
+.batch-copy-button {
+  width: 100%;
+}
+
+.batch-copy-button:disabled {
+  pointer-events: none;
 }
 
 .batch-delete-button {

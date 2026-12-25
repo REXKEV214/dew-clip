@@ -36,6 +36,16 @@ describe("capsule text", () => {
     expect(capsuleSubtitle({ ...payload, preview: "$& $$" }, "en")).toBe("Next: $& $$");
   });
 
+  it("shows missing file counts even on the final paste", () => {
+    const payload = {
+      kind: "file", preview: "next.txt", appName: "", missingFiles: 2,
+      sequential: { kind: "pasted", current: 1, total: 2 } as const,
+    };
+    expect(capsuleSubtitle(payload, "zh")).toBe("缺少 2 个文件，已粘贴其余文件");
+    expect(capsuleSubtitle({ ...payload, missingFiles: 1, sequential: { kind: "done", total: 2 } }, "en"))
+      .toBe("1 file missing. Pasted the rest.");
+  });
+
   it("asks for the saved shortcut after skipping a deleted item", () => {
     const payload = {
       kind: "", fileCount: 0, preview: "", appName: "",
@@ -72,6 +82,24 @@ describe("capsule text", () => {
     expect(capsuleShowsCheck({ sequential: { kind: "skipped", remaining: 1, hotkey: null, roundEnded: false } })).toBe(false);
     expect(capsuleShowsCheck({ sequential: { kind: "pasted", current: 1, total: 2 } })).toBe(true);
     expect(capsuleShowsCheck({})).toBe(true);
+  });
+
+  it("shows the localized target permission error when a sequential shortcut is blocked", () => {
+    const payload = {
+      kind: "", appName: "", preview: "未获准粘贴到「备忘录」",
+      sequential: { kind: "failed", reason: "target" } as const,
+    };
+    expect(capsuleSubtitle(payload, "zh")).toBe(payload.preview);
+    expect(capsuleShowsCheck(payload)).toBe(false);
+  });
+
+  it("describes automatic paste access without assuming a macOS settings page", () => {
+    const payload = {
+      kind: "", appName: "", preview: "",
+      sequential: { kind: "failed", reason: "permission" } as const,
+    };
+    expect(capsuleSubtitle(payload, "zh")).toBe("请在系统设置中允许 DewClip 自动粘贴");
+    expect(capsuleSubtitle(payload, "en")).toBe("Allow DewClip to paste automatically in System Settings");
   });
 
   it("omits the next-item subtitle when the item type is unknown and has no preview", () => {

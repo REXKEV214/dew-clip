@@ -1,6 +1,7 @@
 /* Search ----------------------------------------------------------------- */
 
 .recording-pause-banner {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -14,6 +15,7 @@
 }
 
 .recording-pause-banner button {
+  flex: none;
   padding: 2px 6px;
   border: 0;
   border-radius: 5px;
@@ -22,6 +24,22 @@
   cursor: pointer;
   font: inherit;
   font-weight: 600;
+}
+
+.clipboard-access-banner small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+}
+
+@media (max-height: 420px) {
+  .clipboard-access-banner small { display: none; }
+}
+
+.clipboard-access-banner button[aria-label] {
+  display: grid;
+  place-items: center;
+  padding: 4px;
 }
 
 .list-toolbar {
@@ -42,7 +60,7 @@
   transition: box-shadow 120ms ease;
 }
 
-.searchbox:focus-within {
+.searchbox.is-active:focus-within {
   box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft);
 }
 
@@ -93,25 +111,6 @@
   color: var(--text-tertiary);
   margin-right: 4px;
 }
-
-.searchbox-button {
-  display: none;
-  align-items: center;
-  gap: 2px;
-  padding: 0 7px;
-  height: 25px;
-  border-radius: 7px;
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--accent-ink);
-}
-
-.searchbox.is-active .searchbox-button {
-  display: flex;
-}
-
-.searchbox-button:hover { background: var(--hover-fill); }
-.searchbox-button:active { background: var(--accent-soft); }
 
 .type-tabs {
   display: flex;

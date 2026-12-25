@@ -29,6 +29,14 @@ test("copy-only failures reuse the localized missing file and content messages",
   }
 });
 
+test.each(["zh", "en"] as const)("Copy as One explains image-only rich text in %s", (language) => {
+  const t = (key: string) => translations[language][key as TranslationKey];
+  const message = copyOnlyFailureMessage("[validation] batch_copy_text_only", t);
+  expect(message).toBe(translations[language].batch_copy_text_only);
+  expect(message).not.toContain("batch_copy_text_only");
+  expect(message).not.toContain("[validation]");
+});
+
 test("clipboard errors use shared messages for batch and sequential paste", () => {
   const snapshot = stoppedPasteMessage("[validation] clipboard_snapshot_failed") as TranslationKey;
   const changed = stoppedPasteMessage("[validation] clipboard_changed_during_paste") as TranslationKey;

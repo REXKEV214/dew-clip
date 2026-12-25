@@ -6,6 +6,12 @@ export interface ClipboardEntry {
   html_content?: string;
   source_app: string;
   source_app_path?: string;
+  /** 卡片和忽略应用操作使用这次复制的来源，正文仍取自原记录。 */
+  matched_copy?: {
+    source_app: string;
+    source_app_path?: string | null;
+    copied_at: number | null;
+  };
   /** Ordering timestamp; mirrors sort_at. */
   timestamp: number;
   /** Immutable first-capture time. */
@@ -21,6 +27,7 @@ export interface ClipboardEntry {
   image_height?: number;
   /** Search results only: an image found by the text in it. */
   ocr_match?: boolean;
+  match_excerpt?: { source: "content" | "ocr"; text: string };
 }
 
 export interface FavoriteItem {

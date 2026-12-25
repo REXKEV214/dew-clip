@@ -5,6 +5,7 @@ use crate::database::{DbState, ATTACHMENT_WRITERS, BYTES_PER_MB};
 use crate::domain::models::{ClipboardEntry, EntryIdentity};
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::repository::clipboard_repo::SqliteClipboardRepository;
+use crate::infrastructure::repository::clipboard_repo::deletion::{expire_deletions, next_expiry};
 use crate::infrastructure::repository::settings_repo::SettingsRepository;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -210,6 +211,10 @@ fn apply_batch<'a>(
     let (cutoff, limit, before) = match rule {
         CleanupRule::Age(cutoff) => (Some(cutoff), 500, None),
         CleanupRule::Size(max_bytes) => {
+            // 到期记录分批释放空间，剩余行仍然占用的页不能算在有效历史上。
+            if conn.query_row("SELECT EXISTS(SELECT 1 FROM deleted_history)", [], |row| row.get::<_, bool>(0))? {
+                return Ok(false);
+            }
             let attachments = path_bytes(&root.join("attachments"))?;
             // Files on disk are an upper bound. The deletion decision uses live pages.
             if database_bytes(root)?.saturating_add(attachments) <= max_bytes {
@@ -342,9 +347,34 @@ pub(crate) fn request_preview_sweep() {
     wake_sweeper();
 }
 
-fn wake_sweeper() {
+pub(crate) fn wake_sweeper() {
     if let Some(sender) = SWEEPER_SIGNAL.get() {
         let _ = sender.try_send(());
+    }
+}
+
+pub(crate) fn after_history_deletion(app: &AppHandle) {
+    if app.state::<SettingsState>().storage_limit_mb.load(Ordering::Relaxed) != 0 {
+        request_maintenance(app);
+    }
+}
+
+fn clean_expired_history(app: &AppHandle) -> AppResult<(bool, Option<Instant>)> {
+    let root = app.state::<AppDataDir>().0.lock().unwrap().clone();
+    let db = app.state::<DbState>();
+    let mut cleaned = false;
+    loop {
+        let conn = db.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let Some(deadline) = next_expiry(&conn, now)? else {
+            return Ok((cleaned, None));
+        };
+        if deadline > now {
+            // 只在有撤销期限时定期复查系统时间，处理休眠和时钟回拨。
+            let delay = Duration::from_millis((deadline - now).min(1000) as u64);
+            return Ok((cleaned, Some(Instant::now() + delay)));
+        }
+        cleaned |= expire_deletions(&conn, &root, now)? > 0;
     }
 }
 
@@ -360,6 +390,19 @@ pub(crate) fn start_sweeper(app: AppHandle) {
         let mut maintenance = startup;
         let mut after_capture: Option<Instant> = None;
         loop {
+            let expiry = match clean_expired_history(&app) {
+                Ok((cleaned, expiry)) => {
+                    if cleaned {
+                        session_sweep = Instant::now();
+                        after_history_deletion(&app);
+                    }
+                    expiry
+                }
+                Err(error) => {
+                    crate::error!(">>> [STORAGE] {error}");
+                    Some(Instant::now() + CAPTURE_DELAY)
+                }
+            };
             let now = Instant::now();
             if now >= session_sweep {
                 let due = now >= reconciliation;
@@ -385,6 +428,7 @@ pub(crate) fn start_sweeper(app: AppHandle) {
                 }
             }
             let next = session_sweep
+                .min(expiry.unwrap_or(maintenance))
                 .min(maintenance)
                 .min(after_capture.unwrap_or(maintenance));
             match receiver.recv_timeout(next.saturating_duration_since(Instant::now())) {

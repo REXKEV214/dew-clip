@@ -107,6 +107,46 @@ fn requested_move_snapshots_latest_wal_and_rewrites_owned_paths() {
 }
 
 #[test]
+fn undo_after_a_directory_move_restores_the_new_image_and_rich_text_paths() {
+    use crate::infrastructure::repository::clipboard_repo::{
+        deletion::{delete_history, undo_deletion}, SqliteClipboardRepository,
+    };
+    use std::sync::{Arc, Mutex};
+    let folder = Folder::new();
+    let source = folder.default_path();
+    let target = folder.custom_path();
+    let config = folder.0.join("config");
+    for path in [&source, &target, &config] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let path = source.join("attachments/img_1.png");
+    std::fs::create_dir(source.join("attachments")).unwrap();
+    std::fs::write(&path, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    let writer = crate::database::init_db(source.join("clipboard.db").to_str().unwrap()).unwrap();
+    let html = |path: &Path| format!("<img src=\"file://{}\">", path.display());
+    writer.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview,is_external)
+         VALUES('image',?1,?2,'Preview',1,'Image',1)",
+        rusqlite::params![path.to_str().unwrap(), html(&path)],
+    ).unwrap();
+    let mut session = Default::default();
+    let deletion = delete_history(&writer, &mut session, None).unwrap().unwrap();
+    drop(writer);
+    request_move(&config, &source, &target).unwrap();
+    let moved = apply_requested_move(&config, &source).unwrap().unwrap();
+    let conn = crate::database::init_db(moved.join("clipboard.db").to_str().unwrap()).unwrap();
+    let writer = Arc::new(Mutex::new(conn));
+    let repo = SqliteClipboardRepository::new(writer.clone());
+    let conn = writer.lock().unwrap();
+    undo_deletion(&repo, &conn, &mut session, Some(deletion.pending.undo_id)).unwrap();
+    let restored = repo.get_entry_by_id_with_conn(&conn, 1).unwrap().unwrap();
+    let expected = moved.join("attachments/img_1.png");
+    assert_eq!(restored.content, expected.to_str().unwrap());
+    assert_eq!(restored.html_content, Some(html(&expected)));
+    assert_eq!(std::fs::read(expected).unwrap(), std::fs::read(path).unwrap());
+}
+
+#[test]
 fn requested_move_rejects_a_corrupt_source_without_creating_an_empty_database() {
     let folder = Folder::new();
     let source = startup_directory(&folder.default_path()).unwrap();
@@ -244,6 +284,31 @@ fn session_startup_preserves_an_unmarked_directory() {
 }
 
 #[test]
+fn a_move_to_a_quoted_path_keeps_rich_images_readable() {
+    let folder = Folder::new();
+    let source = folder.default_path();
+    let target = folder.0.join("John's SSD");
+    std::fs::create_dir_all(source.join("attachments")).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let image = source.join("attachments/x.png");
+    std::fs::write(&image, include_bytes!("../../../icons/tray-icon.png")).unwrap();
+    let conn = crate::database::init_db(source.join("clipboard.db").to_str().unwrap()).unwrap();
+    conn.execute(
+        "INSERT INTO clipboard_history(content_type,content,html_content,source_app,timestamp,preview)
+         VALUES ('rich_text','body',?,'Safari',1,'')",
+        [format!("<img src='file://{}'>", image.display())],
+    ).unwrap();
+    drop(conn);
+    request_move(&source, &source, &target).unwrap();
+    let moved = apply_requested_move(&source, &source).unwrap().unwrap();
+    std::fs::remove_file(image).unwrap();
+    let db = crate::database::open_read_only(&moved.join("clipboard.db")).unwrap();
+    let html: String = db.query_row("SELECT html_content FROM clipboard_history", [], |r| r.get(0)).unwrap();
+    assert!(html.contains("John%27s SSD/attachments/x.png"));
+    assert!(crate::services::clipboard::embed_local_images(&html).contains("data:image/png;"));
+}
+
+#[test]
 fn rewrites_encoded_paths_without_rewriting_neighbor_directories() {
     let old = Path::new("/Users/A B/io.github.rexkev214.dewclip");
     let new = Path::new("/Users/A B/custom");
@@ -251,13 +316,23 @@ fn rewrites_encoded_paths_without_rewriting_neighbor_directories() {
         rewrite_text(
             "file:///Users/A%20B/io.github.rexkev214.dewclip/attachments/a.png",
             old,
-            new
+            new,
+            directory_end,
         ),
-        "file:///Users/A%20B/custom/attachments/a.png"
+        "file:///Users/A B/custom/attachments/a.png"
     );
     assert_eq!(
-        rewrite_text("/Users/A B/io.github.rexkev214.dewclip-other/a", old, new),
+        rewrite_text("/Users/A B/io.github.rexkev214.dewclip-other/a", old, new, directory_end),
         "/Users/A B/io.github.rexkev214.dewclip-other/a"
+    );
+    let source = Path::new("/a/data");
+    let target = Path::new("/b/新 目录");
+    for url in ["file:///a/data-other/x", "file:///a/d%61ta-other/x", "file:///else/a/data/x"] {
+        assert_eq!(rewrite_text(url, source, target, directory_end), url);
+    }
+    assert_eq!(
+        rewrite_text("file://%2Fa%2F%64%61%74%61%2Fx", source, target, directory_end),
+        "file:///b/新 目录%2Fx",
     );
 }
 #[cfg(not(feature = "portable"))]

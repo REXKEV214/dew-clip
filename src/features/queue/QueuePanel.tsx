@@ -5,24 +5,25 @@ import { FileText, Film, GripVertical, Image, X } from "lucide-react";
 import { useImageThumbnail, useVideoThumbnail } from "../../shared/hooks/useImageThumbnail";
 import { startWindowDrag } from "../../shared/lib/windowDrag";
 import type { Translate } from "../../shared/types";
-import type { SequentialItem } from "./useSequentialQueue";
+import type { SequentialItem, SequentialQueue } from "./useSequentialQueue";
 
 interface QueuePanelProps {
   t: Translate;
+  kind: SequentialQueue["kind"];
   items: SequentialItem[];
   hotkey: string;
   onReorder: (queueIds: number[]) => void;
   onRemove: (queueId: number) => void;
   onClear: () => void;
+  onStopCollecting: () => void;
   onEnd: () => void;
   onPaste: () => void;
 }
 
 function QueuePreview({ item, t }: { item: SequentialItem; t: Translate }) {
-  const image = useImageThumbnail(item.contentType === "image" ? item.mediaPath : null, true, item.timestamp,
-    item.identity.id < 0 ? item.identity : undefined);
-  const video = useVideoThumbnail(item.contentType === "video" ? item.mediaPath : null, item.timestamp,
-    item.identity.id < 0 ? item.identity : undefined);
+  const session = item.source.kind === "history" && item.source.identity.id < 0 ? item.source.identity : undefined;
+  const image = useImageThumbnail(item.contentType === "image" ? item.mediaPath : null, true, item.timestamp, session);
+  const video = useVideoThumbnail(item.contentType === "video" ? item.mediaPath : null, item.timestamp, session);
   const thumb = image || video;
   return (
     <span className="batch-content queue-preview">
@@ -74,7 +75,9 @@ function QueueRow({ item, index, t, onRemove, onDragEnd, onMove }: {
   );
 }
 
-export default function QueuePanel({ t, items, hotkey, onReorder, onRemove, onClear, onEnd, onPaste }: QueuePanelProps) {
+export default function QueuePanel({
+  t, kind, items, hotkey, onReorder, onRemove, onClear, onStopCollecting, onEnd, onPaste,
+}: QueuePanelProps) {
   const [draft, setDraft] = useState<SequentialItem[] | null>(null);
   const pendingOrder = useRef<SequentialItem[] | null>(null);
   useEffect(() => {
@@ -118,6 +121,7 @@ export default function QueuePanel({ t, items, hotkey, onReorder, onRemove, onCl
         </button>
       </div>
       <p className="queue-status" title={!hotkey ? t("sequential_hotkey_empty") : undefined}>{status}</p>
+      {kind === "one_shot" && <p className="queue-status">{t("sequential_one_shot_hint")}</p>}
       <div className="panel-fill">
         <ReorderList values={ordered} onReorder={stageOrder} className="batch-list batch-preview queue-scroll">
           {ordered.map((item, index) => (
@@ -133,7 +137,12 @@ export default function QueuePanel({ t, items, hotkey, onReorder, onRemove, onCl
           ))}
         </ReorderList>
       </div>
-      <div className="panel-actions">
+      <div className="panel-actions queue-actions">
+        {kind === "recording" && items.length > 0 && (
+          <button type="button" className="glass-button queue-stop-collecting" onClick={onStopCollecting}>
+            {t("sequential_stop_collecting")}
+          </button>
+        )}
         <button type="button" className="glass-button" onClick={onEnd}>{t("sequential_stop")}</button>
         <button type="button" className="glass-button is-primary" disabled={!items.length} onClick={onPaste}>{pasteLabel}</button>
       </div>

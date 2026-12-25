@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "dewclip"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -822,6 +822,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "urlencoding",
  "uuid",
  "window-vibrancy 0.8.0",

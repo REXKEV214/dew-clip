@@ -1,4 +1,4 @@
-use super::html_images::{html_image_sources, image_ext_from_bytes, image_mime_by_ext};
+use super::html_images::{html_image_sources, image_ext_from_bytes, image_mime_by_ext, local_image_url};
 use crate::database::{stable_bytes_hash, PendingAttachments};
 use base64::{engine::general_purpose, Engine as _};
 use std::io::Read;
@@ -204,7 +204,7 @@ pub(crate) fn localize_remote_images(
                         let _writer = crate::database::ATTACHMENT_WRITERS.read().unwrap();
                         let target =
                             pending.write(attachments, &bytes, ext, stable_bytes_hash(&bytes))?;
-                        return Some(format!("file://{}", target.display()));
+                        return Some(local_image_url(&target));
                     }
                     let estimated_size = bytes.len().div_ceil(3) * 4 + 64;
                     if estimated_size > super::super::MAX_PIPELINE_HTML_BYTES {
